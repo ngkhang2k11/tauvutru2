@@ -3,6 +3,7 @@ import test from 'node:test';
 import { getRoomAtPoint, isPositionClear } from './physics';
 import {
   ALL_FAULT_TYPES,
+  NEXT_ROUND_DELAY_SEC,
   REPAIR_STATIONS,
   createRepairRound,
   createSeededRng,
@@ -17,8 +18,10 @@ import {
   generateWeldPoints,
   generateWireColors,
   getNearestRepairableTask,
+  getNextRoundCountdownMs,
   markStationRepaired,
   resolveRoundStatus,
+  shouldAutoStartNextRound,
   spawnImpactFaults,
 } from './repairs';
 import { ROOM_MISSIONS } from './missions';
@@ -125,6 +128,11 @@ test('markStationRepaired is idempotent and completes round when all tasks fixed
   const r2 = markStationRepaired(r1.round, ids[1], 'Bình', now + 8000);
   const r3 = markStationRepaired(r2.round, ids[2], 'Chi', now + 10000);
   assert.equal(r3.round.status, 'completed');
+  assert.equal(r3.round.completedAt, now + 10000);
+  assert.equal(r3.round.nextRoundAt, now + 10000 + NEXT_ROUND_DELAY_SEC * 1000);
+  assert.equal(getNextRoundCountdownMs(r3.round, now + 14000), 6000);
+  assert.equal(shouldAutoStartNextRound(r3.round, now + 19999), false);
+  assert.equal(shouldAutoStartNextRound(r3.round, now + 20000), true);
 });
 
 test('resolveRoundStatus fails active round after deadline expires', () => {

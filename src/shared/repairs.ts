@@ -8,6 +8,7 @@ import type {
 
 export const DEFAULT_ROUND_DURATION_SEC = 180;
 export const DEFAULT_FAULT_COUNT = 8;
+export const NEXT_ROUND_DELAY_SEC = 10;
 export const INTERACT_RADIUS = 105;
 
 export const ALL_FAULT_TYPES: RepairTaskType[] = [
@@ -385,7 +386,12 @@ export function resolveRoundStatus(round: RepairRoundState, now: number): Repair
   if (round.status !== 'active') return round;
   const allFixed = round.tasks.length > 0 && round.tasks.every((t) => t.fixed);
   if (allFixed) {
-    return { ...round, status: 'completed' };
+    return {
+      ...round,
+      status: 'completed',
+      completedAt: now,
+      nextRoundAt: now + NEXT_ROUND_DELAY_SEC * 1000,
+    };
   }
   if (now >= round.endsAt) {
     return { ...round, status: 'failed' };
@@ -415,13 +421,32 @@ export function markStationRepaired(
       ...checked,
       tasks,
       status: allFixed ? 'completed' : 'active',
+      ...(allFixed
+        ? {
+            completedAt: now,
+            nextRoundAt: now + NEXT_ROUND_DELAY_SEC * 1000,
+          }
+        : {}),
     },
     changed: true,
   };
 }
 
+export function getNextRoundCountdownMs(round: RepairRoundState, now: number): number {
+  if (round.status !== 'completed' || typeof round.nextRoundAt !== 'number') return 0;
+  return Math.max(0, round.nextRoundAt - now);
+}
+
+export function shouldAutoStartNextRound(round: RepairRoundState, now: number): boolean {
+  return (
+    round.status === 'completed' &&
+    typeof round.nextRoundAt === 'number' &&
+    now >= round.nextRoundAt
+  );
+}
+
 export function getRemainingMs(round: RepairRoundState, now: number): number {
-  if (round.status === 'completed') return Math.max(0, round.endsAt - now);
+  if (round.status === 'completed') return getNextRoundCountdownMs(round, now);
   if (round.status === 'failed') return 0;
   return Math.max(0, round.endsAt - now);
 }

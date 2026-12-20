@@ -6,10 +6,15 @@ import {
   ChevronUp,
   Clock,
   Navigation,
-  RotateCcw,
   Wrench,
 } from 'lucide-react';
-import { FAULT_TYPE_META, formatCountdown, getRemainingMs } from '../shared/repairs';
+import {
+  FAULT_TYPE_META,
+  NEXT_ROUND_DELAY_SEC,
+  formatCountdown,
+  getNextRoundCountdownMs,
+  getRemainingMs,
+} from '../shared/repairs';
 import { getRoomById } from '../shared/shipLayout';
 import type { RepairRoundState, RoomId } from '../shared/types';
 
@@ -18,7 +23,6 @@ interface RepairAlertBoardProps {
   nowMs: number;
   targetRoomId: RoomId | null;
   onNavigateToRoom: (roomId: RoomId) => void;
-  onStartNewRound: () => void;
 }
 
 export function RepairAlertBoard({
@@ -26,7 +30,6 @@ export function RepairAlertBoard({
   nowMs,
   targetRoomId,
   onNavigateToRoom,
-  onStartNewRound,
 }: RepairAlertBoardProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -34,14 +37,15 @@ export function RepairAlertBoard({
   const fixedCount = round.tasks.filter((t) => t.fixed).length;
   const remainingCount = total - fixedCount;
   const remainingMs = getRemainingMs(round, nowMs);
-  const progressPct = Math.max(
-    0,
-    Math.min(100, (remainingMs / (round.durationSec * 1000)) * 100)
-  );
-  const isUrgent = round.status === 'active' && remainingMs <= 30000;
-  const isWarn = round.status === 'active' && remainingMs <= 60000 && !isUrgent;
   const isDone = round.status === 'completed';
   const isFailed = round.status === 'failed';
+  const nextRoundMs = isDone ? getNextRoundCountdownMs(round, nowMs) : 0;
+  const nextRoundSec = isDone ? Math.ceil(nextRoundMs / 1000) : 0;
+  const progressPct = isDone
+    ? Math.max(0, Math.min(100, (nextRoundMs / (NEXT_ROUND_DELAY_SEC * 1000)) * 100))
+    : Math.max(0, Math.min(100, (remainingMs / (round.durationSec * 1000)) * 100));
+  const isUrgent = round.status === 'active' && remainingMs <= 30000;
+  const isWarn = round.status === 'active' && remainingMs <= 60000 && !isUrgent;
 
   const timeColor = isDone
     ? 'text-emerald-300'
@@ -92,7 +96,7 @@ export function RepairAlertBoard({
               data-testid="repair-countdown"
               className={`font-mono-num text-sm font-extrabold tracking-wider sm:text-base ${timeColor}`}
             >
-              {isDone ? 'XONG' : isFailed ? 'THUA' : formatCountdown(remainingMs)}
+              {isDone ? `ĐỢT +${nextRoundSec}s` : isFailed ? 'THUA' : formatCountdown(remainingMs)}
             </span>
           </div>
 
@@ -113,7 +117,7 @@ export function RepairAlertBoard({
         <div className="h-1 w-full bg-slate-800/90">
           <div
             className={`h-full transition-[width] duration-300 ${barColor}`}
-            style={{ width: `${isDone ? 100 : progressPct}%` }}
+            style={{ width: `${progressPct}%` }}
           />
         </div>
       </button>
@@ -136,7 +140,7 @@ export function RepairAlertBoard({
               </h3>
               <p className="text-[11px] text-slate-400">
                 {isDone
-                  ? 'Phi hành đoàn đã hoàn thành mọi mục tiêu.'
+                  ? `Đợt lỗi tiếp theo sẽ tự xuất hiện sau ${nextRoundSec}s.`
                   : isFailed
                   ? `Chỉ kịp sửa ${fixedCount}/${total} vị trí trước khi hết giờ.`
                   : 'Chọn một phòng lỗi để bật mũi tên dẫn đường.'}
@@ -207,21 +211,6 @@ export function RepairAlertBoard({
             })}
           </ul>
 
-          {isDone && (
-            <div className="border-t border-slate-700/60 p-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onStartNewRound();
-                  setExpanded(false);
-                }}
-                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg bg-emerald-600/90 px-3 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Bắt đầu đợt sửa mới
-              </button>
-            </div>
-          )}
         </div>
       )}
 
@@ -237,17 +226,10 @@ export function RepairAlertBoard({
               Hoàn tất sửa chữa toàn tàu!
             </div>
             <div className="text-[11px] text-slate-300">
-              Đã xử lý {fixedCount}/${total} lỗi kịp lúc.
+              Đã xử lý {fixedCount}/{total} lỗi · Đợt lỗi mới sau{' '}
+              <span className="font-mono-num font-bold text-emerald-300">{nextRoundSec}s</span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onStartNewRound}
-            className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-[#38bdf8] px-3 text-xs font-bold text-[#041421] hover:bg-[#7dd3fc]"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Đợt mới
-          </button>
         </div>
       )}
     </div>

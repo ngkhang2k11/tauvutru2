@@ -260,6 +260,8 @@ export interface RepairRoundState {
   endsAt: number;
   durationSec: number;
   tasks: ActiveRepairTask[];
+  completedAt?: number;
+  nextRoundAt?: number;
 }
 
 export interface IncomingAsteroid {

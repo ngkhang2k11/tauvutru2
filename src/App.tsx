@@ -176,6 +176,8 @@ export default function App() {
           sound.playRoundComplete();
         } else if (prevStatus === 'active' && repairs.status === 'failed') {
           sound.playRoundFailed();
+        } else if (prevStatus === 'completed' && repairs.status === 'active') {
+          showRepairToast(`Đợt lỗi mới (#${repairs.roundNumber}) đã xuất hiện!`, 'cyan');
         }
       },
       onHazardState: (nextHazards, event) => {
@@ -532,7 +534,6 @@ export default function App() {
             onOpenMission={handleOpenMission}
             onSprayAntivirus={handleSprayAntivirus}
             onNavigateToRoom={(rid) => handleSelectRoom(rid)}
-            onStartNewRound={handleStartNewRound}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />

@@ -66,7 +66,6 @@ interface GameHudProps {
   onOpenMission: (missionId: string) => void;
   onSprayAntivirus?: (targetKind: 'nest' | 'zombie', targetId: string) => void;
   onNavigateToRoom: (roomId: RoomId) => void;
-  onStartNewRound: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -100,7 +99,6 @@ export function GameHud({
   onOpenMission,
   onSprayAntivirus,
   onNavigateToRoom,
-  onStartNewRound,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
@@ -166,7 +164,6 @@ export function GameHud({
                 nowMs={nowMs}
                 targetRoomId={targetRoomId}
                 onNavigateToRoom={onNavigateToRoom}
-                onStartNewRound={onStartNewRound}
               />
             )}
 

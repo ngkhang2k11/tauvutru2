@@ -20,6 +20,7 @@ import {
   createRepairRound,
   markStationRepaired,
   resolveRoundStatus,
+  shouldAutoStartNextRound,
   spawnImpactFaults,
 } from './src/shared/repairs';
 import {
@@ -401,59 +402,46 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       if (!room) return;
       if (!entryIsInRoom(room, client.id)) return;
       room.repairs = resolveRoundStatus(room.repairs, now);
-      // Do not allow regenerating repair faults while a round is still active
-      if (room.repairs.status === 'active') return;
+      // Only allow manual restart after defeat; completed rounds auto-start after 10s
+      if (room.repairs.status !== 'failed') return;
 
-      if (room.repairs.status === 'failed') {
-        // Full match restart after defeat
-        room.repairs = createRepairRound(now, { roundNumber: 1 });
-        room.hazards = createInitialHazards(now);
-        let idx = 0;
-        for (const entry of room.players.values()) {
-          const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
-          idx++;
-          entry.state.x = spawn.x;
-          entry.state.y = spawn.y;
-          entry.state.vx = 0;
-          entry.state.vy = 0;
-          entry.state.isMoving = false;
-          entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
-          entry.state.vitals = createInitialVitals();
-          send(entry.client.ws, {
-            type: 'player_vitals',
+      // Full match restart after defeat
+      room.repairs = createRepairRound(now, { roundNumber: 1 });
+      room.hazards = createInitialHazards(now);
+      let idx = 0;
+      for (const entry of room.players.values()) {
+        const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+        idx++;
+        entry.state.x = spawn.x;
+        entry.state.y = spawn.y;
+        entry.state.vx = 0;
+        entry.state.vy = 0;
+        entry.state.isMoving = false;
+        entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
+        entry.state.vitals = createInitialVitals();
+        send(entry.client.ws, {
+          type: 'player_vitals',
+          playerId: entry.state.id,
+          vitals: entry.state.vitals,
+          respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+        });
+        broadcast(
+          room,
+          {
+            type: 'player_moved',
             playerId: entry.state.id,
-            vitals: entry.state.vitals,
-            respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
-          });
-          broadcast(
-            room,
-            {
-              type: 'player_moved',
-              playerId: entry.state.id,
-              x: spawn.x,
-              y: spawn.y,
-              vx: 0,
-              vy: 0,
-              facing: 0,
-              isMoving: false,
-              roomId: entry.state.roomId,
-            },
-            entry.state.id
-          );
-        }
-        broadcast(room, { type: 'hazard_state', hazards: room.hazards });
-        broadcast(room, { type: 'repair_state', repairs: room.repairs });
-        break;
+            x: spawn.x,
+            y: spawn.y,
+            vx: 0,
+            vy: 0,
+            facing: 0,
+            isMoving: false,
+            roomId: entry.state.roomId,
+          },
+          entry.state.id
+        );
       }
-
-      const nextRoundNumber = room.repairs.roundNumber + 1;
-      const durationSec = typeof msg.durationSec === 'number' && Number.isFinite(msg.durationSec) ? msg.durationSec : undefined;
-      const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? msg.count : undefined;
-      room.repairs = createRepairRound(now, {
-        roundNumber: nextRoundNumber,
-        durationSec,
-        count,
-      });
+      broadcast(room, { type: 'hazard_state', hazards: room.hazards });
       broadcast(room, { type: 'repair_state', repairs: room.repairs });
       break;
     }
@@ -813,6 +801,9 @@ async function startServer(): Promise<void> {
           room.repairs = nextRep;
           broadcast(room, { type: 'repair_state', repairs: room.repairs });
         }
+      } else if (shouldAutoStartNextRound(room.repairs, now)) {
+        room.repairs = createRepairRound(now, { roundNumber: room.repairs.roundNumber + 1 });
+        broadcast(room, { type: 'repair_state', repairs: room.repairs });
       }
 
       // Freeze hazards, zombies, and survival drift after defeat

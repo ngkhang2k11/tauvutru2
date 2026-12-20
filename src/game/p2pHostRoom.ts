@@ -10,6 +10,7 @@ import {
   createRepairRound,
   markStationRepaired,
   resolveRoundStatus,
+  shouldAutoStartNextRound,
   spawnImpactFaults,
 } from '../shared/repairs';
 import {
@@ -327,60 +328,44 @@ export class P2PHostRoom {
       case 'repair_start_round': {
         if (!this.players.has(senderId)) return;
         this.repairs = resolveRoundStatus(this.repairs, now);
-        if (this.repairs.status === 'active') return;
+        // Only allow manual restart after defeat; completed rounds auto-start after 10s
+        if (this.repairs.status !== 'failed') return;
 
-        if (this.repairs.status === 'failed') {
-          this.repairs = createRepairRound(now, { roundNumber: 1 });
-          this.hazards = createInitialHazards(now);
-          let idx = 0;
-          for (const player of this.players.values()) {
-            const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
-            idx++;
-            player.x = spawn.x;
-            player.y = spawn.y;
-            player.vx = 0;
-            player.vy = 0;
-            player.isMoving = false;
-            player.roomId = getRoomAtPoint(spawn.x, spawn.y);
-            player.vitals = createInitialVitals();
-            this.transport.sendTo(player.id, {
-              type: 'player_vitals',
+        this.repairs = createRepairRound(now, { roundNumber: 1 });
+        this.hazards = createInitialHazards(now);
+        let idx = 0;
+        for (const player of this.players.values()) {
+          const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+          idx++;
+          player.x = spawn.x;
+          player.y = spawn.y;
+          player.vx = 0;
+          player.vy = 0;
+          player.isMoving = false;
+          player.roomId = getRoomAtPoint(spawn.x, spawn.y);
+          player.vitals = createInitialVitals();
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: player.vitals,
+            respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+          });
+          this.transport.broadcast(
+            {
+              type: 'player_moved',
               playerId: player.id,
-              vitals: player.vitals,
-              respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
-            });
-            this.transport.broadcast(
-              {
-                type: 'player_moved',
-                playerId: player.id,
-                x: spawn.x,
-                y: spawn.y,
-                vx: 0,
-                vy: 0,
-                facing: 0,
-                isMoving: false,
-                roomId: player.roomId,
-              },
-              player.id
-            );
-          }
-          this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
-          this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
-          break;
+              x: spawn.x,
+              y: spawn.y,
+              vx: 0,
+              vy: 0,
+              facing: 0,
+              isMoving: false,
+              roomId: player.roomId,
+            },
+            player.id
+          );
         }
-
-        const nextRoundNumber = this.repairs.roundNumber + 1;
-        const durationSec =
-          typeof msg.durationSec === 'number' && Number.isFinite(msg.durationSec)
-            ? msg.durationSec
-            : undefined;
-        const count =
-          typeof msg.count === 'number' && Number.isFinite(msg.count) ? msg.count : undefined;
-        this.repairs = createRepairRound(now, {
-          roundNumber: nextRoundNumber,
-          durationSec,
-          count,
-        });
+        this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
         this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
         break;
       }
@@ -649,6 +634,9 @@ export class P2PHostRoom {
         this.repairs = nextRep;
         this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
       }
+    } else if (shouldAutoStartNextRound(this.repairs, now)) {
+      this.repairs = createRepairRound(now, { roundNumber: this.repairs.roundNumber + 1 });
+      this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
     }
 
     if (this.repairs.status === 'failed') return;
