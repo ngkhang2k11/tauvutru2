@@ -1,3 +1,5 @@
+import Peer, { type DataConnection } from 'peerjs';
+import { normalizeRoomCode } from '../shared/physics';
 import type {
   ChatMessage,
   ClientToServerMessage,
@@ -11,10 +13,12 @@ import type {
   ShipEventNotice,
   ShipHazardState,
 } from '../shared/types';
+import { P2PHostRoom } from './p2pHostRoom';
 
 export interface NetworkCallbacks {
   onConnected?: () => void;
   onDisconnected?: () => void;
+  onHostClosed?: (message: string) => void;
   onError?: (message: string) => void;
   onRoomJoined?: (payload: {
     roomCode: string;
@@ -43,40 +47,118 @@ export interface NetworkCallbacks {
   onChatMessage?: (message: ChatMessage) => void;
   onRepairState?: (repairs: RepairRoundState, lastFixed?: { stationId: string; playerName: string }) => void;
   onHazardState?: (hazards: ShipHazardState, event?: ShipEventNotice) => void;
-  onPlayerVitals?: (payload: { playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean } }) => void;
+  onPlayerVitals?: (payload: {
+    playerId: string;
+    vitals: PlayerVitals;
+    respawned?: { x: number; y: number; toSpawn?: boolean };
+  }) => void;
   onPeerLinkChanged?: (peerId: string, mode: 'p2p' | 'relay') => void;
 }
 
-interface PeerLink {
+interface WsPeerLink {
   pc: RTCPeerConnection;
   dc: RTCDataChannel | null;
   connected: boolean;
 }
 
+type TransportMode = 'idle' | 'p2p-host' | 'p2p-guest' | 'ws';
+
+const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const PEER_PREFIX = 'tau-k8-room-';
+const PEER_CONNECT_TIMEOUT_MS = 5000;
+const GUEST_OPEN_TIMEOUT_MS = 7000;
+
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
   ],
 };
 
+function generateRoomCode(): string {
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 6; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += ROOM_CHARS[bytes[i] % ROOM_CHARS.length];
+  }
+  return code;
+}
+
+function peerIdForRoom(code: string): string {
+  return `${PEER_PREFIX}${normalizeRoomCode(code)}`;
+}
+
+function parseServerMessage(raw: unknown): ServerToClientMessage | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as ServerToClientMessage;
+      return parsed && typeof parsed === 'object' && typeof parsed.type === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object' && typeof (raw as { type?: unknown }).type === 'string') {
+    return raw as ServerToClientMessage;
+  }
+  return null;
+}
+
+function parseClientMessage(raw: unknown): ClientToServerMessage | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as ClientToServerMessage;
+      return parsed && typeof parsed === 'object' && typeof parsed.type === 'string' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object' && typeof (raw as { type?: unknown }).type === 'string') {
+    return raw as ClientToServerMessage;
+  }
+  return null;
+}
+
 /**
- * Hybrid Multiplayer Client:
- * - Connects to Express + ws signaling/room server (/ws) for real room codes, max 8 players,
- *   authoritative presence, chat, and automatic relay fallback.
- * - Simultaneously establishes direct WebRTC DataChannel P2P links with peers in the same room
- *   for low-latency peer-to-peer movement and emote updates.
+ * Serverless-friendly Hybrid P2P Multiplayer Client:
+ * - Primary: Host-Authoritative WebRTC P2P using PeerJS DataChannels (zero Firebase writes,
+ *   zero stateful backend needed — works directly on Vercel, Netlify, GitHub Pages, etc.).
+ * - Fallback: Express + ws signaling/room server (/ws) if PeerJS signaling is unreachable
+ *   or if joining a room hosted via the Node relay server.
  */
 export class ShipNetworkClient {
-  private ws: WebSocket | null = null;
   private cb: NetworkCallbacks;
+  private mode: TransportMode = 'idle';
+  private sessionEpoch = 0;
+
+  // Room identity
   private selfId: string | null = null;
   private roomCode: string | null = null;
-  private peers = new Map<string, PeerLink>();
+
+  // PeerJS P2P state
+  private peer: Peer | null = null;
+  private hostRoom: P2PHostRoom | null = null;
+  private guestConns = new Map<string, DataConnection>();
+  private hostConn: DataConnection | null = null;
+  private peerJoinedRoom = false;
+
+  // Move throttling
+  private lastMoveSent = 0;
+  private lastMoveWasMoving = false;
+
+  // Fallback WS + WebRTC state
+  private ws: WebSocket | null = null;
+  private wsPeers = new Map<string, WsPeerLink>();
   private reconnectTimer: number | null = null;
   private shouldStayConnected = false;
-  private pendingCreateOrJoin: ClientToServerMessage | null = null;
-  private lastWsMoveSent = 0;
+  private pendingWsAction: ClientToServerMessage | null = null;
 
   constructor(callbacks: NetworkCallbacks) {
     this.cb = callbacks;
@@ -87,50 +169,394 @@ export class ShipNetworkClient {
     return `${protocol}//${window.location.host}/ws`;
   }
 
-  connect(): void {
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+  createRoom(name: string, colorId: string, preferredCode?: string): void {
+    this.resetSession();
+    const epoch = this.sessionEpoch;
+    const initialCode =
+      preferredCode && normalizeRoomCode(preferredCode).length === 6
+        ? normalizeRoomCode(preferredCode)
+        : generateRoomCode();
+
+    this.tryCreatePeerHost(epoch, initialCode, name, colorId, 0);
+  }
+
+  private tryCreatePeerHost(
+    epoch: number,
+    code: string,
+    name: string,
+    colorId: string,
+    attempt: number
+  ): void {
+    if (epoch !== this.sessionEpoch) return;
+
+    let peer: Peer;
+    try {
+      peer = new Peer(peerIdForRoom(code), {
+        config: RTC_CONFIG,
+        debug: 0,
+      });
+    } catch {
+      this.fallbackCreateViaWs(epoch, name, colorId, code);
       return;
     }
+
+    this.peer = peer;
+    this.mode = 'p2p-host';
+    let settled = false;
+
+    const timer = window.setTimeout(() => {
+      if (settled || epoch !== this.sessionEpoch) return;
+      settled = true;
+      this.cleanupPeerOnly();
+      this.fallbackCreateViaWs(epoch, name, colorId, code);
+    }, PEER_CONNECT_TIMEOUT_MS);
+
+    peer.on('open', (id) => {
+      if (settled || epoch !== this.sessionEpoch) return;
+      settled = true;
+      window.clearTimeout(timer);
+
+      this.selfId = id;
+      this.roomCode = code;
+      this.peerJoinedRoom = true;
+      this.cb.onConnected?.();
+
+      const hostRoom = new P2PHostRoom(code, id, {
+        sendTo: (playerId, msg) => {
+          if (playerId === this.selfId) {
+            this.handleServerMessage(msg);
+          } else {
+            const conn = this.guestConns.get(playerId);
+            if (conn && conn.open) {
+              try {
+                conn.send(msg);
+              } catch {
+                // Ignore closed channel write
+              }
+            }
+          }
+        },
+        broadcast: (msg, excludeId) => {
+          if (excludeId !== this.selfId) {
+            this.handleServerMessage(msg);
+          }
+          for (const [guestId, conn] of this.guestConns) {
+            if (excludeId && guestId === excludeId) continue;
+            if (conn.open) {
+              try {
+                conn.send(msg);
+              } catch {
+                // Ignore closed channel write
+              }
+            }
+          }
+        },
+      });
+
+      this.hostRoom = hostRoom;
+      hostRoom.addPlayer(id, name, colorId, true);
+      hostRoom.start();
+    });
+
+    peer.on('connection', (conn) => {
+      if (epoch !== this.sessionEpoch || !this.hostRoom) {
+        try {
+          conn.close();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+
+      const guestId = conn.peer;
+      const existing = this.guestConns.get(guestId);
+      if (existing && existing !== conn) {
+        try {
+          existing.close();
+        } catch {
+          // Ignore
+        }
+      }
+      this.guestConns.set(guestId, conn);
+
+      conn.on('open', () => {
+        if (epoch !== this.sessionEpoch) return;
+        this.cb.onPeerLinkChanged?.(guestId, 'p2p');
+      });
+
+      conn.on('data', (raw) => {
+        if (epoch !== this.sessionEpoch || !this.hostRoom) return;
+        const msg = parseClientMessage(raw);
+        if (!msg) return;
+        this.hostRoom.handleMessage(guestId, msg);
+      });
+
+      const handleGuestClose = () => {
+        if (this.guestConns.get(guestId) === conn) {
+          this.guestConns.delete(guestId);
+          this.hostRoom?.removePlayer(guestId);
+        }
+      };
+
+      conn.on('close', handleGuestClose);
+      conn.on('error', handleGuestClose);
+    });
+
+    peer.on('disconnected', () => {
+      if (epoch !== this.sessionEpoch || peer.destroyed) return;
+      // Keep existing WebRTC channels alive while reconnecting to signaling for new guests
+      try {
+        peer.reconnect();
+      } catch {
+        // Ignore transient reconnect errors
+      }
+    });
+
+    peer.on('error', (err) => {
+      if (epoch !== this.sessionEpoch) return;
+      const errType = (err as { type?: string } | null)?.type ?? '';
+
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timer);
+        this.cleanupPeerOnly();
+
+        if (errType === 'unavailable-id' && attempt < 4) {
+          this.tryCreatePeerHost(epoch, generateRoomCode(), name, colorId, attempt + 1);
+          return;
+        }
+        this.fallbackCreateViaWs(epoch, name, colorId, code);
+      }
+    });
+  }
+
+  joinRoom(roomCode: string, name: string, colorId: string): void {
+    const code = normalizeRoomCode(roomCode);
+    if (code.length < 4) {
+      this.cb.onError?.('Mã phòng không hợp lệ.');
+      return;
+    }
+
+    this.resetSession();
+    const epoch = this.sessionEpoch;
+    this.tryJoinPeerHost(epoch, code, name, colorId);
+  }
+
+  private tryJoinPeerHost(epoch: number, code: string, name: string, colorId: string): void {
+    if (epoch !== this.sessionEpoch) return;
+
+    let peer: Peer;
+    try {
+      peer = new Peer({
+        config: RTC_CONFIG,
+        debug: 0,
+      });
+    } catch {
+      this.fallbackJoinViaWs(epoch, code, name, colorId);
+      return;
+    }
+
+    this.peer = peer;
+    this.mode = 'p2p-guest';
+    let settled = false;
+
+    const failAndFallback = (notFound: boolean) => {
+      if (settled || epoch !== this.sessionEpoch) return;
+      settled = true;
+      window.clearTimeout(timer);
+      this.cleanupPeerOnly();
+      this.fallbackJoinViaWs(
+        epoch,
+        code,
+        name,
+        colorId,
+        notFound
+          ? `Không tìm thấy phòng ${code}. Hãy kiểm tra lại mã hoặc đảm bảo chủ phòng đang mở game.`
+          : `Không thể kết nối P2P tới phòng ${code}. Vui lòng kiểm tra mạng và thử lại.`
+      );
+    };
+
+    const timer = window.setTimeout(() => failAndFallback(false), GUEST_OPEN_TIMEOUT_MS);
+
+    peer.on('open', (myId) => {
+      if (settled || epoch !== this.sessionEpoch) return;
+      this.selfId = myId;
+      this.roomCode = code;
+
+      const conn = peer.connect(peerIdForRoom(code), { reliable: true });
+      this.hostConn = conn;
+
+      conn.on('open', () => {
+        if (settled || epoch !== this.sessionEpoch) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.cb.onConnected?.();
+        try {
+          conn.send({
+            type: 'join_room',
+            roomCode: code,
+            name,
+            colorId,
+          } satisfies ClientToServerMessage);
+        } catch {
+          this.cb.onError?.('Không thể gửi yêu cầu vào phòng.');
+        }
+      });
+
+      conn.on('data', (raw) => {
+        if (epoch !== this.sessionEpoch) return;
+        const msg = parseServerMessage(raw);
+        if (!msg) return;
+        if (msg.type === 'room_joined') {
+          this.peerJoinedRoom = true;
+          this.handleServerMessage(msg);
+          for (const p of msg.players) {
+            if (p.id !== msg.selfId) {
+              this.cb.onPeerLinkChanged?.(p.id, 'p2p');
+            }
+          }
+          return;
+        }
+        if (msg.type === 'player_joined' && msg.player.id !== this.selfId) {
+          this.handleServerMessage(msg);
+          this.cb.onPeerLinkChanged?.(msg.player.id, 'p2p');
+          return;
+        }
+        this.handleServerMessage(msg);
+      });
+
+      conn.on('close', () => {
+        if (epoch !== this.sessionEpoch) return;
+        if (!settled) {
+          failAndFallback(false);
+          return;
+        }
+        if (this.peerJoinedRoom) {
+          this.resetSession();
+          this.cb.onHostClosed?.('Chủ phòng đã đóng phòng hoặc mất kết nối.');
+        }
+      });
+
+      conn.on('error', () => {
+        if (epoch !== this.sessionEpoch) return;
+        if (!settled) {
+          failAndFallback(false);
+        }
+      });
+    });
+
+    peer.on('error', (err) => {
+      if (epoch !== this.sessionEpoch) return;
+      const errType = (err as { type?: string } | null)?.type ?? '';
+      if (!settled) {
+        failAndFallback(errType === 'peer-unavailable');
+      }
+    });
+  }
+
+  private fallbackCreateViaWs(
+    epoch: number,
+    name: string,
+    colorId: string,
+    preferredCode?: string
+  ): void {
+    if (epoch !== this.sessionEpoch) return;
+    this.mode = 'ws';
+    this.pendingWsAction = { type: 'create_room', name, colorId, preferredCode };
+    this.openFallbackWs(
+      epoch,
+      'Không thể kết nối máy chủ P2P. Vui lòng kiểm tra kết nối mạng và thử lại.'
+    );
+  }
+
+  private fallbackJoinViaWs(
+    epoch: number,
+    code: string,
+    name: string,
+    colorId: string,
+    fallbackError = `Không tìm thấy phòng ${code}.`
+  ): void {
+    if (epoch !== this.sessionEpoch) return;
+    this.mode = 'ws';
+    this.pendingWsAction = { type: 'join_room', roomCode: code, name, colorId };
+    this.openFallbackWs(epoch, fallbackError);
+  }
+
+  private openFallbackWs(epoch: number, failMessage: string): void {
+    if (epoch !== this.sessionEpoch) return;
     this.shouldStayConnected = true;
-    const ws = new WebSocket(this.getWsUrl());
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.getWsUrl());
+    } catch {
+      this.mode = 'idle';
+      this.cb.onError?.(failMessage);
+      return;
+    }
+
     this.ws = ws;
+    let opened = false;
+    const timer = window.setTimeout(() => {
+      if (opened || epoch !== this.sessionEpoch) return;
+      try {
+        ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+      this.mode = 'idle';
+      this.shouldStayConnected = false;
+      this.cb.onError?.(failMessage);
+    }, 3500);
 
     ws.addEventListener('open', () => {
+      if (epoch !== this.sessionEpoch) {
+        ws.close();
+        return;
+      }
+      opened = true;
+      window.clearTimeout(timer);
       this.cb.onConnected?.();
-      if (this.pendingCreateOrJoin) {
-        this.sendWs(this.pendingCreateOrJoin);
-        this.pendingCreateOrJoin = null;
+      if (this.pendingWsAction) {
+        this.sendWs(this.pendingWsAction);
+        this.pendingWsAction = null;
       }
     });
 
     ws.addEventListener('message', (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as ServerToClientMessage;
-        this.handleServerMessage(msg);
-      } catch {
-        // Ignore malformed packets
-      }
+      if (epoch !== this.sessionEpoch) return;
+      const msg = parseServerMessage(String(ev.data));
+      if (msg) this.handleServerMessage(msg);
     });
 
     ws.addEventListener('close', () => {
+      if (epoch !== this.sessionEpoch) return;
+      window.clearTimeout(timer);
       this.ws = null;
+      if (!opened) {
+        this.mode = 'idle';
+        this.shouldStayConnected = false;
+        this.cb.onError?.(failMessage);
+        return;
+      }
       this.cb.onDisconnected?.();
       if (this.shouldStayConnected && this.roomCode) {
-        this.scheduleReconnect();
+        this.scheduleWsReconnect(epoch);
       }
     });
 
     ws.addEventListener('error', () => {
-      // Handled by close event
+      // Handled by close/timeout
     });
   }
 
-  private scheduleReconnect(): void {
+  private scheduleWsReconnect(epoch: number): void {
     if (this.reconnectTimer !== null) return;
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.shouldStayConnected) {
-        this.connect();
+      if (epoch === this.sessionEpoch && this.shouldStayConnected && this.mode === 'ws') {
+        this.openFallbackWs(epoch, 'Mất kết nối tới máy chủ phòng.');
       }
     }, 2200);
   }
@@ -141,48 +567,56 @@ export class ShipNetworkClient {
     }
   }
 
-  createRoom(name: string, colorId: string, preferredCode?: string): void {
-    const msg: ClientToServerMessage = {
-      type: 'create_room',
-      name,
-      colorId,
-      preferredCode,
-    };
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.sendWs(msg);
-    } else {
-      this.pendingCreateOrJoin = msg;
-      this.connect();
+  private sendCommand(msg: ClientToServerMessage): void {
+    if (this.mode === 'p2p-host') {
+      if (this.hostRoom && this.selfId) {
+        this.hostRoom.handleMessage(this.selfId, msg);
+      }
+      return;
     }
-  }
-
-  joinRoom(roomCode: string, name: string, colorId: string): void {
-    const msg: ClientToServerMessage = {
-      type: 'join_room',
-      roomCode,
-      name,
-      colorId,
-    };
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.mode === 'p2p-guest') {
+      if (this.hostConn && this.hostConn.open) {
+        try {
+          this.hostConn.send(msg);
+        } catch {
+          // Ignore closed channel
+        }
+      }
+      return;
+    }
+    if (this.mode === 'ws') {
       this.sendWs(msg);
-    } else {
-      this.pendingCreateOrJoin = msg;
-      this.connect();
     }
   }
 
   leaveRoom(): void {
-    this.roomCode = null;
-    this.selfId = null;
-    this.pendingCreateOrJoin = null;
-    this.closeAllPeers();
-    this.sendWs({ type: 'leave_room' });
+    if (this.mode === 'ws') {
+      this.sendWs({ type: 'leave_room' });
+    } else if (this.mode === 'p2p-guest' && this.hostConn?.open) {
+      try {
+        this.hostConn.send({ type: 'leave_room' } satisfies ClientToServerMessage);
+      } catch {
+        // Ignore
+      }
+    }
+    this.resetSession();
   }
 
   sendMove(x: number, y: number, vx: number, vy: number, facing: number, isMoving: boolean): void {
     if (!this.selfId || !this.roomCode) return;
 
-    // 1. Broadcast directly over established WebRTC P2P data channels
+    const now = performance.now();
+    const stopTransition = !isMoving && this.lastMoveWasMoving;
+    if (!stopTransition && now - this.lastMoveSent < 50) return;
+    this.lastMoveSent = now;
+    this.lastMoveWasMoving = isMoving;
+
+    if (this.mode === 'p2p-host' || this.mode === 'p2p-guest') {
+      this.sendCommand({ type: 'move', x, y, vx, vy, facing, isMoving });
+      return;
+    }
+
+    // Fallback WS mode: also send over direct WebRTC channels if established
     const p2pPacket: P2PMessage = {
       type: 'move',
       id: this.selfId,
@@ -195,74 +629,67 @@ export class ShipNetworkClient {
       t: Date.now(),
     };
     const encoded = JSON.stringify(p2pPacket);
-    let anyRelayNeeded = this.peers.size === 0;
-    for (const peer of this.peers.values()) {
+    for (const peer of this.wsPeers.values()) {
       if (peer.connected && peer.dc && peer.dc.readyState === 'open') {
         try {
           peer.dc.send(encoded);
         } catch {
-          anyRelayNeeded = true;
+          // Ignore
         }
-      } else {
-        anyRelayNeeded = true;
       }
     }
-
-    // 2. Always keep server updated (throttled when all peers have active P2P)
-    const now = performance.now();
-    const minInterval = anyRelayNeeded ? 50 : 250;
-    if (now - this.lastWsMoveSent >= minInterval) {
-      this.lastWsMoveSent = now;
-      this.sendWs({ type: 'move', x, y, vx, vy, facing, isMoving });
-    }
+    this.sendWs({ type: 'move', x, y, vx, vy, facing, isMoving });
   }
 
   sendEmote(emote: EmoteId): void {
     if (!this.selfId) return;
-    this.sendWs({ type: 'emote', emote });
-    const pkt: P2PMessage = { type: 'emote', id: this.selfId, emote };
-    const encoded = JSON.stringify(pkt);
-    for (const peer of this.peers.values()) {
-      if (peer.connected && peer.dc && peer.dc.readyState === 'open') {
-        try {
-          peer.dc.send(encoded);
-        } catch {
-          // Relay via WS already sent
+    this.sendCommand({ type: 'emote', emote });
+    if (this.mode === 'ws') {
+      const pkt: P2PMessage = { type: 'emote', id: this.selfId, emote };
+      const encoded = JSON.stringify(pkt);
+      for (const peer of this.wsPeers.values()) {
+        if (peer.connected && peer.dc && peer.dc.readyState === 'open') {
+          try {
+            peer.dc.send(encoded);
+          } catch {
+            // Relay via WS already sent
+          }
         }
       }
     }
   }
 
   sendChat(text: string): void {
-    this.sendWs({ type: 'chat', text });
+    this.sendCommand({ type: 'chat', text });
   }
 
   sendRepairComplete(stationId: string): void {
-    this.sendWs({ type: 'repair_complete', stationId });
+    this.sendCommand({ type: 'repair_complete', stationId });
   }
 
   sendStartRepairRound(durationSec?: number, count?: number): void {
-    this.sendWs({ type: 'repair_start_round', durationSec, count });
+    this.sendCommand({ type: 'repair_start_round', durationSec, count });
   }
 
   sendMissionComplete(missionId: string): void {
-    this.sendWs({ type: 'mission_complete', missionId });
+    this.sendCommand({ type: 'mission_complete', missionId });
   }
 
   sendTriggerAsteroid(): void {
-    this.sendWs({ type: 'trigger_asteroid' });
+    this.sendCommand({ type: 'trigger_asteroid' });
   }
 
   sendSprayAntivirus(targetKind: 'nest' | 'zombie', targetId: string): void {
-    this.sendWs({ type: 'spray_antivirus', targetKind, targetId });
+    this.sendCommand({ type: 'spray_antivirus', targetKind, targetId });
   }
 
   updateProfile(name: string, colorId: string): void {
-    this.sendWs({ type: 'update_profile', name, colorId });
+    this.sendCommand({ type: 'update_profile', name, colorId });
   }
 
   getPeerMode(peerId: string): 'p2p' | 'relay' {
-    return this.peers.get(peerId)?.connected ? 'p2p' : 'relay';
+    if (this.mode === 'p2p-host' || this.mode === 'p2p-guest') return 'p2p';
+    return this.wsPeers.get(peerId)?.connected ? 'p2p' : 'relay';
   }
 
   private handleServerMessage(msg: ServerToClientMessage): void {
@@ -274,7 +701,7 @@ export class ShipNetworkClient {
       case 'room_joined': {
         this.roomCode = msg.roomCode;
         this.selfId = msg.selfId;
-        this.closeAllPeers();
+        this.closeAllWsPeers();
         this.cb.onRoomJoined?.({
           roomCode: msg.roomCode,
           selfId: msg.selfId,
@@ -284,10 +711,11 @@ export class ShipNetworkClient {
           hazards: msg.hazards,
           isHost: msg.isHost,
         });
-        // Initiate WebRTC P2P connections to existing peers (polite deterministic tie-break)
-        for (const p of msg.players) {
-          if (p.id !== msg.selfId) {
-            this.initiatePeerConnection(p.id, msg.selfId > p.id);
+        if (this.mode === 'ws') {
+          for (const p of msg.players) {
+            if (p.id !== msg.selfId) {
+              this.initiateWsPeerConnection(p.id, msg.selfId > p.id);
+            }
           }
         }
         break;
@@ -295,19 +723,32 @@ export class ShipNetworkClient {
 
       case 'player_joined':
         this.cb.onPlayerJoined?.(msg.player);
-        if (this.selfId && msg.player.id !== this.selfId) {
-          this.initiatePeerConnection(msg.player.id, this.selfId > msg.player.id);
+        if (this.mode === 'ws' && this.selfId && msg.player.id !== this.selfId) {
+          this.initiateWsPeerConnection(msg.player.id, this.selfId > msg.player.id);
         }
         break;
 
       case 'player_left':
-        this.closePeer(msg.playerId);
+        this.closeWsPeer(msg.playerId);
         this.cb.onPlayerLeft?.(msg.playerId);
         break;
 
       case 'player_moved': {
-        // Prefer direct P2P packet if connected; still apply server packet for reconciliation
-        const viaP2P = Boolean(this.peers.get(msg.playerId)?.connected);
+        if (this.mode === 'p2p-host' || this.mode === 'p2p-guest') {
+          this.cb.onPlayerMoved?.({
+            playerId: msg.playerId,
+            x: msg.x,
+            y: msg.y,
+            vx: msg.vx,
+            vy: msg.vy,
+            facing: msg.facing,
+            isMoving: msg.isMoving,
+            roomId: msg.roomId,
+            viaP2P: true,
+          });
+          break;
+        }
+        const viaP2P = Boolean(this.wsPeers.get(msg.playerId)?.connected);
         if (!viaP2P) {
           this.cb.onPlayerMoved?.({
             playerId: msg.playerId,
@@ -361,19 +802,21 @@ export class ShipNetworkClient {
         break;
 
       case 'rtc_signal':
-        this.handleRtcSignal(msg.fromId, msg.signal).catch(() => {});
+        if (this.mode === 'ws') {
+          this.handleRtcSignal(msg.fromId, msg.signal).catch(() => {});
+        }
         break;
     }
   }
 
-  private initiatePeerConnection(peerId: string, createOffer: boolean): PeerLink | null {
+  private initiateWsPeerConnection(peerId: string, createOffer: boolean): WsPeerLink | null {
     if (typeof RTCPeerConnection === 'undefined') return null;
-    const existing = this.peers.get(peerId);
+    const existing = this.wsPeers.get(peerId);
     if (existing) return existing;
 
     const pc = new RTCPeerConnection(RTC_CONFIG);
-    const link: PeerLink = { pc, dc: null, connected: false };
-    this.peers.set(peerId, link);
+    const link: WsPeerLink = { pc, dc: null, connected: false };
+    this.wsPeers.set(peerId, link);
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
@@ -461,9 +904,9 @@ export class ShipNetworkClient {
 
   private async handleRtcSignal(fromId: string, signal: RtcSignalPayload): Promise<void> {
     if (typeof RTCPeerConnection === 'undefined') return;
-    let link = this.peers.get(fromId);
+    let link = this.wsPeers.get(fromId);
     if (!link) {
-      link = this.initiatePeerConnection(fromId, false) ?? undefined;
+      link = this.initiateWsPeerConnection(fromId, false) ?? undefined;
     }
     if (!link) return;
 
@@ -489,8 +932,8 @@ export class ShipNetworkClient {
     }
   }
 
-  private closePeer(peerId: string): void {
-    const link = this.peers.get(peerId);
+  private closeWsPeer(peerId: string): void {
+    const link = this.wsPeers.get(peerId);
     if (!link) return;
     try {
       link.dc?.close();
@@ -498,27 +941,73 @@ export class ShipNetworkClient {
     } catch {
       // Ignore close error
     }
-    this.peers.delete(peerId);
+    this.wsPeers.delete(peerId);
   }
 
-  private closeAllPeers(): void {
-    for (const id of Array.from(this.peers.keys())) {
-      this.closePeer(id);
+  private closeAllWsPeers(): void {
+    for (const id of Array.from(this.wsPeers.keys())) {
+      this.closeWsPeer(id);
     }
   }
 
-  destroy(): void {
+  private cleanupPeerOnly(): void {
+    this.hostRoom?.destroy();
+    this.hostRoom = null;
+
+    if (this.hostConn) {
+      try {
+        this.hostConn.close();
+      } catch {
+        // Ignore
+      }
+      this.hostConn = null;
+    }
+
+    for (const conn of this.guestConns.values()) {
+      try {
+        conn.close();
+      } catch {
+        // Ignore
+      }
+    }
+    this.guestConns.clear();
+
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // Ignore
+      }
+      this.peer = null;
+    }
+    this.peerJoinedRoom = false;
+  }
+
+  private resetSession(): void {
+    this.sessionEpoch++;
     this.shouldStayConnected = false;
+    this.pendingWsAction = null;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.closeAllPeers();
-    try {
-      this.ws?.close();
-    } catch {
-      // Ignore
+    this.cleanupPeerOnly();
+    this.closeAllWsPeers();
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
     }
-    this.ws = null;
+    this.roomCode = null;
+    this.selfId = null;
+    this.mode = 'idle';
+    this.lastMoveWasMoving = false;
+  }
+
+  destroy(): void {
+    this.resetSession();
   }
 }

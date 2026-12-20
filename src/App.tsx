@@ -97,6 +97,22 @@ export default function App() {
         setConnecting(false);
         setErrorMessage(msg);
       },
+      onHostClosed: (msg) => {
+        setConnecting(false);
+        setErrorMessage(msg);
+        engineRef.current?.setTargetRoom(null);
+        engineRef.current?.setRepairRound(null);
+        engineRef.current?.setHazards(null);
+        engineRef.current?.setPhase('title');
+        setPhase('title');
+        setMapOpen(false);
+        setActiveRepairStationId(null);
+        setActiveMissionId(null);
+        setRepairRound(null);
+        setHazards(null);
+        setRoomCode('');
+        setChatMessages([]);
+      },
       onRoomJoined: ({ roomCode: joinedCode, selfId: myId, players, chat, repairs, hazards: nextHazards }) => {
         setConnecting(false);
         setErrorMessage(null);
