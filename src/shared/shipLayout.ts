@@ -1,0 +1,608 @@
+import type { CorridorDef, DoorwayDef, RoomDef, RoomId, ShipProp } from './types';
+
+/**
+ * Single source of truth for Tàu Viễn Chinh K-8 (4440 x 3620).
+ * Ship faces RIGHT (+X = Bow/Helm, -X = Stern/Main Engine).
+ *
+ * Doorway rules:
+ * - Phòng khách (lounge): EXACTLY 4 doorways (North, South, West, East)
+ * - All other 20 rooms: EXACTLY 1 doorway each
+ */
+
+export const ROOMS: RoomDef[] = [
+  // --- STERN (WEST) ---
+  {
+    id: 'aux_engine_1',
+    name: 'Động cơ phụ 1',
+    shortName: 'ĐC phụ 1',
+    role: 'Đẩy phụ mạn trái (Bắc)',
+    x: 340,
+    y: 260,
+    w: 500,
+    h: 400,
+    floorBase: '#2b2420',
+    floorAccent: '#3b302a',
+    wallTrim: '#d97706',
+    labelColor: '#fcd34d',
+    waypointX: 680,
+    waypointY: 460,
+    sector: 'stern',
+  },
+  {
+    id: 'main_engine',
+    name: 'Phòng động cơ chính',
+    shortName: 'ĐC chính',
+    role: 'Lò phản ứng kép và ống xả đẩy chính',
+    x: 160,
+    y: 980,
+    w: 660,
+    h: 940,
+    floorBase: '#271e1c',
+    floorAccent: '#382a26',
+    wallTrim: '#ea580c',
+    labelColor: '#fdba74',
+    waypointX: 640,
+    waypointY: 1450,
+    sector: 'stern',
+  },
+  {
+    id: 'aux_engine_2',
+    name: 'Động cơ phụ 2',
+    shortName: 'ĐC phụ 2',
+    role: 'Đẩy phụ mạn phải (Nam)',
+    x: 340,
+    y: 2240,
+    w: 500,
+    h: 400,
+    floorBase: '#2b2420',
+    floorAccent: '#3b302a',
+    wallTrim: '#d97706',
+    labelColor: '#fcd34d',
+    waypointX: 680,
+    waypointY: 2440,
+    sector: 'stern',
+  },
+
+  // --- NORTH OUTER ---
+  {
+    id: 'electrical',
+    name: 'Phòng điện',
+    shortName: 'Phòng điện',
+    role: 'Phân phối nguồn năng lượng toàn tàu',
+    x: 1180,
+    y: 180,
+    w: 580,
+    h: 440,
+    floorBase: '#22252c',
+    floorAccent: '#2f343e',
+    wallTrim: '#eab308',
+    labelColor: '#fde047',
+    waypointX: 1470,
+    waypointY: 500,
+    sector: 'north',
+  },
+  {
+    id: 'dorm',
+    name: 'Phòng ngủ',
+    shortName: 'Phòng ngủ',
+    role: 'Khu nghỉ ngơi cho 8 thành viên phi hành đoàn',
+    x: 1860,
+    y: 180,
+    w: 580,
+    h: 440,
+    floorBase: '#1f2536',
+    floorAccent: '#2a3249',
+    wallTrim: '#818cf8',
+    labelColor: '#c7d2fe',
+    waypointX: 2150,
+    waypointY: 500,
+    sector: 'north',
+  },
+  {
+    id: 'armory',
+    name: 'Phòng vũ khí',
+    shortName: 'Vũ khí',
+    role: 'Kho trang bị và đạn dược phòng thủ',
+    x: 2540,
+    y: 180,
+    w: 580,
+    h: 440,
+    floorBase: '#272126',
+    floorAccent: '#372c34',
+    wallTrim: '#ef4444',
+    labelColor: '#fca5a5',
+    waypointX: 2830,
+    waypointY: 500,
+    sector: 'north',
+  },
+
+  // --- MID UPPER (Each opens South into Center Spine — 1 door each!) ---
+  {
+    id: 'aux_engine_3',
+    name: 'Động cơ phụ 3',
+    shortName: 'ĐC phụ 3',
+    role: 'Đẩy phụ trung tâm cân bằng quỹ đạo',
+    x: 1180,
+    y: 960,
+    w: 580,
+    h: 330,
+    floorBase: '#2c2520',
+    floorAccent: '#3d322a',
+    wallTrim: '#f59e0b',
+    labelColor: '#fcd34d',
+    waypointX: 1470,
+    waypointY: 1180,
+    sector: 'mid',
+  },
+  {
+    id: 'dining',
+    name: 'Phòng ăn',
+    shortName: 'Phòng ăn',
+    role: 'Khu bếp và bàn ăn tập trung',
+    x: 1860,
+    y: 960,
+    w: 580,
+    h: 330,
+    floorBase: '#332a26',
+    floorAccent: '#433630',
+    wallTrim: '#f97316',
+    labelColor: '#fed7aa',
+    waypointX: 2150,
+    waypointY: 1180,
+    sector: 'mid',
+  },
+  {
+    id: 'map_room',
+    name: 'Phòng bản đồ toàn tàu',
+    shortName: 'Bản đồ tàu',
+    role: 'Bàn chiếu cấu trúc và định vị toàn tàu',
+    x: 2540,
+    y: 960,
+    w: 580,
+    h: 330,
+    floorBase: '#182936',
+    floorAccent: '#213849',
+    wallTrim: '#22d3ee',
+    labelColor: '#67e8f9',
+    waypointX: 2830,
+    waypointY: 1215,
+    sector: 'mid',
+  },
+
+  // --- MID LOWER (Lounge is central 4-door hub flanked by side corridors!) ---
+  {
+    id: 'zen_oxygen',
+    name: 'Phòng thiên',
+    shortName: 'Phòng thiên',
+    role: 'Khu vườn sinh thái cung cấp ô xi cho toàn tàu',
+    x: 1180,
+    y: 1610,
+    w: 520,
+    h: 330,
+    floorBase: '#1d362a',
+    floorAccent: '#274838',
+    wallTrim: '#34d399',
+    labelColor: '#6ee7b7',
+    waypointX: 1440,
+    waypointY: 1660,
+    sector: 'mid',
+  },
+  {
+    id: 'lounge',
+    name: 'Phòng khách',
+    shortName: 'Phòng khách',
+    role: 'Trung tâm sinh hoạt chung — 4 cửa kết nối Đông, Tây, Nam, Bắc',
+    x: 1890,
+    y: 1610,
+    w: 520,
+    h: 330,
+    floorBase: '#253230',
+    floorAccent: '#31423e',
+    wallTrim: '#14b8a6',
+    labelColor: '#99f6e4',
+    waypointX: 2150,
+    waypointY: 1850,
+    sector: 'mid',
+  },
+  {
+    id: 'shields',
+    name: 'Phòng điều chỉnh và vá lá chắn',
+    shortName: 'Lá chắn',
+    role: 'Kiểm soát cường độ và vá lớp lá chắn bảo vệ tàu',
+    x: 2600,
+    y: 1610,
+    w: 520,
+    h: 330,
+    floorBase: '#19293b',
+    floorAccent: '#223851',
+    wallTrim: '#38bdf8',
+    labelColor: '#7dd3fc',
+    waypointX: 2860,
+    waypointY: 1665,
+    sector: 'mid',
+  },
+
+  // --- SOUTH OUTER (Each opens North into South Corridor — 1 door each!) ---
+  {
+    id: 'medbay',
+    name: 'Phòng khám',
+    shortName: 'Phòng khám',
+    role: 'Khu y tế, máy quét và giường cấp cứu',
+    x: 1180,
+    y: 2280,
+    w: 580,
+    h: 440,
+    floorBase: '#d4e2e6',
+    floorAccent: '#e2ecef',
+    wallTrim: '#0ea5e9',
+    labelColor: '#0369a1',
+    waypointX: 1470,
+    waypointY: 2430,
+    sector: 'south',
+  },
+  {
+    id: 'restroom',
+    name: 'Phòng vệ sinh',
+    shortName: 'Vệ sinh',
+    role: 'Buồng vệ sinh và khu bồn rửa khử khuẩn',
+    x: 1860,
+    y: 2280,
+    w: 580,
+    h: 440,
+    floorBase: '#b8ccd4',
+    floorAccent: '#c9dbe2',
+    wallTrim: '#64748b',
+    labelColor: '#334155',
+    waypointX: 2150,
+    waypointY: 2430,
+    sector: 'south',
+  },
+  {
+    id: 'turret',
+    name: 'Phòng bắn thiên thạch',
+    shortName: 'Bắn thiên thạch',
+    role: 'Ụ pháo xoay tiêu diệt thiên thạch tiếp cận',
+    x: 2540,
+    y: 2280,
+    w: 580,
+    h: 440,
+    floorBase: '#202633',
+    floorAccent: '#2b3446',
+    wallTrim: '#f43f5e',
+    labelColor: '#fda4af',
+    waypointX: 2830,
+    waypointY: 2410,
+    sector: 'south',
+  },
+
+  // --- BOW (EAST) ---
+  {
+    id: 'helm',
+    name: 'Phòng điều khiển tàu',
+    shortName: 'Điều khiển tàu',
+    role: 'Buồng lái chính quan sát và né thiên thạch',
+    x: 3440,
+    y: 1020,
+    w: 680,
+    h: 860,
+    floorBase: '#152233',
+    floorAccent: '#1e3048',
+    wallTrim: '#38bdf8',
+    labelColor: '#bae6fd',
+    waypointX: 3680,
+    waypointY: 1450,
+    sector: 'bow',
+  },
+
+  // --- NEW EXPANDED WINGS (5 brand-new rooms — 1 door each!) ---
+  {
+    id: 'bio_lab',
+    name: 'Phòng thí nghiệm & Kháng virus',
+    shortName: 'Kháng virus',
+    role: 'Pha chế thuốc kháng virus và quét mầm bệnh',
+    x: 3460,
+    y: 400,
+    w: 560,
+    h: 420,
+    floorBase: '#192f34',
+    floorAccent: '#213f46',
+    wallTrim: '#10b981',
+    labelColor: '#6ee7b7',
+    waypointX: 3660,
+    waypointY: 610,
+    sector: 'north',
+  },
+  {
+    id: 'cargo_bay',
+    name: 'Kho hàng & Vật tư',
+    shortName: 'Kho hàng',
+    role: 'Dự trữ lương thực, đạn dược và linh kiện thay thế',
+    x: 3460,
+    y: 2080,
+    w: 560,
+    h: 420,
+    floorBase: '#2d261e',
+    floorAccent: '#3d3328',
+    wallTrim: '#f59e0b',
+    labelColor: '#fde68a',
+    waypointX: 3660,
+    waypointY: 2290,
+    sector: 'south',
+  },
+  {
+    id: 'hydroponics',
+    name: 'Nhà kính thủy canh',
+    shortName: 'Nhà kính',
+    role: 'Trồng rau sạch cung cấp độ no và ô xi tự nhiên',
+    x: 1180,
+    y: 3000,
+    w: 580,
+    h: 420,
+    floorBase: '#1a3326',
+    floorAccent: '#244634',
+    wallTrim: '#4ade80',
+    labelColor: '#bbf7d0',
+    waypointX: 1470,
+    waypointY: 3160,
+    sector: 'south',
+  },
+  {
+    id: 'gym',
+    name: 'Phòng tập thể lực',
+    shortName: 'Thể lực',
+    role: 'Rèn luyện thể lực và phục hồi sức khỏe cho thủy thủ',
+    x: 1860,
+    y: 3000,
+    w: 580,
+    h: 420,
+    floorBase: '#262436',
+    floorAccent: '#333049',
+    wallTrim: '#a855f7',
+    labelColor: '#e9d5ff',
+    waypointX: 2150,
+    waypointY: 3160,
+    sector: 'south',
+  },
+  {
+    id: 'comms',
+    name: 'Phòng liên lạc & Quan sát',
+    shortName: 'Liên lạc',
+    role: 'Giải mã tín hiệu, dò ổ virus và cảnh báo thiên thạch',
+    x: 2540,
+    y: 3000,
+    w: 580,
+    h: 420,
+    floorBase: '#162436',
+    floorAccent: '#1f334d',
+    wallTrim: '#06b6d4',
+    labelColor: '#a5f3fc',
+    waypointX: 2830,
+    waypointY: 3160,
+    sector: 'south',
+  },
+];
+
+export const CORRIDORS: CorridorDef[] = [
+  // Horizontal main spines
+  { id: 'north_corridor', x: 940, y: 720, w: 2420, h: 160, label: 'Hành lang Bắc' },
+  { id: 'center_spine', x: 800, y: 1370, w: 2660, h: 160, label: 'Hành lang Trung tâm' },
+  { id: 'south_corridor', x: 940, y: 2020, w: 2420, h: 160, label: 'Hành lang Nam' },
+  { id: 'deep_south_corridor', x: 940, y: 2780, w: 2420, h: 140, label: 'Hành lang Đáy tàu' },
+  // Outer vertical spines (extended to reach new wings)
+  { id: 'west_spine', x: 940, y: 380, w: 160, h: 2540, label: 'Trục Tây' },
+  { id: 'east_spine', x: 3200, y: 460, w: 160, h: 2460, label: 'Trục Đông' },
+  // Inner vertical corridors flanking Phòng khách so it has clean East & West doors!
+  { id: 'lounge_west_lane', x: 1740, y: 1510, w: 110, h: 530, label: 'Nhánh Tây Phòng khách' },
+  { id: 'lounge_east_lane', x: 2450, y: 1510, w: 110, h: 530, label: 'Nhánh Đông Phòng khách' },
+];
+
+// STRICT DOORWAY LAYOUT:
+// - Phòng khách (lounge): 4 doorways (North, South, West, East)
+// - All other 20 rooms: EXACTLY 1 doorway each
+export const DOORWAYS: DoorwayDef[] = [
+  // Stern (3 rooms -> 1 door each)
+  { id: 'door_aux1_e', roomId: 'aux_engine_1', x: 820, y: 400, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_main_e', roomId: 'main_engine', x: 800, y: 1390, w: 160, h: 120, orientation: 'h' },
+  { id: 'door_aux2_e', roomId: 'aux_engine_2', x: 820, y: 2380, w: 140, h: 120, orientation: 'h' },
+
+  // North outer (3 rooms -> 1 door each)
+  { id: 'door_elec_s', roomId: 'electrical', x: 1410, y: 600, w: 120, h: 140, orientation: 'v' },
+  { id: 'door_dorm_s', roomId: 'dorm', x: 2090, y: 600, w: 120, h: 140, orientation: 'v' },
+  { id: 'door_armory_s', roomId: 'armory', x: 2770, y: 600, w: 120, h: 140, orientation: 'v' },
+
+  // Mid upper (3 rooms -> 1 door each opening onto Center Spine)
+  { id: 'door_aux3_s', roomId: 'aux_engine_3', x: 1410, y: 1270, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_dining_s', roomId: 'dining', x: 2090, y: 1270, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_map_s', roomId: 'map_room', x: 2770, y: 1270, w: 120, h: 120, orientation: 'v' },
+
+  // Mid lower: Zen (1 door North) + Shields (1 door North)
+  { id: 'door_zen_n', roomId: 'zen_oxygen', x: 1380, y: 1510, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_shields_n', roomId: 'shields', x: 2800, y: 1510, w: 120, h: 120, orientation: 'v' },
+
+  // Phòng khách (lounge): EXACTLY 4 DOORS (North, South, West, East!)
+  { id: 'door_lounge_n', roomId: 'lounge', x: 2090, y: 1510, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_lounge_s', roomId: 'lounge', x: 2090, y: 1920, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_lounge_w', roomId: 'lounge', x: 1830, y: 1720, w: 80, h: 110, orientation: 'h' },
+  { id: 'door_lounge_e', roomId: 'lounge', x: 2390, y: 1720, w: 80, h: 110, orientation: 'h' },
+
+  // South outer (3 rooms -> 1 door each)
+  { id: 'door_med_n', roomId: 'medbay', x: 1410, y: 2160, w: 120, h: 140, orientation: 'v' },
+  { id: 'door_rest_n', roomId: 'restroom', x: 2090, y: 2160, w: 120, h: 140, orientation: 'v' },
+  { id: 'door_turret_n', roomId: 'turret', x: 2770, y: 2160, w: 120, h: 140, orientation: 'v' },
+
+  // Bow (Helm -> 1 door West)
+  { id: 'door_helm_w', roomId: 'helm', x: 3340, y: 1380, w: 120, h: 140, orientation: 'h' },
+
+  // Expanded wing doors (1 door each!)
+  { id: 'door_bio_w', roomId: 'bio_lab', x: 3340, y: 550, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_cargo_w', roomId: 'cargo_bay', x: 3340, y: 2230, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_hydro_n', roomId: 'hydroponics', x: 1410, y: 2900, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_gym_n', roomId: 'gym', x: 2090, y: 2900, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_comms_n', roomId: 'comms', x: 2770, y: 2900, w: 120, h: 120, orientation: 'v' },
+];
+
+// Detailed furniture & stations inside all 21 rooms.
+// Every single doorway has generous clear walking lanes!
+export const PROPS: ShipProp[] = [
+  // Động cơ phụ 1
+  { id: 'p_aux1_t1', kind: 'aux_turbine', x: 390, y: 310, w: 155, h: 120, solid: true },
+  { id: 'p_aux1_t2', kind: 'aux_turbine', x: 390, y: 495, w: 155, h: 120, solid: true },
+  { id: 'p_aux1_c1', kind: 'pipe_console', x: 615, y: 280, w: 150, h: 52, solid: true },
+  { id: 'p_aux1_c2', kind: 'pipe_console', x: 615, y: 585, w: 150, h: 48, solid: true },
+
+  // Động cơ chính
+  { id: 'p_main_r1', kind: 'main_reactor', x: 245, y: 1090, w: 225, h: 225, solid: true, label: 'Lò phản ứng A' },
+  { id: 'p_main_r2', kind: 'main_reactor', x: 245, y: 1585, w: 225, h: 225, solid: true, label: 'Lò phản ứng B' },
+  { id: 'p_main_c1', kind: 'pipe_console', x: 565, y: 1025, w: 185, h: 56, solid: true },
+  { id: 'p_main_c2', kind: 'pipe_console', x: 565, y: 1820, w: 185, h: 56, solid: true },
+  { id: 'p_main_c3', kind: 'elec_panel', x: 585, y: 1150, w: 96, h: 110, solid: true },
+  { id: 'p_main_c4', kind: 'elec_panel', x: 585, y: 1640, w: 96, h: 110, solid: true },
+
+  // Động cơ phụ 2
+  { id: 'p_aux2_t1', kind: 'aux_turbine', x: 390, y: 2290, w: 155, h: 120, solid: true },
+  { id: 'p_aux2_t2', kind: 'aux_turbine', x: 390, y: 2475, w: 155, h: 120, solid: true },
+  { id: 'p_aux2_c1', kind: 'pipe_console', x: 615, y: 2265, w: 150, h: 48, solid: true },
+  { id: 'p_aux2_c2', kind: 'pipe_console', x: 615, y: 2565, w: 150, h: 52, solid: true },
+
+  // Phòng điện
+  { id: 'p_elec_coil1', kind: 'elec_coil', x: 1230, y: 235, w: 110, h: 110, solid: true },
+  { id: 'p_elec_coil2', kind: 'elec_coil', x: 1600, y: 235, w: 110, h: 110, solid: true },
+  { id: 'p_elec_panel1', kind: 'elec_panel', x: 1220, y: 425, w: 100, h: 135, solid: true },
+  { id: 'p_elec_panel2', kind: 'elec_panel', x: 1620, y: 425, w: 100, h: 135, solid: true },
+  { id: 'p_elec_panel3', kind: 'elec_panel', x: 1390, y: 215, w: 160, h: 72, solid: true },
+
+  // Phòng ngủ (6 giường tầng = 12 chỗ, đủ thoải mái cho 8 thành viên)
+  { id: 'p_bed_1', kind: 'bunk_bed', x: 1900, y: 215, w: 96, h: 132, solid: true, label: '01' },
+  { id: 'p_bed_2', kind: 'bunk_bed', x: 2020, y: 215, w: 96, h: 132, solid: true, label: '02' },
+  { id: 'p_bed_3', kind: 'bunk_bed', x: 2180, y: 215, w: 96, h: 132, solid: true, label: '03' },
+  { id: 'p_bed_4', kind: 'bunk_bed', x: 2300, y: 215, w: 96, h: 132, solid: true, label: '04' },
+  { id: 'p_bed_5', kind: 'bunk_bed', x: 1900, y: 425, w: 96, h: 132, solid: true, label: '05' },
+  { id: 'p_bed_6', kind: 'bunk_bed', x: 2300, y: 425, w: 96, h: 132, solid: true, label: '06' },
+  { id: 'p_locker_1', kind: 'locker_bank', x: 1895, y: 568, w: 130, h: 36, solid: true },
+  { id: 'p_locker_2', kind: 'locker_bank', x: 2275, y: 568, w: 130, h: 36, solid: true },
+
+  // Phòng vũ khí
+  { id: 'p_arm_r1', kind: 'weapon_rack', x: 2590, y: 215, w: 180, h: 52, solid: true },
+  { id: 'p_arm_r2', kind: 'weapon_rack', x: 2890, y: 215, w: 180, h: 52, solid: true },
+  { id: 'p_arm_c1', kind: 'ammo_crate', x: 2600, y: 370, w: 90, h: 72, solid: true },
+  { id: 'p_arm_c2', kind: 'ammo_crate', x: 2970, y: 370, w: 90, h: 72, solid: true },
+  { id: 'p_arm_desk', kind: 'armory_desk', x: 2770, y: 335, w: 120, h: 66, solid: true },
+
+  // Động cơ phụ 3 (Mid Upper West)
+  { id: 'p_aux3_t1', kind: 'aux_turbine', x: 1225, y: 1030, w: 128, h: 175, solid: true },
+  { id: 'p_aux3_t2', kind: 'aux_turbine', x: 1587, y: 1030, w: 128, h: 175, solid: true },
+  { id: 'p_aux3_c1', kind: 'pipe_console', x: 1395, y: 985, w: 150, h: 48, solid: true },
+
+  // Phòng ăn
+  { id: 'p_din_galley', kind: 'counter_galley', x: 1900, y: 985, w: 175, h: 56, solid: true },
+  { id: 'p_din_t1', kind: 'table_dining', x: 1920, y: 1110, w: 122, h: 86, solid: true },
+  { id: 'p_din_t2', kind: 'table_dining', x: 2255, y: 1110, w: 122, h: 86, solid: true },
+  { id: 'p_din_p1', kind: 'plant_pot', x: 2375, y: 990, w: 42, h: 42, solid: true },
+  { id: 'p_din_vend', kind: 'elec_panel', x: 2245, y: 985, w: 95, h: 48, solid: true },
+
+  // Phòng bản đồ toàn tàu
+  { id: 'p_map_holo', kind: 'holo_table', x: 2715, y: 1055, w: 230, h: 126, solid: true, label: 'Bản đồ K-8' },
+  { id: 'p_map_c1', kind: 'map_console', x: 2575, y: 995, w: 105, h: 54, solid: true },
+  { id: 'p_map_c2', kind: 'map_console', x: 2980, y: 995, w: 105, h: 54, solid: true },
+
+  // Phòng thiên (Cung cấp ô xi — shifted width 520px: x 1180..1700)
+  { id: 'p_zen_pond', kind: 'zen_pond', x: 1355, y: 1708, w: 170, h: 125, solid: true, label: 'Hồ ô xi' },
+  { id: 'p_zen_tree1', kind: 'zen_tree', x: 1215, y: 1650, w: 86, h: 86, solid: true },
+  { id: 'p_zen_tree2', kind: 'zen_tree', x: 1580, y: 1650, w: 86, h: 86, solid: true },
+  { id: 'p_zen_o2_1', kind: 'o2_tank', x: 1210, y: 1812, w: 72, h: 92, solid: true },
+  { id: 'p_zen_o2_2', kind: 'o2_tank', x: 1600, y: 1812, w: 72, h: 92, solid: true },
+  { id: 'p_zen_st1', kind: 'zen_stone', x: 1300, y: 1785, w: 34, h: 26, solid: false },
+  { id: 'p_zen_st2', kind: 'zen_stone', x: 1545, y: 1805, w: 30, h: 24, solid: false },
+
+  // Phòng khách (4-DOOR GRAND HUB — x 1890..2410, y 1610..1940!)
+  // Corners furnished cleanly leaving wide cross-shaped walkways linking N, S, E, W doors!
+  { id: 'p_lng_s1', kind: 'sofa_lounge', x: 1938, y: 1636, w: 112, h: 56, solid: true },
+  { id: 'p_lng_s2', kind: 'sofa_lounge', x: 2250, y: 1636, w: 112, h: 56, solid: true },
+  { id: 'p_lng_s3', kind: 'sofa_lounge', x: 1938, y: 1858, w: 112, h: 56, solid: true },
+  { id: 'p_lng_s4', kind: 'sofa_lounge', x: 2250, y: 1858, w: 112, h: 56, solid: true },
+  { id: 'p_lng_cf1', kind: 'coffee_table', x: 2112, y: 1752, w: 76, h: 46, solid: true },
+  { id: 'p_lng_p1', kind: 'plant_pot', x: 1898, y: 1618, w: 36, h: 36, solid: false },
+  { id: 'p_lng_p2', kind: 'plant_pot', x: 2366, y: 1618, w: 36, h: 36, solid: false },
+  { id: 'p_lng_p3', kind: 'plant_pot', x: 1898, y: 1894, w: 36, h: 36, solid: false },
+  { id: 'p_lng_p4', kind: 'plant_pot', x: 2366, y: 1894, w: 36, h: 36, solid: false },
+
+  // Phòng điều chỉnh và vá lá chắn (shifted width 520px: x 2600..3120)
+  { id: 'p_shd_core', kind: 'shield_core', x: 2770, y: 1710, w: 180, h: 140, solid: true, label: 'Lõi lá chắn' },
+  { id: 'p_shd_c1', kind: 'shield_console', x: 2630, y: 1855, w: 112, h: 52, solid: true },
+  { id: 'p_shd_c2', kind: 'shield_console', x: 2978, y: 1855, w: 112, h: 52, solid: true },
+
+  // Phòng khám
+  { id: 'p_med_b1', kind: 'med_bed', x: 1225, y: 2430, w: 96, h: 140, solid: true },
+  { id: 'p_med_b2', kind: 'med_bed', x: 1615, y: 2430, w: 96, h: 140, solid: true },
+  { id: 'p_med_scan', kind: 'med_scanner', x: 1400, y: 2530, w: 140, h: 130, solid: true, label: 'Máy quét' },
+  { id: 'p_med_cab', kind: 'med_cabinet', x: 1220, y: 2310, w: 130, h: 44, solid: true },
+  { id: 'p_med_cab2', kind: 'med_cabinet', x: 1590, y: 2310, w: 130, h: 44, solid: true },
+
+  // Phòng vệ sinh
+  { id: 'p_rest_s1', kind: 'toilet_stall', x: 1900, y: 2545, w: 100, h: 140, solid: true },
+  { id: 'p_rest_s2', kind: 'toilet_stall', x: 2020, y: 2545, w: 100, h: 140, solid: true },
+  { id: 'p_rest_s3', kind: 'toilet_stall', x: 2180, y: 2545, w: 100, h: 140, solid: true },
+  { id: 'p_rest_s4', kind: 'toilet_stall', x: 2300, y: 2545, w: 100, h: 140, solid: true },
+  { id: 'p_rest_sink1', kind: 'sink_counter', x: 1890, y: 2340, w: 48, h: 150, solid: true },
+  { id: 'p_rest_sink2', kind: 'sink_counter', x: 2362, y: 2340, w: 48, h: 150, solid: true },
+
+  // Phòng bắn thiên thạch
+  { id: 'p_tur_gun', kind: 'turret_mount', x: 2740, y: 2470, w: 180, h: 180, solid: true, label: 'Ụ pháo' },
+  { id: 'p_tur_a1', kind: 'ammo_crate', x: 2580, y: 2550, w: 92, h: 78, solid: true },
+  { id: 'p_tur_a2', kind: 'ammo_crate', x: 2985, y: 2550, w: 92, h: 78, solid: true },
+  { id: 'p_tur_c1', kind: 'shield_console', x: 2580, y: 2320, w: 120, h: 48, solid: true },
+
+  // Phòng điều khiển tàu (Helm / Bridge)
+  { id: 'p_helm_main', kind: 'helm_console', x: 3860, y: 1210, w: 145, h: 480, solid: true, label: 'Điều khiển lái' },
+  { id: 'p_helm_chair', kind: 'pilot_chair', x: 3775, y: 1420, w: 58, h: 60, solid: false },
+  { id: 'p_helm_side1', kind: 'map_console', x: 3530, y: 1080, w: 180, h: 60, solid: true },
+  { id: 'p_helm_side2', kind: 'map_console', x: 3530, y: 1760, w: 180, h: 60, solid: true },
+
+  // Phòng thí nghiệm & Kháng virus (bio_lab)
+  { id: 'p_bio_t1', kind: 'bio_tank', x: 3760, y: 445, w: 96, h: 112, solid: true, label: 'Bình A' },
+  { id: 'p_bio_t2', kind: 'bio_tank', x: 3885, y: 445, w: 96, h: 112, solid: true, label: 'Bình B' },
+  { id: 'p_bio_c1', kind: 'med_cabinet', x: 3790, y: 740, w: 170, h: 48, solid: true },
+  { id: 'p_bio_s1', kind: 'med_scanner', x: 3520, y: 430, w: 120, h: 80, solid: true },
+
+  // Kho hàng & Vật tư (cargo_bay)
+  { id: 'p_cgo_1', kind: 'cargo_crate', x: 3750, y: 2120, w: 100, h: 86, solid: true },
+  { id: 'p_cgo_2', kind: 'cargo_crate', x: 3880, y: 2120, w: 100, h: 86, solid: true },
+  { id: 'p_cgo_3', kind: 'cargo_crate', x: 3750, y: 2365, w: 100, h: 86, solid: true },
+  { id: 'p_cgo_4', kind: 'cargo_crate', x: 3880, y: 2365, w: 100, h: 86, solid: true },
+  { id: 'p_cgo_desk', kind: 'armory_desk', x: 3510, y: 2390, w: 120, h: 66, solid: true },
+
+  // Nhà kính thủy canh (hydroponics)
+  { id: 'p_hyd_1', kind: 'hydro_bed', x: 1220, y: 3120, w: 140, h: 170, solid: true },
+  { id: 'p_hyd_2', kind: 'hydro_bed', x: 1580, y: 3120, w: 140, h: 170, solid: true },
+  { id: 'p_hyd_o1', kind: 'o2_tank', x: 1225, y: 3320, w: 92, h: 68, solid: true },
+  { id: 'p_hyd_o2', kind: 'o2_tank', x: 1625, y: 3320, w: 92, h: 68, solid: true },
+
+  // Phòng tập thể lực (gym)
+  { id: 'p_gym_1', kind: 'gym_rack', x: 1900, y: 3120, w: 128, h: 112, solid: true },
+  { id: 'p_gym_2', kind: 'gym_rack', x: 2270, y: 3120, w: 128, h: 112, solid: true },
+  { id: 'p_gym_b1', kind: 'sofa_lounge', x: 1905, y: 3330, w: 120, h: 52, solid: true },
+  { id: 'p_gym_b2', kind: 'sofa_lounge', x: 2275, y: 3330, w: 120, h: 52, solid: true },
+
+  // Phòng liên lạc & Quan sát (comms)
+  { id: 'p_com_d1', kind: 'comms_dish', x: 2585, y: 3130, w: 116, h: 116, solid: true },
+  { id: 'p_com_d2', kind: 'comms_dish', x: 2960, y: 3130, w: 116, h: 116, solid: true },
+  { id: 'p_com_c1', kind: 'map_console', x: 2740, y: 3325, w: 180, h: 58, solid: true },
+];
+
+export const SPAWN_POINTS: { x: number; y: number }[] = [
+  { x: 2150, y: 1450 },
+  { x: 2070, y: 1420 },
+  { x: 2230, y: 1420 },
+  { x: 2070, y: 1480 },
+  { x: 2230, y: 1480 },
+  { x: 1990, y: 1450 },
+  { x: 2310, y: 1450 },
+  { x: 2150, y: 1410 },
+];
+
+export const ROOM_MAP = new Map<RoomId, RoomDef>(ROOMS.map((r) => [r.id, r]));
+
+export function getRoomById(id: string | null | undefined): RoomDef | undefined {
+  if (!id) return undefined;
+  return ROOM_MAP.get(id as RoomId);
+}

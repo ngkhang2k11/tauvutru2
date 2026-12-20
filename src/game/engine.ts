@@ -1,0 +1,740 @@
+import { getNearestAvailableMission, ROOM_MISSIONS } from '../shared/missions';
+import { getLocationLabel, getRoomAtPoint, moveWithCollision } from '../shared/physics';
+import { getNearestRepairableTask, REPAIR_STATION_MAP } from '../shared/repairs';
+import { ROOMS, SPAWN_POINTS } from '../shared/shipLayout';
+import {
+  PLAYER_SPEED,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  type EmoteId,
+  type GamePhase,
+  type PlayerState,
+  type RepairRoundState,
+  type RoomId,
+  type ShipHazardState,
+} from '../shared/types';
+import { ShipRenderer } from './shipRenderer';
+import { sound } from './sound';
+
+export interface SprayTargetInfo {
+  kind: 'nest' | 'zombie';
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface HudSnapshot {
+  phase: GamePhase;
+  currentRoomId: RoomId | null;
+  currentLocationName: string;
+  currentRoomRole: string;
+  players: PlayerState[];
+  zoom: number;
+  targetRoomId: RoomId | null;
+  nearestRepairStationId: string | null;
+  nearestMissionId: string | null;
+  nearestSprayTarget: SprayTargetInfo | null;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snap: HudSnapshot) => void;
+  onLocalMove: (x: number, y: number, vx: number, vy: number, facing: number, isMoving: boolean) => void;
+  onRepairStationTap?: (stationId: string) => void;
+  onMissionStationTap?: (missionId: string) => void;
+  onSprayTargetTap?: (kind: 'nest' | 'zombie', id: string) => void;
+}
+
+interface RemoteInterp {
+  targetX: number;
+  targetY: number;
+  facing: number;
+  isMoving: boolean;
+}
+
+const TOUR_WAYPOINTS = [
+  { x: 1470, y: 1740 }, // Phòng thiên (Oxygen Garden)
+  { x: 2150, y: 1450 }, // Center Hub
+  { x: 2830, y: 1120 }, // Phòng bản đồ
+  { x: 3780, y: 1450 }, // Phòng điều khiển tàu (Helm + Asteroids!)
+  { x: 2830, y: 2500 }, // Phòng bắn thiên thạch
+  { x: 1470, y: 2480 }, // Phòng khám
+  { x: 490, y: 1450 }, // Động cơ chính
+];
+
+export class ShipGameEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private renderer = new ShipRenderer();
+  private cb: EngineCallbacks;
+
+  private rafId: number | null = null;
+  private lastTs = 0;
+  private simTime = 0;
+  private resizeObs: ResizeObserver | null = null;
+  private viewportW = 1280;
+  private viewportH = 720;
+
+  private phase: GamePhase = 'title';
+  private selfId = 'local';
+  private players = new Map<string, PlayerState>();
+  private remotes = new Map<string, RemoteInterp>();
+
+  private camX = 2150;
+  private camY = 1450;
+  private zoom = 0.85;
+  private targetZoom = 0.85;
+  private tourIdx = 0;
+  private tourTimer = 0;
+
+  private keys = new Set<string>();
+  private joyX = 0;
+  private joyY = 0;
+  private moveTarget: { x: number; y: number; alpha: number } | null = null;
+  private targetRoomId: RoomId | null = null;
+
+  private lastRoomId: RoomId | null = null;
+  private lastMoveSend = 0;
+  private lastHudPush = 0;
+  private hudDirty = true;
+  private repairRound: RepairRoundState | null = null;
+  private hazards: ShipHazardState | null = null;
+  private nearestRepairStationId: string | null = null;
+  private nearestMissionId: string | null = null;
+  private nearestSprayTarget: SprayTargetInfo | null = null;
+  private sprayFx: { x: number; y: number; alpha: number }[] = [];
+  private shieldFlash = 0;
+  private impactShake = 0;
+  private interactionLocked = false;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.cb = callbacks;
+
+    // Seed local preview character for seamless immediate start
+    const spawn = SPAWN_POINTS[0];
+    this.players.set(this.selfId, {
+      id: this.selfId,
+      name: 'Phi hành gia',
+      colorId: 'sky',
+      x: spawn.x,
+      y: spawn.y,
+      vx: 0,
+      vy: 0,
+      facing: 0,
+      roomId: getRoomAtPoint(spawn.x, spawn.y),
+      emote: null,
+      emoteUntil: 0,
+      isMoving: false,
+      linkMode: 'local',
+    });
+
+    this.camX = 3680;
+    this.camY = 1450;
+    this.handleResize();
+    this.bindEvents();
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+
+    this.resizeObs = new ResizeObserver(() => this.handleResize());
+    if (this.canvas.parentElement) {
+      this.resizeObs.observe(this.canvas.parentElement);
+    }
+  }
+
+  private handleResize(): void {
+    const parent = this.canvas.parentElement;
+    const w = parent ? parent.clientWidth : window.innerWidth;
+    const h = parent ? parent.clientHeight : window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.viewportW = Math.max(320, w);
+    this.viewportH = Math.max(240, h);
+    this.canvas.width = Math.floor(this.viewportW * dpr);
+    this.canvas.height = Math.floor(this.viewportH * dpr);
+    this.canvas.style.width = `${this.viewportW}px`;
+    this.canvas.style.height = `${this.viewportH}px`;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Sensible default zoom for mobile vs desktop
+    if (this.phase === 'title') {
+      this.targetZoom = this.viewportW < 640 ? 0.56 : 0.78;
+      this.zoom = this.targetZoom;
+    }
+  }
+
+  private onKeyDown = (ev: KeyboardEvent): void => {
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const k = ev.key.toLowerCase();
+    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+      this.keys.add(k);
+      this.moveTarget = null;
+      ev.preventDefault();
+    }
+  };
+
+  private onKeyUp = (ev: KeyboardEvent): void => {
+    this.keys.delete(ev.key.toLowerCase());
+  };
+
+  private onBlur = (): void => {
+    this.keys.clear();
+    this.joyX = 0;
+    this.joyY = 0;
+  };
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.keys.clear();
+      this.joyX = 0;
+      this.joyY = 0;
+    }
+  };
+
+  private onWheel = (ev: WheelEvent): void => {
+    if (this.phase !== 'playing') return;
+    ev.preventDefault();
+    const delta = ev.deltaY > 0 ? -0.1 : 0.1;
+    this.setZoom(this.targetZoom + delta);
+  };
+
+  private onCanvasPointerDown = (ev: PointerEvent): void => {
+    if (this.phase !== 'playing' || this.interactionLocked) return;
+    if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+    sound.unlock();
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const wx = (sx - this.viewportW / 2) / this.zoom + this.camX;
+    const wy = (sy - this.viewportH / 2) / this.zoom + this.camY;
+
+    // Allow tapping directly on a nearby broken repair station to open it
+    if (this.repairRound && this.repairRound.status === 'active') {
+      const self = this.players.get(this.selfId);
+      if (self) {
+        for (const task of this.repairRound.tasks) {
+          if (task.fixed) continue;
+          const st = REPAIR_STATION_MAP.get(task.stationId);
+          if (!st) continue;
+          if (Math.hypot(wx - st.x, wy - st.y) <= 44 && Math.hypot(self.x - st.x, self.y - st.y) <= 135) {
+            this.moveTarget = null;
+            this.cb.onRepairStationTap?.(task.stationId);
+            return;
+          }
+        }
+      }
+    }
+
+    // Allow tapping directly on a nearby zombie or virus nest to spray antivirus
+    const selfPlayer = this.players.get(this.selfId);
+    if (selfPlayer && this.hazards?.outbreak?.active) {
+      for (const z of this.hazards.outbreak.zombies) {
+        if (Math.hypot(wx - z.x, wy - z.y) <= 44 && Math.hypot(selfPlayer.x - z.x, selfPlayer.y - z.y) <= 135) {
+          this.moveTarget = null;
+          this.cb.onSprayTargetTap?.('zombie', z.id);
+          return;
+        }
+      }
+      for (const n of this.hazards.outbreak.nests) {
+        if (Math.hypot(wx - n.x, wy - n.y) <= 48 && Math.hypot(selfPlayer.x - n.x, selfPlayer.y - n.y) <= 135) {
+          this.moveTarget = null;
+          this.cb.onSprayTargetTap?.('nest', n.id);
+          return;
+        }
+      }
+    }
+
+    // Allow tapping directly on a nearby mission station to open it
+    if (selfPlayer) {
+      const now = Date.now();
+      for (const mission of ROOM_MISSIONS) {
+        const readyAt = this.hazards?.missionCooldowns?.[mission.id] ?? 0;
+        if (mission.cooldownSec > 0 && now < readyAt) continue;
+        if (Math.hypot(wx - mission.x, wy - mission.y) <= 44 && Math.hypot(selfPlayer.x - mission.x, selfPlayer.y - mission.y) <= 135) {
+          this.moveTarget = null;
+          this.cb.onMissionStationTap?.(mission.id);
+          return;
+        }
+      }
+    }
+
+    this.moveTarget = {
+      x: Math.max(0, Math.min(WORLD_WIDTH, wx)),
+      y: Math.max(0, Math.min(WORLD_HEIGHT, wy)),
+      alpha: 0.95,
+    };
+  };
+
+  start(): void {
+    if (this.rafId !== null) return;
+    this.lastTs = performance.now();
+    const loop = (ts: number) => {
+      const rawDt = (ts - this.lastTs) / 1000;
+      this.lastTs = ts;
+      const dt = Math.min(rawDt, 0.05);
+      this.tick(dt);
+      this.rafId = requestAnimationFrame(loop);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  destroy(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.resizeObs?.disconnect();
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+  }
+
+  setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    this.keys.clear();
+    this.joyX = 0;
+    this.joyY = 0;
+    this.moveTarget = null;
+    if (phase === 'playing') {
+      const self = this.players.get(this.selfId);
+      if (self) {
+        this.camX = self.x;
+        this.camY = self.y;
+      }
+      this.targetZoom = this.viewportW < 640 ? 0.62 : 0.92;
+      this.zoom = this.targetZoom;
+    }
+    this.hudDirty = true;
+  }
+
+  setJoystick(x: number, y: number): void {
+    this.joyX = x;
+    this.joyY = y;
+    if (Math.hypot(x, y) > 0.1) {
+      this.moveTarget = null;
+    }
+  }
+
+  setZoom(next: number): void {
+    this.targetZoom = Math.max(0.32, Math.min(1.45, next));
+    this.hudDirty = true;
+  }
+
+  adjustZoom(delta: number): void {
+    this.setZoom(this.targetZoom + delta);
+  }
+
+  setTargetRoom(roomId: RoomId | null): void {
+    this.targetRoomId = roomId;
+    this.hudDirty = true;
+  }
+
+  setRepairRound(round: RepairRoundState | null): void {
+    this.repairRound = round;
+    this.hudDirty = true;
+  }
+
+  setHazards(hazards: ShipHazardState | null): void {
+    this.hazards = hazards;
+    this.hudDirty = true;
+  }
+
+  triggerShieldFlash(): void {
+    this.shieldFlash = 1;
+  }
+
+  triggerImpactShake(): void {
+    this.impactShake = 1;
+  }
+
+  triggerSprayFx(x: number, y: number): void {
+    this.sprayFx.push({ x, y, alpha: 1 });
+  }
+
+  applyRespawn(x: number, y: number): void {
+    const self = this.players.get(this.selfId);
+    if (!self) return;
+    self.x = x;
+    self.y = y;
+    self.vx = 0;
+    self.vy = 0;
+    self.isMoving = false;
+    self.roomId = getRoomAtPoint(x, y);
+    this.lastRoomId = self.roomId;
+    this.camX = x;
+    this.camY = y;
+    this.moveTarget = null;
+    this.hudDirty = true;
+  }
+
+  setInteractionLocked(locked: boolean): void {
+    this.interactionLocked = locked;
+    if (locked) {
+      this.keys.clear();
+      this.joyX = 0;
+      this.joyY = 0;
+      this.moveTarget = null;
+    }
+  }
+
+  setPlayersFromRoom(selfId: string, list: PlayerState[]): void {
+    this.selfId = selfId;
+    this.players.clear();
+    this.remotes.clear();
+    for (const p of list) {
+      this.players.set(p.id, {
+        ...p,
+        linkMode: p.id === selfId ? 'local' : 'relay',
+      });
+      if (p.id !== selfId) {
+        this.remotes.set(p.id, {
+          targetX: p.x,
+          targetY: p.y,
+          facing: p.facing,
+          isMoving: p.isMoving,
+        });
+      }
+    }
+    const self = this.players.get(selfId);
+    if (self) {
+      this.camX = self.x;
+      this.camY = self.y;
+      this.lastRoomId = self.roomId;
+    }
+    this.hudDirty = true;
+  }
+
+  upsertRemotePlayer(p: PlayerState): void {
+    if (p.id === this.selfId) return;
+    if (this.players.has(p.id)) return;
+    this.players.set(p.id, { ...p, linkMode: 'relay' });
+    this.remotes.set(p.id, {
+      targetX: p.x,
+      targetY: p.y,
+      facing: p.facing,
+      isMoving: p.isMoving,
+    });
+    this.hudDirty = true;
+  }
+
+  removeRemotePlayer(id: string): void {
+    this.players.delete(id);
+    this.remotes.delete(id);
+    this.hudDirty = true;
+  }
+
+  applyRemoteMove(
+    playerId: string,
+    x: number,
+    y: number,
+    facing: number,
+    isMoving: boolean,
+    viaP2P: boolean
+  ): void {
+    const p = this.players.get(playerId);
+    if (!p || playerId === this.selfId) return;
+    this.remotes.set(playerId, { targetX: x, targetY: y, facing, isMoving });
+    p.linkMode = viaP2P ? 'p2p' : p.linkMode === 'p2p' ? 'p2p' : 'relay';
+  }
+
+  applyPeerLinkMode(playerId: string, mode: 'p2p' | 'relay'): void {
+    const p = this.players.get(playerId);
+    if (!p || playerId === this.selfId) return;
+    if (p.linkMode !== mode) {
+      p.linkMode = mode;
+      this.hudDirty = true;
+    }
+  }
+
+  applyProfileUpdate(playerId: string, name: string, colorId: string): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.name = name;
+    p.colorId = colorId;
+    this.hudDirty = true;
+  }
+
+  applyEmote(playerId: string, emote: EmoteId, emoteUntil: number): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.emote = emote;
+    p.emoteUntil = emoteUntil;
+    sound.playEmote();
+  }
+
+  getPlayersSnapshot(): PlayerState[] {
+    return Array.from(this.players.values());
+  }
+
+  getSelfId(): string {
+    return this.selfId;
+  }
+
+  private tick(dt: number): void {
+    this.simTime += dt;
+    this.renderer.updateAmbient(dt);
+
+    // Smooth zoom damping
+    this.zoom += (this.targetZoom - this.zoom) * Math.min(1, dt * 8);
+
+    if (this.phase === 'title') {
+      // Live camera tour across the living spaceship
+      const wp = TOUR_WAYPOINTS[this.tourIdx];
+      this.camX += (wp.x - this.camX) * Math.min(1, dt * 0.55);
+      this.camY += (wp.y - this.camY) * Math.min(1, dt * 0.55);
+      this.tourTimer += dt;
+      if (this.tourTimer > 5.5) {
+        this.tourTimer = 0;
+        this.tourIdx = (this.tourIdx + 1) % TOUR_WAYPOINTS.length;
+      }
+    } else {
+      this.updateLocalPlayer(dt);
+      this.updateRemotePlayers(dt);
+      const self = this.players.get(this.selfId);
+      if (self) {
+        // Gentle look-ahead camera damping
+        const lookX = self.x + self.vx * 0.14;
+        const lookY = self.y + self.vy * 0.14;
+        this.camX += (lookX - this.camX) * Math.min(1, dt * 7.5);
+        this.camY += (lookY - this.camY) * Math.min(1, dt * 7.5);
+      }
+    }
+
+    const playerList = Array.from(this.players.values());
+    const self = this.players.get(this.selfId);
+    const nearest =
+      this.phase === 'playing' && self && this.repairRound
+        ? getNearestRepairableTask(self.x, self.y, this.repairRound)
+        : null;
+    const nextNearestId = nearest?.task.stationId ?? null;
+    if (nextNearestId !== this.nearestRepairStationId) {
+      this.nearestRepairStationId = nextNearestId;
+      this.hudDirty = true;
+    }
+
+    const nearestMis =
+      this.phase === 'playing' && self
+        ? getNearestAvailableMission(self.x, self.y, this.hazards?.missionCooldowns ?? {}, Date.now())
+        : null;
+    const nextNearestMisId = nearestMis?.mission.id ?? null;
+    if (nextNearestMisId !== this.nearestMissionId) {
+      this.nearestMissionId = nextNearestMisId;
+      this.hudDirty = true;
+    }
+
+    const nextSpray = this.findNearestSprayTarget(self);
+    const prevSprayKey = this.nearestSprayTarget ? `${this.nearestSprayTarget.kind}:${this.nearestSprayTarget.id}` : '';
+    const nextSprayKey = nextSpray ? `${nextSpray.kind}:${nextSpray.id}` : '';
+    if (nextSprayKey !== prevSprayKey) {
+      this.nearestSprayTarget = nextSpray;
+      this.hudDirty = true;
+    }
+
+    // Decay shield flash, impact shake & spray mist bursts smoothly
+    if (this.shieldFlash > 0) this.shieldFlash = Math.max(0, this.shieldFlash - dt * 2.2);
+    if (this.impactShake > 0) this.impactShake = Math.max(0, this.impactShake - dt * 1.8);
+    if (this.sprayFx.length > 0) {
+      for (const fx of this.sprayFx) fx.alpha -= dt * 2.4;
+      this.sprayFx = this.sprayFx.filter((fx) => fx.alpha > 0.02);
+    }
+
+    this.renderer.render(
+      this.ctx,
+      this.viewportW,
+      this.viewportH,
+      this.camX,
+      this.camY,
+      this.zoom,
+      this.simTime,
+      playerList,
+      this.selfId,
+      this.targetRoomId,
+      this.moveTarget,
+      this.repairRound,
+      this.nearestRepairStationId,
+      this.hazards,
+      this.nearestMissionId,
+      this.shieldFlash,
+      this.impactShake,
+      this.nearestSprayTarget,
+      this.sprayFx
+    );
+
+    // Push discrete HUD updates ONLY when state or quantized position actually changed
+    const now = performance.now();
+    if (this.hudDirty || now - this.lastHudPush > 250) {
+      const sig = this.buildHudSignature(playerList);
+      if (this.hudDirty || sig !== this.lastHudSig) {
+        this.hudDirty = false;
+        this.lastHudPush = now;
+        this.lastHudSig = sig;
+        const room = self?.roomId ? ROOMS.find((r) => r.id === self.roomId) : undefined;
+        this.cb.onHudUpdate({
+          phase: this.phase,
+          currentRoomId: self?.roomId ?? null,
+          currentLocationName: self ? getLocationLabel(self.x, self.y) : 'Hành lang Trung tâm',
+          currentRoomRole: room ? room.role : 'Tàu viễn chinh K-8 · Đang di chuyển',
+          players: playerList.map((pl) => ({ ...pl })),
+          zoom: this.targetZoom,
+          targetRoomId: this.targetRoomId,
+          nearestRepairStationId: this.nearestRepairStationId,
+          nearestMissionId: this.nearestMissionId,
+          nearestSprayTarget: this.nearestSprayTarget,
+        });
+      }
+    }
+  }
+
+  private findNearestSprayTarget(self: PlayerState | undefined): SprayTargetInfo | null {
+    if (this.phase !== 'playing' || !self || !this.hazards?.outbreak?.active) return null;
+    let best: { info: SprayTargetInfo; dist: number } | null = null;
+    for (const z of this.hazards.outbreak.zombies) {
+      const d = Math.hypot(self.x - z.x, self.y - z.y);
+      if (d <= 125 && (!best || d < best.dist)) {
+        best = { info: { kind: 'zombie', id: z.id, label: 'Zombie', x: z.x, y: z.y }, dist: d };
+      }
+    }
+    for (const n of this.hazards.outbreak.nests) {
+      const d = Math.hypot(self.x - n.x, self.y - n.y);
+      if (d <= 125 && (!best || d < best.dist)) {
+        best = {
+          info: { kind: 'nest', id: n.id, label: `Ổ virus (${n.hp}/${n.maxHp})`, x: n.x, y: n.y },
+          dist: d,
+        };
+      }
+    }
+    return best?.info ?? null;
+  }
+
+  private lastHudSig = '';
+
+  private buildHudSignature(list: PlayerState[]): string {
+    const parts = [
+      this.phase,
+      this.targetZoom.toFixed(2),
+      this.targetRoomId ?? '',
+      this.nearestRepairStationId ?? '',
+      this.nearestMissionId ?? '',
+      this.nearestSprayTarget ? `${this.nearestSprayTarget.kind}:${this.nearestSprayTarget.id}:${this.nearestSprayTarget.label}` : '',
+      String(list.length),
+    ];
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      parts.push(
+        `${p.id}:${p.name}:${p.colorId}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
+      );
+    }
+    return parts.join('|');
+  }
+
+  private updateLocalPlayer(dt: number): void {
+    const self = this.players.get(this.selfId);
+    if (!self) return;
+
+    if (this.interactionLocked) {
+      self.vx = 0;
+      self.vy = 0;
+      self.isMoving = false;
+      return;
+    }
+
+    let ix = this.joyX;
+    let iy = this.joyY;
+
+    if (this.keys.has('w') || this.keys.has('arrowup')) iy -= 1;
+    if (this.keys.has('s') || this.keys.has('arrowdown')) iy += 1;
+    if (this.keys.has('a') || this.keys.has('arrowleft')) ix -= 1;
+    if (this.keys.has('d') || this.keys.has('arrowright')) ix += 1;
+
+    // Tap/click-to-move fallback if no direct key/joystick held
+    if (Math.hypot(ix, iy) < 0.08 && this.moveTarget) {
+      const dx = this.moveTarget.x - self.x;
+      const dy = this.moveTarget.y - self.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 14) {
+        ix = dx / dist;
+        iy = dy / dist;
+      } else {
+        this.moveTarget = null;
+      }
+    }
+
+    if (this.moveTarget) {
+      this.moveTarget.alpha = Math.max(0, this.moveTarget.alpha - dt * 1.1);
+      if (this.moveTarget.alpha <= 0.02) {
+        this.moveTarget = null;
+      }
+    }
+
+    const mag = Math.hypot(ix, iy);
+    let vx = 0;
+    let vy = 0;
+    if (mag > 0.05) {
+      const scale = Math.min(1, mag);
+      vx = (ix / mag) * PLAYER_SPEED * scale;
+      vy = (iy / mag) * PLAYER_SPEED * scale;
+    }
+
+    const prevX = self.x;
+    const prevY = self.y;
+    const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt);
+    self.x = next.x;
+    self.y = next.y;
+    self.vx = vx;
+    self.vy = vy;
+    self.isMoving = Math.hypot(next.x - prevX, next.y - prevY) > 0.4;
+
+    if (self.isMoving) {
+      self.facing = Math.atan2(vy, vx);
+      sound.playFootstep(self.roomId !== 'zen_oxygen');
+    }
+
+    const newRoom = getRoomAtPoint(self.x, self.y);
+    if (newRoom !== this.lastRoomId) {
+      this.lastRoomId = newRoom;
+      self.roomId = newRoom;
+      this.hudDirty = true;
+      if (newRoom) {
+        sound.playRoomEnter(newRoom === 'zen_oxygen');
+        if (this.targetRoomId === newRoom) {
+          this.targetRoomId = null;
+        }
+      }
+    }
+
+    // Broadcast movement smoothly (~20Hz while moving, 1 heartbeat when stopped)
+    const now = performance.now();
+    if ((self.isMoving && now - this.lastMoveSend >= 45) || (!self.isMoving && now - this.lastMoveSend >= 380)) {
+      this.lastMoveSend = now;
+      this.cb.onLocalMove(self.x, self.y, self.vx, self.vy, self.facing, self.isMoving);
+    }
+  }
+
+  private updateRemotePlayers(dt: number): void {
+    for (const [id, interp] of this.remotes) {
+      const p = this.players.get(id);
+      if (!p) continue;
+      const t = Math.min(1, dt * 12);
+      p.x += (interp.targetX - p.x) * t;
+      p.y += (interp.targetY - p.y) * t;
+      p.facing = interp.facing;
+      p.isMoving = interp.isMoving || Math.hypot(interp.targetX - p.x, interp.targetY - p.y) > 2;
+      const newRoom = getRoomAtPoint(p.x, p.y);
+      if (newRoom !== p.roomId) {
+        p.roomId = newRoom;
+        this.hudDirty = true;
+      }
+    }
+  }
+}

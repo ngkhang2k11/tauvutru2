@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Chakra Petch", "Be Vietnam Pro", system-ui, sans-serif;
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --space-bg: #060a12;
+  --hull-panel: rgba(14, 22, 34, 0.92);
+  --hull-panel-solid: #0f1826;
+  --hull-border: rgba(168, 198, 228, 0.22);
+  --hull-border-strong: rgba(125, 211, 252, 0.45);
+  --accent-amber: #f59e0b;
+  --accent-teal: #2dd4bf;
+  --accent-sky: #38bdf8;
+  --text-primary: #e9f1f9;
+  --text-muted: #93a7be;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--space-bg);
+  font-family: var(--font-sans);
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+button,
+input {
+  font-family: inherit;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.hud-surface {
+  background-color: var(--hull-panel);
+  border: 1px solid var(--hull-border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}

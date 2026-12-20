@@ -1,0 +1,282 @@
+import { X } from 'lucide-react';
+import { ROOM_MISSIONS } from '../shared/missions';
+import { FAULT_TYPE_META, getBrokenTasksByRoom } from '../shared/repairs';
+import { CORRIDORS, DOORWAYS, ROOMS } from '../shared/shipLayout';
+import {
+  SUIT_COLORS,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  type ActiveRepairTask,
+  type PlayerState,
+  type RepairRoundState,
+  type RoomId,
+  type ShipHazardState,
+} from '../shared/types';
+
+interface ShipMapModalProps {
+  open: boolean;
+  onClose: () => void;
+  players: PlayerState[];
+  selfId: string;
+  targetRoomId: RoomId | null;
+  repairRound?: RepairRoundState | null;
+  hazards?: ShipHazardState | null;
+  onSelectRoom: (roomId: RoomId | null) => void;
+}
+
+const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
+
+export function ShipMapModal({
+  open,
+  onClose,
+  players,
+  selfId,
+  targetRoomId,
+  repairRound,
+  hazards,
+  onSelectRoom,
+}: ShipMapModalProps) {
+  if (!open) return null;
+
+  const self = players.find((p) => p.id === selfId);
+  const brokenByRoom: Map<RoomId, ActiveRepairTask[]> = repairRound
+    ? getBrokenTasksByRoom(repairRound)
+    : new Map<RoomId, ActiveRepairTask[]>();
+  const revealedNestRooms = new Set<RoomId>(
+    (hazards?.outbreak?.nests ?? []).filter((n) => n.revealed).map((n) => n.roomId)
+  );
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/68 p-3 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Bản đồ toàn tàu K-8"
+      onClick={onClose}
+    >
+      <div
+        className="hud-surface flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-4 border-b border-slate-700/60 px-4 py-3 sm:px-5">
+          <div>
+            <h2 className="font-display text-lg font-bold tracking-wide text-slate-100 sm:text-xl">
+              Bản đồ toàn tàu K-8
+            </h2>
+            <p className="text-xs text-slate-400">
+              Chọn một phòng để hiện mũi tên dẫn đường · 21 phòng chức năng · {players.length}/8 thành viên
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {targetRoomId && (
+              <button
+                type="button"
+                onClick={() => onSelectRoom(null)}
+                className="min-h-[40px] rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                Bỏ dẫn đường
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng bản đồ"
+              className="flex h-10 w-10 items-center justify-center rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-auto p-3 sm:p-5">
+          <div className="relative mx-auto aspect-[4440/3620] w-full max-w-[920px] rounded-lg border border-slate-700/70 bg-[#070d18]">
+            <svg
+              viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
+              className="block h-full w-full"
+              role="img"
+              aria-label="Sơ đồ 21 phòng tàu vũ trụ K-8"
+            >
+              {/* Outer hull shape (expanded 21-room ship) */}
+              <path
+                d="M290 220 L1060 120 L3180 120 L3480 320 L4080 350 L4140 860 L4160 1000 Q4320 1450 4160 1900 L4140 2040 L4080 2550 L3480 2600 L3340 2940 L3200 3480 L1060 3480 L860 2760 L290 2680 L180 2060 L100 1940 L100 960 L180 840 Z"
+                fill="#111b2b"
+                stroke="#334155"
+                strokeWidth="14"
+              />
+
+              {/* Corridors & doorways */}
+              {CORRIDORS.map((c) => (
+                <rect key={c.id} x={c.x} y={c.y} width={c.w} height={c.h} fill="#283548" />
+              ))}
+              {DOORWAYS.map((d) => (
+                <rect key={d.id} x={d.x} y={d.y} width={d.w} height={d.h} fill="#334155" />
+              ))}
+
+              {/* All 21 interactive rooms */}
+              {ROOMS.map((r) => {
+                const isHere = self?.roomId === r.id;
+                const isTarget = targetRoomId === r.id;
+                const brokenList = brokenByRoom.get(r.id) ?? [];
+                const brokenTask = brokenList[0];
+                const hasFault = brokenList.length > 0;
+                const hasNest = revealedNestRooms.has(r.id);
+                const faultShort =
+                  brokenList.length > 1
+                    ? `${brokenList.length} lỗi cần sửa`
+                    : brokenTask
+                    ? FAULT_TYPE_META[brokenTask.type].shortName
+                    : '';
+                const roomMission = ROOM_MISSIONS.find((m) => m.roomId === r.id);
+                return (
+                  <g
+                    key={r.id}
+                    className="cursor-pointer"
+                    onClick={() => {
+                      onSelectRoom(r.id);
+                      onClose();
+                    }}
+                  >
+                    <rect
+                      x={r.x}
+                      y={r.y}
+                      width={r.w}
+                      height={r.h}
+                      rx={18}
+                      fill={
+                        hasNest
+                          ? 'rgba(132, 204, 22, 0.28)'
+                          : isTarget
+                          ? 'rgba(56, 189, 248, 0.32)'
+                          : hasFault
+                          ? 'rgba(245, 158, 11, 0.24)'
+                          : isHere
+                          ? 'rgba(45, 212, 191, 0.25)'
+                          : '#1c283a'
+                      }
+                      stroke={hasNest ? '#a3e635' : isTarget ? '#38bdf8' : hasFault ? '#fbbf24' : isHere ? '#2dd4bf' : r.wallTrim}
+                      strokeWidth={hasNest || isTarget || isHere || hasFault ? 16 : 8}
+                    />
+                    <text
+                      x={r.x + r.w / 2}
+                      y={r.y + r.h / 2 - 14}
+                      textAnchor="middle"
+                      fill="#f1f5f9"
+                      fontSize="58"
+                      fontWeight="700"
+                      style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                    >
+                      {r.shortName}
+                    </text>
+                    <text
+                      x={r.x + r.w / 2}
+                      y={r.y + r.h / 2 + 48}
+                      textAnchor="middle"
+                      fill={hasNest ? '#d9f99d' : hasFault ? '#fde68a' : roomMission ? '#5eead4' : '#94a3b8'}
+                      fontSize="36"
+                      fontWeight={hasNest || hasFault ? '700' : '500'}
+                      style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                    >
+                      {hasNest
+                        ? '☣ Ổ VIRUS!'
+                        : hasFault
+                        ? `⚠ ${faultShort}`
+                        : isHere
+                        ? 'Bạn đang ở đây'
+                        : isTarget
+                        ? 'Đang dẫn đường'
+                        : roomMission
+                        ? `★ ${roomMission.shortName}`
+                        : 'Chạm để đi'}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Live crew positions */}
+              {players.map((p) => (
+                <g key={p.id}>
+                  <circle
+                    cx={p.x}
+                    cy={p.y}
+                    r={p.id === selfId ? 44 : 36}
+                    fill={SUIT_MAP.get(p.colorId) ?? '#fff'}
+                    stroke="#0b1220"
+                    strokeWidth="12"
+                  />
+                  {p.id === selfId && (
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={68}
+                      fill="none"
+                      stroke="#ffffff"
+                      strokeWidth="8"
+                      strokeDasharray="18 14"
+                    />
+                  )}
+                  <text
+                    x={p.x}
+                    y={p.y - 68}
+                    textAnchor="middle"
+                    fill="#ffffff"
+                    fontSize="44"
+                    fontWeight="700"
+                    style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                  >
+                    {p.name}
+                  </text>
+                </g>
+              ))}
+            </svg>
+          </div>
+
+          {/* Accessible room directory buttons below map (great on mobile!) */}
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {ROOMS.map((r) => {
+              const isHere = self?.roomId === r.id;
+              const isTarget = targetRoomId === r.id;
+              const brokenList = brokenByRoom.get(r.id) ?? [];
+              const brokenTask = brokenList[0];
+              const hasFault = brokenList.length > 0;
+              const roomMission = ROOM_MISSIONS.find((m) => m.roomId === r.id);
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectRoom(r.id);
+                    onClose();
+                  }}
+                  className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                    isTarget
+                      ? 'border-[#38bdf8] bg-[#38bdf8]/15 text-white'
+                      : hasFault
+                      ? 'border-amber-400/80 bg-amber-500/15 text-white'
+                      : isHere
+                      ? 'border-[#2dd4bf] bg-[#2dd4bf]/15 text-white'
+                      : 'border-slate-700/70 bg-slate-900/60 text-slate-200 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="truncate font-semibold">{r.name}</div>
+                  <div className={`mt-0.5 truncate text-[11px] ${hasFault ? 'font-semibold text-amber-300' : roomMission ? 'text-teal-300' : 'text-slate-400'}`}>
+                    {brokenList.length > 1
+                      ? `${brokenList.length} lỗi: ${FAULT_TYPE_META[brokenTask.type].shortName}...`
+                      : brokenTask
+                      ? `Cần sửa: ${FAULT_TYPE_META[brokenTask.type].name}`
+                      : isHere
+                      ? 'Vị trí hiện tại'
+                      : isTarget
+                      ? 'Mục tiêu đang chọn'
+                      : roomMission
+                      ? `★ ${roomMission.shortName}`
+                      : r.role}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

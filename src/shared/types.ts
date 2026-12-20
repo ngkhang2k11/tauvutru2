@@ -1,0 +1,401 @@
+export type GamePhase = 'title' | 'playing';
+
+export type RoomId =
+  | 'helm'
+  | 'turret'
+  | 'map_room'
+  | 'shields'
+  | 'dining'
+  | 'lounge'
+  | 'dorm'
+  | 'medbay'
+  | 'restroom'
+  | 'zen_oxygen'
+  | 'electrical'
+  | 'armory'
+  | 'aux_engine_1'
+  | 'aux_engine_2'
+  | 'aux_engine_3'
+  | 'main_engine'
+  | 'bio_lab'
+  | 'cargo_bay'
+  | 'hydroponics'
+  | 'gym'
+  | 'comms';
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type PropKind =
+  | 'table_dining'
+  | 'counter_galley'
+  | 'sofa_lounge'
+  | 'coffee_table'
+  | 'plant_pot'
+  | 'bunk_bed'
+  | 'locker_bank'
+  | 'med_bed'
+  | 'med_scanner'
+  | 'med_cabinet'
+  | 'toilet_stall'
+  | 'sink_counter'
+  | 'helm_console'
+  | 'pilot_chair'
+  | 'turret_mount'
+  | 'ammo_crate'
+  | 'holo_table'
+  | 'map_console'
+  | 'shield_core'
+  | 'shield_console'
+  | 'zen_pond'
+  | 'zen_tree'
+  | 'zen_stone'
+  | 'o2_tank'
+  | 'elec_panel'
+  | 'elec_coil'
+  | 'weapon_rack'
+  | 'armory_desk'
+  | 'aux_turbine'
+  | 'main_reactor'
+  | 'pipe_console'
+  | 'bio_tank'
+  | 'cargo_crate'
+  | 'hydro_bed'
+  | 'gym_rack'
+  | 'comms_dish';
+
+export interface ShipProp {
+  id: string;
+  kind: PropKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  solid: boolean;
+  label?: string;
+}
+
+export interface RoomDef {
+  id: RoomId;
+  name: string;
+  shortName: string;
+  role: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  floorBase: string;
+  floorAccent: string;
+  wallTrim: string;
+  labelColor: string;
+  waypointX: number;
+  waypointY: number;
+  sector: 'bow' | 'mid' | 'north' | 'south' | 'stern';
+}
+
+export interface CorridorDef extends Rect {
+  id: string;
+  label?: string;
+}
+
+export interface DoorwayDef extends Rect {
+  id: string;
+  roomId: RoomId;
+  orientation: 'h' | 'v';
+}
+
+export interface SuitColor {
+  id: string;
+  name: string;
+  primary: string;
+  shadow: string;
+  visor: string;
+}
+
+export const SUIT_COLORS: SuitColor[] = [
+  { id: 'sky', name: 'Xanh trời', primary: '#38bdf8', shadow: '#0284c7', visor: '#e0f2fe' },
+  { id: 'coral', name: 'Đỏ san hô', primary: '#f87171', shadow: '#b91c1c', visor: '#fee2e2' },
+  { id: 'amber', name: 'Vàng hổ phách', primary: '#fbbf24', shadow: '#b45309', visor: '#fef3c7' },
+  { id: 'jade', name: 'Xanh ngọc', primary: '#34d399', shadow: '#047857', visor: '#d1fae5' },
+  { id: 'lavender', name: 'Tím oải hương', primary: '#a78bfa', shadow: '#6d28d9', visor: '#ede9fe' },
+  { id: 'tangerine', name: 'Cam rực', primary: '#fb923c', shadow: '#c2410c', visor: '#ffedd5' },
+  { id: 'ivory', name: 'Trắng ngà', primary: '#e2e8f0', shadow: '#64748b', visor: '#38bdf8' },
+  { id: 'rose', name: 'Hồng phấn', primary: '#f472b6', shadow: '#be185d', visor: '#fce7f3' },
+];
+
+export type EmoteId = 'wave' | 'ok' | 'alert' | 'heart' | 'o2' | 'wrench';
+
+export const EMOTES: { id: EmoteId; symbol: string; label: string }[] = [
+  { id: 'wave', symbol: '👋', label: 'Chào' },
+  { id: 'ok', symbol: '👍', label: 'Ổn' },
+  { id: 'alert', symbol: '❗', label: 'Chú ý' },
+  { id: 'heart', symbol: '❤️', label: 'Thích' },
+  { id: 'o2', symbol: '🫧', label: 'Ô xi' },
+  { id: 'wrench', symbol: '🔧', label: 'Sửa' },
+];
+
+export interface ChatMessage {
+  id: string;
+  playerId: string;
+  playerName: string;
+  colorId: string;
+  text: string;
+  timestamp: number;
+}
+
+export const MAX_PLAYERS_PER_ROOM = 8;
+export const PLAYER_RADIUS = 18;
+export const PLAYER_SPEED = 270;
+export const WORLD_WIDTH = 4440;
+export const WORLD_HEIGHT = 3620;
+export const CELL_SIZE = 20;
+
+export interface PlayerVitals {
+  /** Health 0..100 (damaged by zombies, starvation, low O2) */
+  hp: number;
+  /** Fullness / Độ no 0..100 (restored by cooking, coffee, hydroponics) */
+  hunger: number;
+  /** Stamina / Thể lực 0..100 (restored by rest, gym, coffee) */
+  stamina: number;
+  /** Carried antivirus spray charges 0..6 (refilled at bio_lab & medbay) */
+  antivirusCharges: number;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  colorId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: number; // radians
+  roomId: RoomId | null;
+  emote: EmoteId | null;
+  emoteUntil: number;
+  isMoving: boolean;
+  linkMode?: 'local' | 'p2p' | 'relay';
+  vitals?: PlayerVitals;
+}
+
+export type RepairTaskType =
+  | 'wires'
+  | 'upload'
+  | 'sequence'
+  | 'breakers'
+  | 'keypad'
+  | 'frequency'
+  | 'valves'
+  | 'memory'
+  | 'weld'
+  | 'fuse';
+
+export type RoomMissionType =
+  | 'cook'
+  | 'heal'
+  | 'shoot_asteroids'
+  | 'dodge_asteroids'
+  | 'recharge_shield'
+  | 'oxygen_garden'
+  | 'ammo_reload'
+  | 'reactor_boost'
+  | 'power_balance'
+  | 'map_scan'
+  | 'sanitize'
+  | 'rest_briefing'
+  | 'turbine_tune'
+  | 'lounge_coffee'
+  | 'craft_antivirus'
+  | 'sort_cargo'
+  | 'hydro_harvest'
+  | 'gym_workout'
+  | 'comms_decode';
+
+export interface RepairStationDef {
+  id: string;
+  roomId: RoomId;
+  label: string;
+  x: number;
+  y: number;
+  defaultType: RepairTaskType;
+  allowedTypes: RepairTaskType[];
+}
+
+export interface RoomMissionDef {
+  id: string;
+  roomId: RoomId;
+  type: RoomMissionType;
+  name: string;
+  shortName: string;
+  description: string;
+  rewardLabel: string;
+  color: string;
+  x: number;
+  y: number;
+  cooldownSec: number;
+}
+
+export interface ActiveRepairTask {
+  stationId: string;
+  roomId: RoomId;
+  type: RepairTaskType;
+  title: string;
+  fixed: boolean;
+  fixedBy?: string;
+  fixedAt?: number;
+  seed: number;
+  fromAsteroid?: boolean;
+}
+
+export type RepairRoundStatus = 'active' | 'completed' | 'failed';
+
+export interface RepairRoundState {
+  roundNumber: number;
+  status: RepairRoundStatus;
+  startedAt: number;
+  endsAt: number;
+  durationSec: number;
+  tasks: ActiveRepairTask[];
+}
+
+export interface IncomingAsteroid {
+  id: string;
+  label: string;
+  size: 'small' | 'medium' | 'large';
+  lane: number; // -1..1 visual offset around ship
+  spawnedAt: number;
+  impactAt: number;
+}
+
+export interface VirusNest {
+  id: string;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  spawnedAt: number;
+  nextSpawnAt: number;
+  /** Whether players already scanned/pinpointed this nest on the map */
+  revealed: boolean;
+}
+
+export interface ZombieState {
+  id: string;
+  nestId: string;
+  roomId: RoomId | null;
+  x: number;
+  y: number;
+  facing: number;
+  hp: number;
+  maxHp: number;
+  lastAttackAt: number;
+}
+
+export interface OutbreakState {
+  active: boolean;
+  nests: VirusNest[];
+  zombies: ZombieState[];
+  eradicatedNests: number;
+  zombiesDefeated: number;
+}
+
+export interface ShipHazardState {
+  /** Number of active full/partial shield layers (0..maxShieldLayers) */
+  shieldLayers: number;
+  maxShieldLayers: number;
+  /** Remaining asteroid blocks across all active shield layers (each full layer = 2 hits) */
+  shieldHitsLeft: number;
+  hitsPerLayer: number;
+  /** Total asteroids successfully blocked by shields */
+  blockedCount: number;
+  /** Total asteroids that hit the hull unshielded */
+  impactCount: number;
+  /** Total asteroids destroyed by turret or evaded by helm */
+  defeatedCount: number;
+  /** Live incoming asteroid threats approaching Tàu K-8 */
+  asteroids: IncomingAsteroid[];
+  nextAsteroidAt: number;
+  /** Cumulative crew score earned from missions & defenses */
+  crewScore: number;
+  /** Oxygen level % (0..100) boosted in Phòng thiên & Nhà kính */
+  oxygenLevel: number;
+  /** Defense ammo stock reloaded in Phòng vũ khí */
+  ammoCount: number;
+  /** Kept for backwards compatibility (empty for infinite needs missions) */
+  missionCooldowns: Record<string, number>;
+  /** Active viral outbreak (virus nests & zombies) triggered by asteroid impacts */
+  outbreak: OutbreakState;
+}
+
+export interface ShipEventNotice {
+  id: string;
+  kind:
+    | 'shield_block'
+    | 'asteroid_impact'
+    | 'shield_recharged'
+    | 'asteroid_defeated'
+    | 'mission_done'
+    | 'repair_fixed'
+    | 'outbreak_started'
+    | 'nest_damaged'
+    | 'nest_destroyed'
+    | 'zombie_hit'
+    | 'player_respawn'
+    | 'outbreak_cleared';
+  message: string;
+  timestamp: number;
+}
+
+// Protocol messages between client and signaling/room server
+export type ClientToServerMessage =
+  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string }
+  | { type: 'join_room'; roomCode: string; name: string; colorId: string }
+  | { type: 'leave_room' }
+  | { type: 'move'; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean }
+  | { type: 'emote'; emote: EmoteId }
+  | { type: 'chat'; text: string }
+  | { type: 'update_profile'; name: string; colorId: string }
+  | { type: 'rtc_signal'; targetId: string; signal: RtcSignalPayload }
+  | { type: 'repair_complete'; stationId: string }
+  | { type: 'repair_start_round'; durationSec?: number; count?: number }
+  | { type: 'mission_complete'; missionId: string }
+  | { type: 'trigger_asteroid' }
+  | { type: 'spray_antivirus'; targetKind: 'nest' | 'zombie'; targetId: string };
+
+export type RtcSignalPayload =
+  | { kind: 'offer'; sdp: string }
+  | { kind: 'answer'; sdp: string }
+  | { kind: 'ice'; candidate: RTCIceCandidateInit };
+
+export type ServerToClientMessage =
+  | { type: 'error'; message: string }
+  | {
+      type: 'room_joined';
+      roomCode: string;
+      selfId: string;
+      players: PlayerState[];
+      chat: ChatMessage[];
+      repairs: RepairRoundState;
+      hazards: ShipHazardState;
+      isHost: boolean;
+    }
+  | { type: 'player_joined'; player: PlayerState }
+  | { type: 'player_left'; playerId: string }
+  | { type: 'player_moved'; playerId: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null }
+  | { type: 'player_updated'; playerId: string; name: string; colorId: string }
+  | { type: 'player_emote'; playerId: string; emote: EmoteId; emoteUntil: number }
+  | { type: 'chat_message'; message: ChatMessage }
+  | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }
+  | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
+  | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean } }
+  | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
+
+// Fast peer-to-peer data channel packet
+export type P2PMessage =
+  | { type: 'move'; id: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; t: number }
+  | { type: 'emote'; id: string; emote: EmoteId };

@@ -1,0 +1,6 @@
+{
+  "name": "Đại Hải Trình · Tàu K-8",
+  "description": "Khám phá con tàu vũ trụ khổng lồ với 21 phòng chức năng cùng tối đa 8 người chơi qua P2P trên máy tính và điện thoại.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
