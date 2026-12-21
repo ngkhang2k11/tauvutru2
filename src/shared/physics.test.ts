@@ -12,7 +12,10 @@ import {
   sanitizeChatText,
   sanitizePlayerName,
 } from './physics';
-import { DOORWAYS, ROOMS, SPAWN_POINTS } from './shipLayout';
+import { ROOM_MISSIONS } from './missions';
+import { findShipPath } from './pathfinding';
+import { REPAIR_STATIONS } from './repairs';
+import { DOORWAYS, PROPS, ROOMS, SPAWN_POINTS } from './shipLayout';
 import { CELL_SIZE, PLAYER_RADIUS, type RoomId } from './types';
 
 test('ship contains all 24 requested unique rooms', () => {
@@ -182,4 +185,40 @@ test('closed room doors block doorway passage while open doors remain clear', ()
   assert.equal(isBlockedByClosedDoor(cx, cy, PLAYER_RADIUS, closed), true);
   assert.equal(isPositionClear(cx, cy, PLAYER_RADIUS, closed), false);
   assert.equal(isPositionClear(cx, cy, PLAYER_RADIUS, null), true);
+});
+
+test('all rooms have no narrow prop gaps and every mission & repair station is reachable at exact PLAYER_RADIUS', () => {
+  const lounge = ROOMS.find((r) => r.id === 'lounge')!;
+  for (const rm of ROOMS) {
+    const rps = PROPS.filter(
+      (p) => p.solid && p.x + p.w > rm.x && p.x < rm.x + rm.w && p.y + p.h > rm.y && p.y < rm.y + rm.h
+    );
+    for (let i = 0; i < rps.length; i++) {
+      for (let j = i + 1; j < rps.length; j++) {
+        const a = rps[i];
+        const b = rps[j];
+        const gx = Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w));
+        const gy = Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h));
+        const gap = Math.hypot(gx, gy);
+        if (gap > 0) {
+          assert.ok(
+            gap >= PLAYER_RADIUS * 2 + 4,
+            `Narrow gap (${gap.toFixed(1)}px) between ${a.id} and ${b.id} in ${rm.id}`
+          );
+        }
+      }
+    }
+  }
+
+  for (const m of ROOM_MISSIONS) {
+    assert.equal(isPositionClear(m.x, m.y, PLAYER_RADIUS), true, `Mission ${m.id} blocked`);
+    const path = findShipPath(lounge.waypointX, lounge.waypointY, m.x, m.y);
+    assert.ok(path.length > 0, `Mission ${m.id} unreachable from lounge`);
+  }
+
+  for (const s of REPAIR_STATIONS) {
+    assert.equal(isPositionClear(s.x, s.y, PLAYER_RADIUS), true, `Repair ${s.id} blocked`);
+    const path = findShipPath(lounge.waypointX, lounge.waypointY, s.x, s.y);
+    assert.ok(path.length > 0, `Repair ${s.id} unreachable from lounge`);
+  }
 });

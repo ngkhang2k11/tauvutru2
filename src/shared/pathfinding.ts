@@ -4,7 +4,7 @@ import {
   isCellWalkable,
   isPositionClear,
 } from './physics';
-import { CELL_SIZE } from './types';
+import { CELL_SIZE, PLAYER_RADIUS } from './types';
 
 export interface PathPoint {
   x: number;
@@ -12,7 +12,8 @@ export interface PathPoint {
 }
 
 // --- Cached clearance grid for ultra-fast BFS pathfinding ---
-const PATH_CLEAR_RADIUS = 13;
+// Match exact PLAYER_RADIUS so BFS never routes bots or zombies through slits narrower than their hitbox!
+const PATH_CLEAR_RADIUS = PLAYER_RADIUS;
 let cachedClearGrid: Uint8Array | null = null;
 let sharedVisited: Int32Array | null = null;
 let sharedParent: Int32Array | null = null;
@@ -44,7 +45,7 @@ function nearestClearCell(col: number, row: number, grid: Uint8Array): number {
   const r0 = Math.max(0, Math.min(GRID_ROWS - 1, row));
   const idx0 = r0 * GRID_COLS + c0;
   if (grid[idx0] === 1) return idx0;
-  for (let rad = 1; rad <= 6; rad++) {
+  for (let rad = 1; rad <= 8; rad++) {
     for (let dr = -rad; dr <= rad; dr++) {
       for (let dc = -rad; dc <= rad; dc++) {
         if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;

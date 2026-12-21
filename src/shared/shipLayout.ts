@@ -530,14 +530,14 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_elec_panel3', kind: 'elec_panel', x: 1390, y: 215, w: 160, h: 72, solid: true },
 
   // Phòng ngủ (6 giường tầng = 12 chỗ, đủ thoải mái cho 8 thành viên)
-  { id: 'p_bed_1', kind: 'bunk_bed', x: 1900, y: 215, w: 96, h: 132, solid: true, label: '01' },
-  { id: 'p_bed_2', kind: 'bunk_bed', x: 2020, y: 215, w: 96, h: 132, solid: true, label: '02' },
-  { id: 'p_bed_3', kind: 'bunk_bed', x: 2180, y: 215, w: 96, h: 132, solid: true, label: '03' },
-  { id: 'p_bed_4', kind: 'bunk_bed', x: 2300, y: 215, w: 96, h: 132, solid: true, label: '04' },
-  { id: 'p_bed_5', kind: 'bunk_bed', x: 1900, y: 425, w: 96, h: 132, solid: true, label: '05' },
-  { id: 'p_bed_6', kind: 'bunk_bed', x: 2300, y: 425, w: 96, h: 132, solid: true, label: '06' },
-  { id: 'p_locker_1', kind: 'locker_bank', x: 1895, y: 568, w: 130, h: 36, solid: true },
-  { id: 'p_locker_2', kind: 'locker_bank', x: 2275, y: 568, w: 130, h: 36, solid: true },
+  { id: 'p_bed_1', kind: 'bunk_bed', x: 1900, y: 215, w: 84, h: 132, solid: true, label: '01' },
+  { id: 'p_bed_2', kind: 'bunk_bed', x: 2028, y: 215, w: 84, h: 132, solid: true, label: '02' },
+  { id: 'p_bed_3', kind: 'bunk_bed', x: 2184, y: 215, w: 84, h: 132, solid: true, label: '03' },
+  { id: 'p_bed_4', kind: 'bunk_bed', x: 2312, y: 215, w: 84, h: 132, solid: true, label: '04' },
+  { id: 'p_bed_5', kind: 'bunk_bed', x: 1900, y: 412, w: 84, h: 120, solid: true, label: '05' },
+  { id: 'p_bed_6', kind: 'bunk_bed', x: 2312, y: 412, w: 84, h: 120, solid: true, label: '06' },
+  { id: 'p_locker_1', kind: 'locker_bank', x: 1895, y: 576, w: 130, h: 28, solid: true },
+  { id: 'p_locker_2', kind: 'locker_bank', x: 2275, y: 576, w: 130, h: 28, solid: true },
 
   // Phòng vũ khí
   { id: 'p_arm_r1', kind: 'weapon_rack', x: 2590, y: 215, w: 180, h: 52, solid: true },
@@ -555,13 +555,13 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_din_galley', kind: 'counter_galley', x: 1900, y: 985, w: 175, h: 56, solid: true },
   { id: 'p_din_t1', kind: 'table_dining', x: 1920, y: 1110, w: 122, h: 86, solid: true },
   { id: 'p_din_t2', kind: 'table_dining', x: 2255, y: 1110, w: 122, h: 86, solid: true },
-  { id: 'p_din_p1', kind: 'plant_pot', x: 2375, y: 990, w: 42, h: 42, solid: true },
+  { id: 'p_din_p1', kind: 'plant_pot', x: 2375, y: 990, w: 42, h: 42, solid: false },
   { id: 'p_din_vend', kind: 'elec_panel', x: 2245, y: 985, w: 95, h: 48, solid: true },
 
-  // Phòng bản đồ toàn tàu
-  { id: 'p_map_holo', kind: 'holo_table', x: 2715, y: 1055, w: 230, h: 126, solid: true, label: 'Bản đồ K-8' },
-  { id: 'p_map_c1', kind: 'map_console', x: 2575, y: 995, w: 105, h: 54, solid: true },
-  { id: 'p_map_c2', kind: 'map_console', x: 2980, y: 995, w: 105, h: 54, solid: true },
+  // Phòng bản đồ toàn tàu (wide walkways around holo_table so radar scan is easy to reach!)
+  { id: 'p_map_holo', kind: 'holo_table', x: 2730, y: 1090, w: 200, h: 104, solid: true, label: 'Bản đồ K-8' },
+  { id: 'p_map_c1', kind: 'map_console', x: 2562, y: 992, w: 88, h: 48, solid: true },
+  { id: 'p_map_c2', kind: 'map_console', x: 3010, y: 992, w: 88, h: 48, solid: true },
 
   // Phòng thiên (Cung cấp ô xi — shifted width 520px: x 1180..1700)
   { id: 'p_zen_pond', kind: 'zen_pond', x: 1355, y: 1708, w: 170, h: 125, solid: true, label: 'Hồ ô xi' },
@@ -584,10 +584,10 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_lng_p3', kind: 'plant_pot', x: 1898, y: 1894, w: 36, h: 36, solid: false },
   { id: 'p_lng_p4', kind: 'plant_pot', x: 2366, y: 1894, w: 36, h: 36, solid: false },
 
-  // Phòng điều chỉnh và vá lá chắn (shifted width 520px: x 2600..3120)
-  { id: 'p_shd_core', kind: 'shield_core', x: 2770, y: 1710, w: 180, h: 140, solid: true, label: 'Lõi lá chắn' },
-  { id: 'p_shd_c1', kind: 'shield_console', x: 2630, y: 1855, w: 112, h: 52, solid: true },
-  { id: 'p_shd_c2', kind: 'shield_console', x: 2978, y: 1855, w: 112, h: 52, solid: true },
+  // Phòng điều chỉnh và vá lá chắn (shifted width 520px: x 2600..3120 — wide passages on both sides!)
+  { id: 'p_shd_core', kind: 'shield_core', x: 2775, y: 1685, w: 170, h: 120, solid: true, label: 'Lõi lá chắn' },
+  { id: 'p_shd_c1', kind: 'shield_console', x: 2625, y: 1862, w: 96, h: 48, solid: true },
+  { id: 'p_shd_c2', kind: 'shield_console', x: 2999, y: 1862, w: 96, h: 48, solid: true },
 
   // Phòng khám
   { id: 'p_med_b1', kind: 'med_bed', x: 1225, y: 2430, w: 96, h: 140, solid: true },
@@ -597,10 +597,10 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_med_cab2', kind: 'med_cabinet', x: 1590, y: 2310, w: 130, h: 44, solid: true },
 
   // Phòng vệ sinh
-  { id: 'p_rest_s1', kind: 'toilet_stall', x: 1900, y: 2545, w: 100, h: 140, solid: true },
-  { id: 'p_rest_s2', kind: 'toilet_stall', x: 2020, y: 2545, w: 100, h: 140, solid: true },
-  { id: 'p_rest_s3', kind: 'toilet_stall', x: 2180, y: 2545, w: 100, h: 140, solid: true },
-  { id: 'p_rest_s4', kind: 'toilet_stall', x: 2300, y: 2545, w: 100, h: 140, solid: true },
+  { id: 'p_rest_s1', kind: 'toilet_stall', x: 1895, y: 2545, w: 88, h: 140, solid: true },
+  { id: 'p_rest_s2', kind: 'toilet_stall', x: 2025, y: 2545, w: 88, h: 140, solid: true },
+  { id: 'p_rest_s3', kind: 'toilet_stall', x: 2175, y: 2545, w: 88, h: 140, solid: true },
+  { id: 'p_rest_s4', kind: 'toilet_stall', x: 2305, y: 2545, w: 88, h: 140, solid: true },
   { id: 'p_rest_sink1', kind: 'sink_counter', x: 1890, y: 2340, w: 48, h: 150, solid: true },
   { id: 'p_rest_sink2', kind: 'sink_counter', x: 2362, y: 2340, w: 48, h: 150, solid: true },
 
@@ -617,21 +617,21 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_helm_side2', kind: 'map_console', x: 3530, y: 1760, w: 180, h: 60, solid: true },
 
   // Phòng thí nghiệm & Kháng virus (bio_lab)
-  { id: 'p_bio_t1', kind: 'bio_tank', x: 3760, y: 445, w: 96, h: 112, solid: true, label: 'Bình A' },
-  { id: 'p_bio_t2', kind: 'bio_tank', x: 3885, y: 445, w: 96, h: 112, solid: true, label: 'Bình B' },
+  { id: 'p_bio_t1', kind: 'bio_tank', x: 3760, y: 445, w: 84, h: 112, solid: true, label: 'Bình A' },
+  { id: 'p_bio_t2', kind: 'bio_tank', x: 3897, y: 445, w: 84, h: 112, solid: true, label: 'Bình B' },
   { id: 'p_bio_c1', kind: 'med_cabinet', x: 3790, y: 740, w: 170, h: 48, solid: true },
   { id: 'p_bio_s1', kind: 'med_scanner', x: 3520, y: 430, w: 120, h: 80, solid: true },
 
   // Kho hàng & Vật tư (cargo_bay)
-  { id: 'p_cgo_1', kind: 'cargo_crate', x: 3750, y: 2120, w: 100, h: 86, solid: true },
-  { id: 'p_cgo_2', kind: 'cargo_crate', x: 3880, y: 2120, w: 100, h: 86, solid: true },
-  { id: 'p_cgo_3', kind: 'cargo_crate', x: 3750, y: 2365, w: 100, h: 86, solid: true },
-  { id: 'p_cgo_4', kind: 'cargo_crate', x: 3880, y: 2365, w: 100, h: 86, solid: true },
+  { id: 'p_cgo_1', kind: 'cargo_crate', x: 3750, y: 2120, w: 86, h: 86, solid: true },
+  { id: 'p_cgo_2', kind: 'cargo_crate', x: 3894, y: 2120, w: 86, h: 86, solid: true },
+  { id: 'p_cgo_3', kind: 'cargo_crate', x: 3750, y: 2365, w: 86, h: 86, solid: true },
+  { id: 'p_cgo_4', kind: 'cargo_crate', x: 3894, y: 2365, w: 86, h: 86, solid: true },
   { id: 'p_cgo_desk', kind: 'armory_desk', x: 3510, y: 2390, w: 120, h: 66, solid: true },
 
   // Nhà kính thủy canh (hydroponics)
-  { id: 'p_hyd_1', kind: 'hydro_bed', x: 1220, y: 3120, w: 140, h: 170, solid: true },
-  { id: 'p_hyd_2', kind: 'hydro_bed', x: 1580, y: 3120, w: 140, h: 170, solid: true },
+  { id: 'p_hyd_1', kind: 'hydro_bed', x: 1220, y: 3120, w: 140, h: 145, solid: true },
+  { id: 'p_hyd_2', kind: 'hydro_bed', x: 1580, y: 3120, w: 140, h: 145, solid: true },
   { id: 'p_hyd_o1', kind: 'o2_tank', x: 1225, y: 3320, w: 92, h: 68, solid: true },
   { id: 'p_hyd_o2', kind: 'o2_tank', x: 1625, y: 3320, w: 92, h: 68, solid: true },
 
@@ -654,8 +654,8 @@ const BASE_PROPS: ShipProp[] = [
 
   // Phòng nhận hàng tàu tiếp tế (supply_dock)
   { id: 'p_sup_b1', kind: 'supply_beacon', x: 3855, y: 2635, w: 120, h: 120, solid: true, label: 'Cửa nhận hàng' },
-  { id: 'p_sup_c1', kind: 'cargo_crate', x: 3530, y: 2595, w: 96, h: 72, solid: true },
-  { id: 'p_sup_c2', kind: 'cargo_crate', x: 3650, y: 2595, w: 96, h: 72, solid: true },
+  { id: 'p_sup_c1', kind: 'cargo_crate', x: 3530, y: 2595, w: 82, h: 72, solid: true },
+  { id: 'p_sup_c2', kind: 'cargo_crate', x: 3664, y: 2595, w: 82, h: 72, solid: true },
   { id: 'p_sup_desk', kind: 'armory_desk', x: 3825, y: 2825, w: 130, h: 66, solid: true },
 
   // Phòng điều chế thiên thạch (ore_refinery)

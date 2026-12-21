@@ -1237,7 +1237,7 @@ export function tickCrewBots(
       const dy = wp.y - self.y;
       const dist = Math.hypot(dx, dy);
 
-      if (dist <= 22) {
+      if (dist <= 28) {
         bot.pathIndex++;
         continue;
       }
@@ -1257,11 +1257,20 @@ export function tickCrewBots(
 
       if (Math.hypot(moved.x - bot.lastProgressX, moved.y - bot.lastProgressY) < 2.5) {
         bot.stuckCount++;
-        if (bot.stuckCount >= 6) {
+        if (bot.stuckCount === 3) {
+          const finalWp = bot.path[bot.path.length - 1];
+          const replanned = finalWp ? findShipPath(moved.x, moved.y, finalWp.x, finalWp.y) : [];
+          if (replanned.length > 0) {
+            bot.path = replanned;
+            bot.pathIndex = 0;
+          }
+        } else if (bot.stuckCount >= 6) {
           bot.goalKind = 'idle';
+          bot.targetId = null;
           bot.path = [];
+          bot.pathIndex = 0;
           bot.stuckCount = 0;
-          bot.nextThinkAt = now + 500;
+          bot.nextThinkAt = now + 250;
         }
       } else {
         bot.lastProgressX = moved.x;

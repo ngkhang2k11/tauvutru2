@@ -424,6 +424,26 @@ export default function App() {
     }
   }, [isDefeated, meetingActive, matchEnd]);
 
+  // Prevent soft-lock when AI or another player finishes repairing the station the player currently has open
+  useEffect(() => {
+    if (!activeRepairStationId) return;
+    const stillBroken =
+      repairRound?.status === 'active' &&
+      repairRound.tasks.some((t) => t.stationId === activeRepairStationId && !t.fixed);
+    if (!stillBroken) {
+      setActiveRepairStationId(null);
+      showRepairToast('Trạm này đã được sửa xong!', 'cyan');
+    }
+  }, [activeRepairStationId, repairRound, showRepairToast]);
+
+  // Prevent soft-lock if player dies while a repair/mission modal is open
+  useEffect(() => {
+    if (hud.selfIsDead) {
+      setActiveRepairStationId(null);
+      setActiveMissionId(null);
+    }
+  }, [hud.selfIsDead]);
+
   // Smooth 1Hz clock for repair countdown, asteroid countdown, and social-deduction cooldowns
   useEffect(() => {
     if (phase !== 'playing' || (!repairRound && !hazards && !socialState)) return;
