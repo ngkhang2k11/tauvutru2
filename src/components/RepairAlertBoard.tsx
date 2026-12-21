@@ -24,6 +24,7 @@ interface RepairAlertBoardProps {
   round: RepairRoundState;
   nowMs: number;
   targetRoomId: RoomId | null;
+  faultsRevealed?: boolean;
   onNavigateToRoom: (roomId: RoomId) => void;
 }
 
@@ -31,6 +32,7 @@ export function RepairAlertBoard({
   round,
   nowMs,
   targetRoomId,
+  faultsRevealed = true,
   onNavigateToRoom,
 }: RepairAlertBoardProps) {
   const [expanded, setExpanded] = useState(false);
@@ -151,68 +153,90 @@ export function RepairAlertBoard({
             </div>
           </div>
 
-          <ul className="max-h-[46vh] divide-y divide-slate-800/80 overflow-y-auto px-2 py-1">
-            {round.tasks.map((task) => {
-              const room = getRoomById(task.roomId);
-              const meta = FAULT_TYPE_META[task.type];
-              const isTargeted = targetRoomId === task.roomId && !task.fixed;
-              return (
-                <li key={task.stationId} className="py-1">
-                  <button
-                    type="button"
-                    disabled={task.fixed}
-                    onClick={() => {
-                      if (!task.fixed) {
-                        onNavigateToRoom(task.roomId);
-                        setExpanded(false);
-                      }
-                    }}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                      task.fixed
-                        ? 'opacity-65'
-                        : isTargeted
-                        ? 'bg-[#38bdf8]/20 text-white'
-                        : 'hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <span
-                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border"
-                      style={{
-                        borderColor: task.fixed ? '#34d399' : meta.color,
-                        backgroundColor: task.fixed ? 'rgba(16,185,129,0.18)' : 'rgba(15,23,42,0.8)',
-                        color: task.fixed ? '#6ee7b7' : meta.color,
+          {!faultsRevealed && round.status === 'active' ? (
+            <div className="space-y-2.5 p-3.5 text-xs text-slate-300">
+              <p className="font-semibold text-amber-300">
+                Chưa xác định vị trí {remainingCount} lỗi cần sửa.
+              </p>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                Chỉ có thể xem bản đồ và danh sách lỗi tại <span className="font-semibold text-white">Phòng bản đồ toàn tàu</span> (hoặc chờ đồng đội AI tới quét bản đồ).
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigateToRoom('map_room');
+                  setExpanded(false);
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/60 bg-sky-500/20 px-3 py-2 text-xs font-semibold text-sky-100 hover:bg-sky-500/30"
+              >
+                <Navigation className="h-3.5 w-3.5" />
+                Dẫn đường tới Phòng bản đồ
+              </button>
+            </div>
+          ) : (
+            <ul className="max-h-[46vh] divide-y divide-slate-800/80 overflow-y-auto px-2 py-1">
+              {round.tasks.map((task) => {
+                const room = getRoomById(task.roomId);
+                const meta = FAULT_TYPE_META[task.type];
+                const isTargeted = targetRoomId === task.roomId && !task.fixed;
+                return (
+                  <li key={task.stationId} className="py-1">
+                    <button
+                      type="button"
+                      disabled={task.fixed}
+                      onClick={() => {
+                        if (!task.fixed) {
+                          onNavigateToRoom(task.roomId);
+                          setExpanded(false);
+                        }
                       }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        task.fixed
+                          ? 'opacity-65'
+                          : isTargeted
+                          ? 'bg-[#38bdf8]/20 text-white'
+                          : 'hover:bg-slate-800/80'
+                      }`}
                     >
-                      {task.fixed ? (
-                        <CheckCircle2 className="h-4 w-4" />
-                      ) : (
-                        <Wrench className="h-3.5 w-3.5" />
+                      <span
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border"
+                        style={{
+                          borderColor: task.fixed ? '#34d399' : meta.color,
+                          backgroundColor: task.fixed ? 'rgba(16,185,129,0.18)' : 'rgba(15,23,42,0.8)',
+                          color: task.fixed ? '#6ee7b7' : meta.color,
+                        }}
+                      >
+                        {task.fixed ? (
+                          <CheckCircle2 className="h-4 w-4" />
+                        ) : (
+                          <Wrench className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold text-white">
+                          {room?.shortName ?? task.roomId}
+                        </div>
+                        <div className="truncate text-[11px] text-slate-400">
+                          {task.fixed
+                            ? `Đã sửa${task.fixedBy ? ` · ${task.fixedBy}` : ''}`
+                            : meta.name}
+                        </div>
+                      </div>
+
+                      {!task.fixed && (
+                        <Navigation
+                          className={`h-4 w-4 shrink-0 ${
+                            isTargeted ? 'text-[#38bdf8]' : 'text-slate-400'
+                          }`}
+                        />
                       )}
-                    </span>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-white">
-                        {room?.shortName ?? task.roomId}
-                      </div>
-                      <div className="truncate text-[11px] text-slate-400">
-                        {task.fixed
-                          ? `Đã sửa${task.fixedBy ? ` · ${task.fixedBy}` : ''}`
-                          : meta.name}
-                      </div>
-                    </div>
-
-                    {!task.fixed && (
-                      <Navigation
-                        className={`h-4 w-4 shrink-0 ${
-                          isTargeted ? 'text-[#38bdf8]' : 'text-slate-400'
-                        }`}
-                      />
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
         </div>
       )}

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { DEFAULT_ROOM_SETTINGS } from '../shared/enhancements';
 import { SUIT_COLORS, type DifficultyLevel, type GameMode, type RoomSettings } from '../shared/types';
 import { normalizeRoomCode } from '../shared/physics';
@@ -12,6 +12,8 @@ interface TitleScreenProps {
   connecting: boolean;
   onCreateRoom: (name: string, colorId: string, gameMode: GameMode, settings?: RoomSettings) => void;
   onJoinRoom: (roomCode: string, name: string, colorId: string) => void;
+  onOpenStory?: () => void;
+  unlockedLogCount?: number;
 }
 
 const GAME_MODE_OPTIONS: { id: GameMode; label: string; desc: string; accent: string }[] = [
@@ -34,6 +36,8 @@ export function TitleScreen({
   connecting,
   onCreateRoom,
   onJoinRoom,
+  onOpenStory,
+  unlockedLogCount = 0,
 }: TitleScreenProps) {
   const [name, setName] = useState(initialName);
   const [colorId, setColorId] = useState(initialColorId);
@@ -339,9 +343,24 @@ export function TitleScreen({
         </div>
       </div>
 
-      {/* Bottom flat control hint */}
-      <div className="relative z-10 text-xs text-slate-400">
-        Máy tính: WASD / Mũi tên hoặc nhấn sàn để đi · M mở bản đồ · Điện thoại: Cần gạt trái hoặc chạm để đi
+      {/* Bottom flat control hint + Story Codex button */}
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+        <span>
+          Máy tính: WASD / Mũi tên hoặc nhấn sàn để đi · M mở bản đồ · Điện thoại: Cần gạt trái hoặc chạm để đi
+        </span>
+        {onOpenStory && (
+          <button
+            type="button"
+            onClick={onOpenStory}
+            className="hud-surface flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>Cốt truyện K-8</span>
+            {unlockedLogCount > 0 && (
+              <span className="font-mono text-[10px] text-amber-300">{unlockedLogCount}/6</span>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

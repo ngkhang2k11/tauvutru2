@@ -1,3 +1,4 @@
+import { ROOM_LAYOUT_DELTAS } from './shipLayout';
 import {
   SHIP_SCALE,
   type ActiveRepairTask,
@@ -222,13 +223,47 @@ const BASE_REPAIR_STATIONS: RepairStationDef[] = [
   { id: 'rep_ref_a', roomId: 'ore_refinery', label: 'Bảng điện lò tinh luyện', x: 3570, y: 3220, defaultType: 'breakers', allowedTypes: ['breakers', 'wires', 'fuse'] },
   { id: 'rep_ref_b', roomId: 'ore_refinery', label: 'Đường ống dầu động cơ', x: 3765, y: 3295, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'frequency'] },
   { id: 'rep_ref_c', roomId: 'ore_refinery', label: 'Cảm biến tách tinh thể', x: 3695, y: 3220, defaultType: 'frequency', allowedTypes: ['frequency', 'memory', 'sequence'] },
+
+  // Đài thiên văn vũ trụ (x 340..840, y 3520..3920) — 3 stations
+  { id: 'rep_obs_a', roomId: 'observatory', label: 'Mạch xoay kính viễn vọng', x: 785, y: 3665, defaultType: 'frequency', allowedTypes: ['frequency', 'upload', 'memory'] },
+  { id: 'rep_obs_b', roomId: 'observatory', label: 'Cáp dữ liệu quỹ đạo', x: 690, y: 3868, defaultType: 'wires', allowedTypes: ['wires', 'fuse', 'keypad'] },
+  { id: 'rep_obs_c', roomId: 'observatory', label: 'Cầu chì mái vòm', x: 560, y: 3590, defaultType: 'fuse', allowedTypes: ['fuse', 'breakers', 'weld'] },
+
+  // Khoang ngủ đông & Nghỉ ca (x 1180..1760, y 3780..4200) — 3 stations
+  { id: 'rep_slp_a', roomId: 'sleep_bay', label: 'Ổ khóa điện khoang Tây', x: 1345, y: 3860, defaultType: 'keypad', allowedTypes: ['keypad', 'wires', 'fuse'] },
+  { id: 'rep_slp_b', roomId: 'sleep_bay', label: 'Cảm biến nhiệt khoang Đông', x: 1590, y: 3860, defaultType: 'memory', allowedTypes: ['memory', 'frequency', 'breakers'] },
+  { id: 'rep_slp_c', roomId: 'sleep_bay', label: 'Van điều áp ngủ đông', x: 1470, y: 3985, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'fuse'] },
+
+  // Xưởng cơ khí & Robot (x 1860..2440, y 3780..4200) — 4 stations
+  { id: 'rep_rob_a', roomId: 'robotics_bay', label: 'Bảng nạp robot A', x: 2065, y: 3885, defaultType: 'breakers', allowedTypes: ['breakers', 'wires', 'fuse'] },
+  { id: 'rep_rob_b', roomId: 'robotics_bay', label: 'Bảng nạp robot B', x: 2235, y: 3885, defaultType: 'sequence', allowedTypes: ['sequence', 'keypad', 'memory'] },
+  { id: 'rep_rob_c', roomId: 'robotics_bay', label: 'Mối hàn khung robot', x: 1975, y: 4010, defaultType: 'weld', allowedTypes: ['weld', 'valves', 'wires'] },
+  { id: 'rep_rob_d', roomId: 'robotics_bay', label: 'Cảm biến tay máy', x: 2325, y: 4010, defaultType: 'frequency', allowedTypes: ['frequency', 'fuse', 'upload'] },
+
+  // Thư viện & Hộp đen (x 2540..3120, y 3780..4200) — 3 stations
+  { id: 'rep_arc_a', roomId: 'navigation_archive', label: 'Máy đọc băng Tây', x: 2635, y: 3965, defaultType: 'upload', allowedTypes: ['upload', 'memory', 'keypad'] },
+  { id: 'rep_arc_b', roomId: 'navigation_archive', label: 'Máy đọc băng Đông', x: 3025, y: 3965, defaultType: 'memory', allowedTypes: ['memory', 'frequency', 'sequence'] },
+  { id: 'rep_arc_c', roomId: 'navigation_archive', label: 'Cáp mạng kho lưu trữ', x: 2640, y: 4065, defaultType: 'wires', allowedTypes: ['wires', 'fuse', 'breakers'] },
+
+  // Nhà máy lọc nước & Sinh khí (x 3460..4020, y 3480..3860) — 3 stations
+  { id: 'rep_wat_a', roomId: 'water_plant', label: 'Van xả áp bể lọc', x: 3545, y: 3760, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'breakers'] },
+  { id: 'rep_wat_b', roomId: 'water_plant', label: 'Cầu dao máy bơm', x: 3755, y: 3535, defaultType: 'breakers', allowedTypes: ['breakers', 'fuse', 'wires'] },
+  { id: 'rep_wat_c', roomId: 'water_plant', label: 'Cảm biến độ sạch', x: 3575, y: 3620, defaultType: 'frequency', allowedTypes: ['frequency', 'upload', 'memory'] },
+
+  // Bãi đáp tàu con thoi (x 3460..4020, y 3940..4300) — 3 stations
+  { id: 'rep_sht_a', roomId: 'shuttle_bay', label: 'Cửa khóa bãi đáp', x: 3545, y: 4100, defaultType: 'keypad', allowedTypes: ['keypad', 'sequence', 'breakers'] },
+  { id: 'rep_sht_b', roomId: 'shuttle_bay', label: 'Mối hàn đường ray phóng', x: 3730, y: 4225, defaultType: 'weld', allowedTypes: ['weld', 'valves', 'wires'] },
+  { id: 'rep_sht_c', roomId: 'shuttle_bay', label: 'Đèn tín hiệu con thoi', x: 3880, y: 3995, defaultType: 'fuse', allowedTypes: ['fuse', 'frequency', 'upload'] },
 ];
 
-export const REPAIR_STATIONS: RepairStationDef[] = BASE_REPAIR_STATIONS.map((s) => ({
-  ...s,
-  x: Math.round(s.x * SHIP_SCALE),
-  y: Math.round(s.y * SHIP_SCALE),
-}));
+export const REPAIR_STATIONS: RepairStationDef[] = BASE_REPAIR_STATIONS.map((s) => {
+  const d = ROOM_LAYOUT_DELTAS[s.roomId];
+  return {
+    ...s,
+    x: Math.round((s.x + d.dx) * SHIP_SCALE),
+    y: Math.round((s.y + d.dy) * SHIP_SCALE),
+  };
+});
 
 export const REPAIR_STATION_MAP = new Map<string, RepairStationDef>(
   REPAIR_STATIONS.map((s) => [s.id, s])

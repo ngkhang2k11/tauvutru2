@@ -1,3 +1,4 @@
+import { getDayNightTint } from '../shared/dayNight';
 import {
   MAP_PING_META,
   ZOMBIE_VARIANT_META,
@@ -6,7 +7,7 @@ import {
 } from '../shared/enhancements';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/repairs';
-import { CORRIDORS, DOORWAYS, PROPS, ROOMS } from '../shared/shipLayout';
+import { CORRIDORS, DOORWAYS, PROPS, ROOMS, ROOM_MAP } from '../shared/shipLayout';
 import { VENTS } from '../shared/vents';
 import {
   EMOTES,
@@ -145,7 +146,7 @@ export class ShipRenderer {
   }
 
   private spawnSpark(lifeFrac = 0): EngineSpark {
-    const nozzleY = Math.random() > 0.5 ? 1210 : 1690;
+    const nozzleY = Math.random() > 0.5 ? 1250 : 1730;
     const maxLife = 0.65 + Math.random() * 0.55;
     return {
       x: 130 - lifeFrac * 240,
@@ -321,6 +322,7 @@ export class ShipRenderer {
     this.drawDisinfectFogZones(ctx, time, hazards);
     this.drawAcidPools(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawDefenses(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    this.drawHullBreaches(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawVirusNestsAndZombies(ctx, time, hazards, nearestSprayTarget, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawSprayFx(ctx, sprayFx);
     this.drawShieldEnvelope(ctx, time, hazards, shieldFlash, viewMinX, viewMaxX, viewMinY, viewMaxY);
@@ -433,6 +435,18 @@ export class ShipRenderer {
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 24h Day / Night cycle ambient lighting tint
+    if (hazards?.dayClock) {
+      const tint = getDayNightTint(hazards.dayClock);
+      if (tint.alpha > 0.005) {
+        ctx.save();
+        ctx.globalAlpha = tint.alpha;
+        ctx.fillStyle = tint.color;
+        ctx.fillRect(0, 0, viewportW, viewportH);
         ctx.restore();
       }
     }
@@ -591,10 +605,10 @@ export class ShipRenderer {
       ctx.fill();
     };
 
-    drawPlume(140, 1210, 320, 158, 'orange');
-    drawPlume(140, 1690, 320, 158, 'orange');
-    drawPlume(310, 460, 180, 96, 'amber');
-    drawPlume(310, 2440, 180, 96, 'amber');
+    drawPlume(140, 1250, 320, 158, 'orange');
+    drawPlume(140, 1730, 320, 158, 'orange');
+    drawPlume(300, 340, 180, 96, 'amber');
+    drawPlume(300, 2220, 180, 96, 'amber');
 
     // Trailing reactor embers
     for (const sp of this.sparks) {
@@ -615,11 +629,11 @@ export class ShipRenderer {
     maxY: number
   ): void {
     const beacons = [
-      { x: 1060 * SHIP_SCALE, y: 120 * SHIP_SCALE, color: '#ef4444' }, // Port North Red
-      { x: 3180 * SHIP_SCALE, y: 120 * SHIP_SCALE, color: '#ef4444' },
-      { x: 1060 * SHIP_SCALE, y: 3480 * SHIP_SCALE, color: '#22c55e' }, // Starboard South Green
-      { x: 3180 * SHIP_SCALE, y: 3480 * SHIP_SCALE, color: '#22c55e' },
-      { x: 4240 * SHIP_SCALE, y: 1450 * SHIP_SCALE, color: '#e0f2fe' }, // Bow White Strobe
+      { x: 1060 * SHIP_SCALE, y: 110 * SHIP_SCALE, color: '#ef4444' }, // Port North Red
+      { x: 5020 * SHIP_SCALE, y: 110 * SHIP_SCALE, color: '#ef4444' },
+      { x: 1060 * SHIP_SCALE, y: 2890 * SHIP_SCALE, color: '#22c55e' }, // Starboard South Green
+      { x: 4200 * SHIP_SCALE, y: 3220 * SHIP_SCALE, color: '#22c55e' },
+      { x: 5990 * SHIP_SCALE, y: 1520 * SHIP_SCALE, color: '#e0f2fe' }, // Bow White Strobe
     ];
     const blink = (Math.sin(time * 4.5) + 1) * 0.5;
     for (const b of beacons) {
@@ -644,14 +658,14 @@ export class ShipRenderer {
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 6;
     ctx.beginPath();
-    ctx.moveTo(2200, 120);
-    ctx.lineTo(2200, 52);
-    ctx.moveTo(2400, 120);
-    ctx.lineTo(2400, 74);
+    ctx.moveTo(2700, 100);
+    ctx.lineTo(2700, 40);
+    ctx.moveTo(2900, 100);
+    ctx.lineTo(2900, 62);
     ctx.stroke();
     ctx.fillStyle = '#334155';
     ctx.beginPath();
-    ctx.arc(2200, 48, 22, Math.PI * 0.2, Math.PI * 1.1);
+    ctx.arc(2700, 36, 22, Math.PI * 0.2, Math.PI * 1.1);
     ctx.fill();
     ctx.strokeStyle = '#38bdf8';
     ctx.lineWidth = 3;
@@ -661,37 +675,37 @@ export class ShipRenderer {
     ctx.fillStyle = '#1e293b';
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 3;
-    for (let fy = 990; fy <= 1850; fy += 54) {
+    for (let fy = 1050; fy <= 1910; fy += 54) {
       ctx.fillRect(68, fy, 42, 24);
       ctx.strokeRect(68, fy, 42, 24);
     }
 
-    // Main armored hull contour (wraps all 24 rooms including bio_lab, cargo_bay, deep south wing, asteroid_collector, supply_dock & ore_refinery)
+    // Main armored hull contour (sleek Horizontal Cruiser K-8 wrapping all 30 rooms)
     ctx.beginPath();
-    ctx.moveTo(290, 220);
-    ctx.lineTo(1060, 120);
-    ctx.lineTo(3180, 120);
-    ctx.lineTo(3480, 320);
-    ctx.lineTo(4080, 350);
-    ctx.lineTo(4140, 860);
-    ctx.lineTo(4160, 1000);
-    ctx.quadraticCurveTo(4320, 1450, 4160, 1900);
-    ctx.lineTo(4140, 2040);
-    ctx.lineTo(4080, 3440);
-    ctx.lineTo(3440, 3460);
-    ctx.lineTo(3340, 3460);
-    ctx.lineTo(3200, 3480);
-    ctx.lineTo(1060, 3480);
-    ctx.lineTo(900, 3200);
-    ctx.lineTo(290, 3180);
-    ctx.lineTo(280, 2680);
-    ctx.lineTo(180, 2060);
-    ctx.lineTo(100, 1940);
-    ctx.lineTo(100, 960);
-    ctx.lineTo(180, 840);
+    ctx.moveTo(280, 100);
+    ctx.lineTo(5040, 100);
+    ctx.lineTo(5200, 100);
+    ctx.lineTo(5860, 110);
+    ctx.lineTo(5900, 1040);
+    ctx.quadraticCurveTo(6050, 1520, 5900, 2000);
+    ctx.lineTo(5860, 2870);
+    ctx.lineTo(5200, 2880);
+    ctx.lineTo(4220, 2880);
+    ctx.lineTo(4160, 3220);
+    ctx.lineTo(3320, 3220);
+    ctx.lineTo(3240, 2880);
+    ctx.lineTo(2580, 2880);
+    ctx.lineTo(2480, 2360);
+    ctx.lineTo(1040, 2360);
+    ctx.lineTo(900, 2940);
+    ctx.lineTo(280, 2940);
+    ctx.lineTo(250, 2020);
+    ctx.lineTo(120, 1960);
+    ctx.lineTo(120, 1040);
+    ctx.lineTo(250, 980);
     ctx.closePath();
 
-    const hullGrad = ctx.createLinearGradient(0, 120, 0, 3480);
+    const hullGrad = ctx.createLinearGradient(0, 100, 0, 3240);
     hullGrad.addColorStop(0, '#222f42');
     hullGrad.addColorStop(0.5, '#172233');
     hullGrad.addColorStop(1, '#111a28');
@@ -903,40 +917,40 @@ export class ShipRenderer {
       }
     }
 
-    // Center Spawn Hub compass medallion
+    // Center Spawn Hub compass medallion (center_spine just north of Phòng khách)
     ctx.save();
     ctx.scale(SHIP_SCALE, SHIP_SCALE);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
     ctx.beginPath();
-    ctx.arc(2150, 1450, 68, 0, Math.PI * 2);
+    ctx.arc(3030, 1540, 68, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.arc(2150, 1450, 64, 0, Math.PI * 2);
+    ctx.arc(3030, 1540, 64, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([10, 8]);
     ctx.beginPath();
-    ctx.arc(2150, 1450, 50, 0, Math.PI * 2);
+    ctx.arc(3030, 1540, 50, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = 'rgba(186, 230, 253, 0.72)';
     ctx.font = '700 20px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('K-8', 2150, 1450);
+    ctx.fillText('K-8', 3030, 1540);
 
     // Subtle corridor directional signs painted on floor
     ctx.fillStyle = 'rgba(203, 213, 225, 0.26)';
     ctx.font = '700 14px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('HÀNH LANG BẮC', 1800, 800);
-    ctx.fillText('HÀNH LANG BẮC', 2480, 800);
-    ctx.fillText('HÀNH LANG NAM', 1800, 2100);
-    ctx.fillText('HÀNH LANG NAM', 2480, 2100);
-    ctx.fillText('TRỤC ĐIỀU KHIỂN →', 3020, 1450);
-    ctx.fillText('← ĐỘNG CƠ CHÍNH', 1200, 1450);
+    ctx.fillText('HÀNH LANG BẮC', 2000, 780);
+    ctx.fillText('HÀNH LANG BẮC', 4000, 780);
+    ctx.fillText('HÀNH LANG NAM', 2000, 2200);
+    ctx.fillText('HÀNH LANG NAM', 4000, 2200);
+    ctx.fillText('TRỤC ĐIỀU KHIỂN →', 4250, 1540);
+    ctx.fillText('← ĐỘNG CƠ CHÍNH', 1750, 1540);
     ctx.restore();
   }
 
@@ -1230,6 +1244,65 @@ export class ShipRenderer {
         ctx.beginPath();
         ctx.arc(r.x + 170, r.y + 170, 92, 0, Math.PI * 2);
         ctx.fill();
+        break;
+
+      case 'observatory':
+        ctx.strokeStyle = 'rgba(129, 140, 248, 0.28)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, 130, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, 72, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+
+      case 'sleep_bay':
+        ctx.fillStyle = 'rgba(129, 140, 248, 0.08)';
+        this.roundRect(ctx, r.x + 28, r.y + 28, r.w - 56, r.h - 56, 16);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(165, 180, 252, 0.22)';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(r.x + 48, r.y + 62, r.w - 96, r.h - 124);
+        break;
+
+      case 'robotics_bay':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#f59e0b');
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.24)';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(r.x + 165, r.y + 115, 250, 175);
+        break;
+
+      case 'navigation_archive':
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.07)';
+        this.roundRect(ctx, r.x + 30, r.y + 30, r.w - 60, r.h - 60, 12);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.lineWidth = 2;
+        for (let lineY = r.y + 88; lineY < r.y + r.h - 60; lineY += 56) {
+          ctx.beginPath();
+          ctx.moveTo(r.x + 60, lineY);
+          ctx.lineTo(r.x + r.w - 60, lineY);
+          ctx.stroke();
+        }
+        break;
+
+      case 'water_plant':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#06b6d4');
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.1)';
+        ctx.beginPath();
+        ctx.arc(r.x + 170, r.y + 190, 86, 0, Math.PI * 2);
+        ctx.arc(r.x + 390, r.y + 190, 86, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+
+      case 'shuttle_bay':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#a78bfa');
+        ctx.strokeStyle = 'rgba(167, 139, 250, 0.34)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([16, 10]);
+        ctx.strokeRect(r.x + 120, r.y + 85, r.w - 240, r.h - 170);
+        ctx.setLineDash([]);
         break;
     }
   }
@@ -1992,32 +2065,43 @@ export class ShipRenderer {
   }
 
   private drawAmbientLightPools(ctx: CanvasRenderingContext2D): void {
-    const pools = [
-      { x: 358, y: 1200, r: 210, c: 'rgba(251, 146, 60, 0.16)' },
-      { x: 358, y: 1700, r: 210, c: 'rgba(251, 146, 60, 0.16)' },
-      { x: 1440, y: 1770, r: 220, c: 'rgba(52, 211, 153, 0.14)' },
-      { x: 2830, y: 1118, r: 210, c: 'rgba(34, 211, 238, 0.14)' },
-      { x: 2860, y: 1780, r: 200, c: 'rgba(56, 189, 248, 0.15)' },
-      { x: 3860, y: 1450, r: 280, c: 'rgba(56, 189, 248, 0.14)' },
-      { x: 2150, y: 1775, r: 190, c: 'rgba(251, 191, 36, 0.08)' },
-      { x: 3740, y: 610, r: 210, c: 'rgba(16, 185, 129, 0.14)' },
-      { x: 3740, y: 2290, r: 200, c: 'rgba(245, 158, 11, 0.11)' },
-      { x: 1470, y: 3210, r: 210, c: 'rgba(74, 222, 128, 0.13)' },
-      { x: 2150, y: 3210, r: 200, c: 'rgba(168, 85, 247, 0.13)' },
-      { x: 2830, y: 3210, r: 210, c: 'rgba(6, 182, 212, 0.14)' },
-      { x: 590, y: 2920, r: 200, c: 'rgba(249, 115, 22, 0.14)' },
-      { x: 3740, y: 2750, r: 200, c: 'rgba(56, 189, 248, 0.14)' },
-      { x: 3740, y: 3210, r: 210, c: 'rgba(251, 191, 36, 0.15)' },
+    const specs: { roomId: RoomId; r: number; c: string; dx?: number; dy?: number }[] = [
+      { roomId: 'main_engine', r: 210, c: 'rgba(251, 146, 60, 0.16)', dy: -250 },
+      { roomId: 'main_engine', r: 210, c: 'rgba(251, 146, 60, 0.16)', dy: 250 },
+      { roomId: 'zen_oxygen', r: 220, c: 'rgba(52, 211, 153, 0.14)' },
+      { roomId: 'map_room', r: 210, c: 'rgba(34, 211, 238, 0.14)' },
+      { roomId: 'shields', r: 200, c: 'rgba(56, 189, 248, 0.15)' },
+      { roomId: 'helm', r: 280, c: 'rgba(56, 189, 248, 0.14)' },
+      { roomId: 'lounge', r: 190, c: 'rgba(251, 191, 36, 0.08)' },
+      { roomId: 'bio_lab', r: 210, c: 'rgba(16, 185, 129, 0.14)' },
+      { roomId: 'cargo_bay', r: 200, c: 'rgba(245, 158, 11, 0.11)' },
+      { roomId: 'hydroponics', r: 210, c: 'rgba(74, 222, 128, 0.13)' },
+      { roomId: 'gym', r: 200, c: 'rgba(168, 85, 247, 0.13)' },
+      { roomId: 'comms', r: 210, c: 'rgba(6, 182, 212, 0.14)' },
+      { roomId: 'asteroid_collector', r: 200, c: 'rgba(249, 115, 22, 0.14)' },
+      { roomId: 'supply_dock', r: 200, c: 'rgba(56, 189, 248, 0.14)' },
+      { roomId: 'ore_refinery', r: 210, c: 'rgba(251, 191, 36, 0.15)' },
+      { roomId: 'dorm', r: 190, c: 'rgba(129, 140, 248, 0.13)' },
+      { roomId: 'observatory', r: 210, c: 'rgba(129, 140, 248, 0.16)' },
+      { roomId: 'sleep_bay', r: 220, c: 'rgba(165, 180, 252, 0.15)' },
+      { roomId: 'robotics_bay', r: 210, c: 'rgba(245, 158, 11, 0.14)' },
+      { roomId: 'navigation_archive', r: 210, c: 'rgba(56, 189, 248, 0.14)' },
+      { roomId: 'water_plant', r: 210, c: 'rgba(6, 182, 212, 0.15)' },
+      { roomId: 'shuttle_bay', r: 210, c: 'rgba(167, 139, 250, 0.15)' },
     ];
     ctx.save();
-    ctx.scale(SHIP_SCALE, SHIP_SCALE);
-    for (const lp of pools) {
-      const g = ctx.createRadialGradient(lp.x, lp.y, 12, lp.x, lp.y, lp.r);
-      g.addColorStop(0, lp.c);
+    for (const spec of specs) {
+      const room = ROOM_MAP.get(spec.roomId);
+      if (!room) continue;
+      const lx = room.x + room.w / 2 + (spec.dx ?? 0) * SHIP_SCALE;
+      const ly = room.y + room.h / 2 + (spec.dy ?? 0) * SHIP_SCALE;
+      const lr = spec.r * SHIP_SCALE;
+      const g = ctx.createRadialGradient(lx, ly, 12 * SHIP_SCALE, lx, ly, lr);
+      g.addColorStop(0, spec.c);
       g.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(lp.x, lp.y, lp.r, 0, Math.PI * 2);
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -2056,23 +2140,35 @@ export class ShipRenderer {
     minY: number,
     maxY: number
   ): void {
-    if (maxX >= 3500 * SHIP_SCALE && minY <= 1900 * SHIP_SCALE && maxY >= 1000 * SHIP_SCALE) {
+    const helm = ROOM_MAP.get('helm');
+    if (
+      helm &&
+      maxX >= helm.x &&
+      minX <= helm.x + helm.w + 180 * SHIP_SCALE &&
+      maxY >= helm.y &&
+      minY <= helm.y + helm.h
+    ) {
+      const bx = (helm.x + helm.w) / SHIP_SCALE - 70;
+      const byTop = (helm.y + 80 * SHIP_SCALE) / SHIP_SCALE;
+      const byBot = (helm.y + helm.h - 80 * SHIP_SCALE) / SHIP_SCALE;
+      const byMid = (byTop + byBot) / 2;
+      const rx = (helm.x + helm.w * 0.5) / SHIP_SCALE;
       ctx.save();
       ctx.scale(SHIP_SCALE, SHIP_SCALE);
       // Multi-pane curved glass canopy frame
       ctx.beginPath();
-      ctx.moveTo(4050, 1080);
-      ctx.quadraticCurveTo(4210, 1450, 4050, 1820);
+      ctx.moveTo(bx, byTop);
+      ctx.quadraticCurveTo(bx + 160, byMid, bx, byBot);
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 9;
       ctx.stroke();
 
       ctx.fillStyle = 'rgba(14, 165, 233, 0.14)';
       ctx.beginPath();
-      ctx.moveTo(4020, 1080);
-      ctx.quadraticCurveTo(4180, 1450, 4020, 1820);
-      ctx.lineTo(4050, 1820);
-      ctx.quadraticCurveTo(4210, 1450, 4050, 1080);
+      ctx.moveTo(bx - 30, byTop);
+      ctx.quadraticCurveTo(bx + 130, byMid, bx - 30, byBot);
+      ctx.lineTo(bx, byBot);
+      ctx.quadraticCurveTo(bx + 160, byMid, bx, byTop);
       ctx.closePath();
       ctx.fill();
 
@@ -2080,10 +2176,10 @@ export class ShipRenderer {
       ctx.strokeStyle = '#334155';
       ctx.lineWidth = 6;
       ctx.beginPath();
-      ctx.moveTo(4025, 1270);
-      ctx.lineTo(4100, 1270);
-      ctx.moveTo(4025, 1630);
-      ctx.lineTo(4100, 1630);
+      ctx.moveTo(bx - 25, byMid - 180);
+      ctx.lineTo(bx + 50, byMid - 180);
+      ctx.moveTo(bx - 25, byMid + 180);
+      ctx.lineTo(bx + 50, byMid + 180);
       ctx.stroke();
 
       // Live rotating bridge radar sweep
@@ -2091,20 +2187,26 @@ export class ShipRenderer {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.moveTo(3780, 1450);
-      ctx.lineTo(3780 + Math.cos(sweepAng) * 230, 1450 + Math.sin(sweepAng) * 230);
+      ctx.moveTo(rx, byMid);
+      ctx.lineTo(rx + Math.cos(sweepAng) * 230, byMid + Math.sin(sweepAng) * 230);
       ctx.stroke();
       ctx.restore();
     }
 
-    if (maxX >= 2640 * SHIP_SCALE && minX <= 3020 * SHIP_SCALE && maxY >= 2680 * SHIP_SCALE) {
+    const turret = ROOM_MAP.get('turret');
+    if (
+      turret &&
+      maxX >= turret.x &&
+      minX <= turret.x + turret.w &&
+      maxY >= turret.y &&
+      minY <= turret.y + turret.h
+    ) {
       ctx.save();
-      ctx.scale(SHIP_SCALE, SHIP_SCALE);
       ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 6 * SHIP_SCALE;
       ctx.beginPath();
-      ctx.moveTo(2660, 2716);
-      ctx.lineTo(3000, 2716);
+      ctx.moveTo(turret.x + 110 * SHIP_SCALE, turret.y + turret.h - 24 * SHIP_SCALE);
+      ctx.lineTo(turret.x + turret.w - 110 * SHIP_SCALE, turret.y + turret.h - 24 * SHIP_SCALE);
       ctx.stroke();
       ctx.restore();
     }
@@ -2119,9 +2221,16 @@ export class ShipRenderer {
     maxY: number
   ): void {
     // Live ECG heart-rate monitor pulse inside Phòng khám
-    if (maxX >= 1180 && minX <= 1760 && maxY >= 2280 && minY <= 2720) {
-      const mx = 1234;
-      const my = 2394;
+    const medbay = ROOM_MAP.get('medbay');
+    if (
+      medbay &&
+      maxX >= medbay.x &&
+      minX <= medbay.x + medbay.w &&
+      maxY >= medbay.y &&
+      minY <= medbay.y + medbay.h
+    ) {
+      const mx = medbay.x + 54 * SHIP_SCALE;
+      const my = medbay.y + 114 * SHIP_SCALE;
       ctx.save();
       ctx.fillStyle = '#0f172a';
       ctx.fillRect(mx, my, 78, 26);
@@ -2143,17 +2252,26 @@ export class ShipRenderer {
     }
 
     // Electric arc flicker jumping between twin coils in Phòng điện
-    if (maxX >= 1180 && minX <= 1760 && maxY >= 180 && minY <= 620) {
+    const electrical = ROOM_MAP.get('electrical');
+    if (
+      electrical &&
+      maxX >= electrical.x &&
+      minX <= electrical.x + electrical.w &&
+      maxY >= electrical.y &&
+      minY <= electrical.y + electrical.h
+    ) {
       if (Math.sin(time * 24) > 0.35) {
+        const ax = electrical.x;
+        const ay = electrical.y + 110 * SHIP_SCALE;
         ctx.save();
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.moveTo(1340, 290);
-        ctx.lineTo(1410, 280 + Math.sin(time * 43) * 14);
-        ctx.lineTo(1470, 296 + Math.cos(time * 31) * 12);
-        ctx.lineTo(1540, 282 + Math.sin(time * 29) * 12);
-        ctx.lineTo(1600, 290);
+        ctx.moveTo(ax + 160 * SHIP_SCALE, ay);
+        ctx.lineTo(ax + 230 * SHIP_SCALE, ay - 10 + Math.sin(time * 43) * 14);
+        ctx.lineTo(ax + 290 * SHIP_SCALE, ay + 6 + Math.cos(time * 31) * 12);
+        ctx.lineTo(ax + 360 * SHIP_SCALE, ay - 8 + Math.sin(time * 29) * 12);
+        ctx.lineTo(ax + 420 * SHIP_SCALE, ay);
         ctx.stroke();
         ctx.restore();
       }
@@ -2745,6 +2863,75 @@ export class ShipRenderer {
     ctx.restore();
   }
 
+  private drawHullBreaches(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number
+  ): void {
+    const breaches = hazards?.hullBreaches;
+    if (!breaches || breaches.length === 0) return;
+    ctx.save();
+    for (const b of breaches) {
+      if (b.x + 80 < minX || b.x - 80 > maxX || b.y + 80 < minY || b.y - 80 > maxY) continue;
+      const pulse = (Math.sin(time * 7 + b.x * 0.1) + 1) * 0.5;
+      // Pulsing red alert ring
+      ctx.strokeStyle = `rgba(244, 63, 94, ${0.42 + pulse * 0.45})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, 26 + pulse * 10, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Jagged crack lines
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.strokeStyle = '#020617';
+      ctx.lineWidth = 7;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-20, -10);
+      ctx.lineTo(-4, 3);
+      ctx.lineTo(10, -8);
+      ctx.lineTo(22, 12);
+      ctx.moveTo(-4, 3);
+      ctx.lineTo(-10, 18);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      // Escaping white/cyan O2 vapor streaks
+      ctx.strokeStyle = `rgba(224, 242, 254, ${0.35 + pulse * 0.35})`;
+      ctx.lineWidth = 2;
+      for (let k = 0; k < 4; k++) {
+        const ang = time * 1.4 + k * (Math.PI / 2);
+        const r1 = 6 + ((time * 26 + k * 9) % 18);
+        const r2 = r1 + 12;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
+      const txt = 'Hàn vết nứt [H]';
+      const tw = ctx.measureText(txt).width + 12;
+      ctx.fillStyle = 'rgba(136, 19, 55, 0.92)';
+      this.roundRect(ctx, b.x - tw / 2, b.y - 44, tw, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = '#ffe4e6';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, b.x, b.y - 35);
+    }
+    ctx.restore();
+  }
+
   private drawDefenses(
     ctx: CanvasRenderingContext2D,
     time: number,
@@ -2880,9 +3067,9 @@ export class ShipRenderer {
     for (const ast of hazards.asteroids) {
       const total = Math.max(1000, ast.impactAt - ast.spawnedAt);
       const prog = Math.max(0, Math.min(1, (now - ast.spawnedAt) / total));
-      const targetY = 1450 * SHIP_SCALE + ast.lane * 760 * SHIP_SCALE;
+      const targetY = 1520 * SHIP_SCALE + ast.lane * 760 * SHIP_SCALE;
       const startX = WORLD_WIDTH + 900;
-      const endX = hazards.shieldHitsLeft > 0 ? 4190 * SHIP_SCALE : 3950 * SHIP_SCALE;
+      const endX = hazards.shieldHitsLeft > 0 ? 5980 * SHIP_SCALE : 5760 * SHIP_SCALE;
       const x = startX + (endX - startX) * prog;
       const y = targetY + Math.sin(time * 2 + ast.lane * 4) * 14;
       const rad = ast.size === 'large' ? 46 : ast.size === 'medium' ? 34 : 24;
@@ -3481,6 +3668,21 @@ export class ShipRenderer {
         ctx.font = '20px system-ui, sans-serif';
         ctx.fillText(em.symbol, 0, floatY + 1);
       }
+    }
+
+    if (p.vitals?.isSleeping && !p.isDead) {
+      const zzzY = -70 - Math.sin(time * 2.4) * 5;
+      ctx.fillStyle = 'rgba(30, 27, 75, 0.92)';
+      ctx.strokeStyle = 'rgba(165, 180, 252, 0.85)';
+      ctx.lineWidth = 2;
+      this.roundRect(ctx, -20, zzzY - 12, 40, 24, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '700 13px "Be Vietnam Pro", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#e0e7ff';
+      ctx.fillText('💤', 0, zzzY);
     }
 
     ctx.restore();

@@ -3,12 +3,12 @@ import { SHIP_SCALE, type CorridorDef, type DoorwayDef, type RoomDef, type RoomI
 const S = (n: number) => Math.round(n * SHIP_SCALE);
 
 /**
- * Single source of truth for Tàu Viễn Chinh K-8 (5240 x 4280 — scaled 1.18x).
+ * Single source of truth for Tàu Viễn Chinh K-8 (5240 x 5280 — scaled 1.18x).
  * Ship faces RIGHT (+X = Bow/Helm, -X = Stern/Main Engine).
  *
  * Doorway rules:
  * - Phòng khách (lounge): EXACTLY 4 doorways (North, South, West, East)
- * - All other 23 rooms: EXACTLY 1 doorway each
+ * - All other 29 rooms: EXACTLY 1 doorway each
  */
 
 const BASE_ROOMS: RoomDef[] = [
@@ -434,25 +434,126 @@ const BASE_ROOMS: RoomDef[] = [
     waypointY: 3175,
     sector: 'south',
   },
+  // --- 6 NEW EXPANDED DEEP-SPACE WING ROOMS (1 door each!) ---
+  {
+    id: 'observatory',
+    name: 'Đài thiên văn vũ trụ',
+    shortName: 'Thiên văn',
+    role: 'Kính viễn vọng dò quỹ đạo thiên thạch và vẽ bản đồ tinh vân',
+    x: 340,
+    y: 3520,
+    w: 500,
+    h: 400,
+    floorBase: '#121d33',
+    floorAccent: '#1b2b4a',
+    wallTrim: '#60a5fa',
+    labelColor: '#bfdbfe',
+    waypointX: 710,
+    waypointY: 3695,
+    sector: 'stern',
+  },
+  {
+    id: 'sleep_bay',
+    name: 'Khoang ngủ đông & Nghỉ ca',
+    shortName: 'Ngủ đông',
+    role: 'Khu buồng ngủ thứ hai giúp phi hành đoàn hoàn thành đủ 6h ngủ/ngày',
+    x: 1180,
+    y: 3780,
+    w: 580,
+    h: 420,
+    floorBase: '#1c2138',
+    floorAccent: '#272f4f',
+    wallTrim: '#a78bfa',
+    labelColor: '#ddd6fe',
+    waypointX: 1470,
+    waypointY: 3920,
+    sector: 'south',
+  },
+  {
+    id: 'robotics_bay',
+    name: 'Xưởng cơ khí & Robot',
+    shortName: 'Xưởng Robot',
+    role: 'Chế tạo và bảo trì robot phụ trợ, lắp ráp vật tư chiến thuật',
+    x: 1860,
+    y: 3780,
+    w: 580,
+    h: 420,
+    floorBase: '#26231f',
+    floorAccent: '#36322b',
+    wallTrim: '#f59e0b',
+    labelColor: '#fde68a',
+    waypointX: 2150,
+    waypointY: 3945,
+    sector: 'south',
+  },
+  {
+    id: 'navigation_archive',
+    name: 'Thư viện & Hộp đen',
+    shortName: 'Hộp đen',
+    role: 'Lưu trữ dữ liệu hành trình, mật mã và lịch sử toàn tàu K-8',
+    x: 2540,
+    y: 3780,
+    w: 580,
+    h: 420,
+    floorBase: '#192634',
+    floorAccent: '#233548',
+    wallTrim: '#38bdf8',
+    labelColor: '#bae6fd',
+    waypointX: 2830,
+    waypointY: 3890,
+    sector: 'south',
+  },
+  {
+    id: 'water_plant',
+    name: 'Nhà máy lọc nước & Sinh khí',
+    shortName: 'Lọc nước',
+    role: 'Tuần hoàn nước tinh khiết và bổ sung ô xi dự phòng toàn tàu',
+    x: 3460,
+    y: 3480,
+    w: 560,
+    h: 380,
+    floorBase: '#152c31',
+    floorAccent: '#1d3c42',
+    wallTrim: '#2dd4bf',
+    labelColor: '#99f6e4',
+    waypointX: 3685,
+    waypointY: 3615,
+    sector: 'south',
+  },
+  {
+    id: 'shuttle_bay',
+    name: 'Bãi đáp tàu con thoi',
+    shortName: 'Con thoi',
+    role: 'Khoang phóng tàu trinh sát thu thập khoáng sản ngoài vành đai',
+    x: 3460,
+    y: 3940,
+    w: 560,
+    h: 360,
+    floorBase: '#1e2430',
+    floorAccent: '#2a3242',
+    wallTrim: '#fb7185',
+    labelColor: '#fecdd3',
+    waypointX: 3660,
+    waypointY: 4115,
+    sector: 'south',
+  },
 ];
 
 const BASE_CORRIDORS: CorridorDef[] = [
-  // Horizontal main spines
-  { id: 'north_corridor', x: 940, y: 720, w: 2420, h: 160, label: 'Hành lang Bắc' },
-  { id: 'center_spine', x: 800, y: 1370, w: 2660, h: 160, label: 'Hành lang Trung tâm' },
-  { id: 'south_corridor', x: 940, y: 2020, w: 2420, h: 160, label: 'Hành lang Nam' },
-  { id: 'deep_south_corridor', x: 940, y: 2780, w: 2420, h: 140, label: 'Hành lang Đáy tàu' },
-  // Outer vertical spines (extended to reach new wings & resource rooms)
-  { id: 'west_spine', x: 940, y: 380, w: 160, h: 2660, label: 'Trục Tây' },
-  { id: 'east_spine', x: 3200, y: 460, w: 160, h: 2780, label: 'Trục Đông' },
-  // Inner vertical corridors flanking Phòng khách so it has clean East & West doors!
-  { id: 'lounge_west_lane', x: 1740, y: 1510, w: 110, h: 530, label: 'Nhánh Tây Phòng khách' },
-  { id: 'lounge_east_lane', x: 2450, y: 1510, w: 110, h: 530, label: 'Nhánh Đông Phòng khách' },
+  // Grand horizontal cruiser decks
+  { id: 'north_corridor', x: 920, y: 700, w: 4230, h: 160, label: 'Hành lang Khoa học & Nghỉ ngơi (Bắc)' },
+  { id: 'center_spine', x: 800, y: 1450, w: 4430, h: 180, label: 'Đại lộ Trung tâm (Mũi ↔ Đuôi)' },
+  { id: 'south_corridor', x: 920, y: 2120, w: 4230, h: 160, label: 'Hành lang Phòng thủ & Công nghiệp (Nam)' },
+  // Four clean vertical connector spines (short loop walks across the cruiser!)
+  { id: 'west_spine', x: 920, y: 200, w: 150, h: 2520, label: 'Trục Đuôi tàu (Tây)' },
+  { id: 'mid_west_spine', x: 2590, y: 1450, w: 140, h: 830, label: 'Trục Tây Phòng khách' },
+  { id: 'mid_east_spine', x: 3330, y: 1450, w: 140, h: 1590, label: 'Trục Đông & Bến tiếp tế' },
+  { id: 'east_spine', x: 5000, y: 200, w: 150, h: 2520, label: 'Trục Mũi tàu (Đông)' },
 ];
 
 // STRICT DOORWAY LAYOUT:
 // - Phòng khách (lounge): 4 doorways (North, South, West, East)
-// - All other 23 rooms: EXACTLY 1 doorway each
+// - All other 29 rooms: EXACTLY 1 doorway each
 const BASE_DOORWAYS: DoorwayDef[] = [
   // Stern (3 rooms -> 1 door each)
   { id: 'door_aux1_e', roomId: 'aux_engine_1', x: 820, y: 400, w: 140, h: 120, orientation: 'h' },
@@ -464,7 +565,7 @@ const BASE_DOORWAYS: DoorwayDef[] = [
   { id: 'door_dorm_s', roomId: 'dorm', x: 2090, y: 600, w: 120, h: 140, orientation: 'v' },
   { id: 'door_armory_s', roomId: 'armory', x: 2770, y: 600, w: 120, h: 140, orientation: 'v' },
 
-  // Mid upper (3 rooms -> 1 door each opening onto Center Spine)
+  // Mid upper (3 rooms -> 1 door each opening onto horizontal corridor)
   { id: 'door_aux3_s', roomId: 'aux_engine_3', x: 1410, y: 1270, w: 120, h: 120, orientation: 'v' },
   { id: 'door_dining_s', roomId: 'dining', x: 2090, y: 1270, w: 120, h: 120, orientation: 'v' },
   { id: 'door_map_s', roomId: 'map_room', x: 2770, y: 1270, w: 120, h: 120, orientation: 'v' },
@@ -497,9 +598,16 @@ const BASE_DOORWAYS: DoorwayDef[] = [
   { id: 'door_asteroid_e', roomId: 'asteroid_collector', x: 820, y: 2790, w: 140, h: 120, orientation: 'h' },
   { id: 'door_supply_w', roomId: 'supply_dock', x: 3340, y: 2770, w: 140, h: 120, orientation: 'h' },
   { id: 'door_refinery_w', roomId: 'ore_refinery', x: 3340, y: 3110, w: 140, h: 120, orientation: 'h' },
+  // 6 new deep-space wing doors (1 door each!)
+  { id: 'door_obs_e', roomId: 'observatory', x: 820, y: 3570, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_sleep_n', roomId: 'sleep_bay', x: 1410, y: 3680, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_robotics_n', roomId: 'robotics_bay', x: 2090, y: 3680, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_archive_n', roomId: 'navigation_archive', x: 2770, y: 3680, w: 120, h: 120, orientation: 'v' },
+  { id: 'door_water_w', roomId: 'water_plant', x: 3340, y: 3560, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_shuttle_w', roomId: 'shuttle_bay', x: 3340, y: 4000, w: 140, h: 120, orientation: 'h' },
 ];
 
-// Detailed furniture & stations inside all 24 rooms.
+// Detailed furniture & stations inside all 30 rooms.
 // Every single doorway has generous clear walking lanes!
 const BASE_PROPS: ShipProp[] = [
   // Động cơ phụ 1
@@ -563,7 +671,7 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_map_c1', kind: 'map_console', x: 2562, y: 992, w: 88, h: 48, solid: true },
   { id: 'p_map_c2', kind: 'map_console', x: 3010, y: 992, w: 88, h: 48, solid: true },
 
-  // Phòng thiên (Cung cấp ô xi — shifted width 520px: x 1180..1700)
+  // Phòng thiên
   { id: 'p_zen_pond', kind: 'zen_pond', x: 1355, y: 1708, w: 170, h: 125, solid: true, label: 'Hồ ô xi' },
   { id: 'p_zen_tree1', kind: 'zen_tree', x: 1215, y: 1650, w: 86, h: 86, solid: true },
   { id: 'p_zen_tree2', kind: 'zen_tree', x: 1580, y: 1650, w: 86, h: 86, solid: true },
@@ -572,8 +680,7 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_zen_st1', kind: 'zen_stone', x: 1300, y: 1785, w: 34, h: 26, solid: false },
   { id: 'p_zen_st2', kind: 'zen_stone', x: 1545, y: 1805, w: 30, h: 24, solid: false },
 
-  // Phòng khách (4-DOOR GRAND HUB — x 1890..2410, y 1610..1940!)
-  // Corners furnished cleanly leaving wide cross-shaped walkways linking N, S, E, W doors!
+  // Phòng khách (4-DOOR GRAND HUB)
   { id: 'p_lng_s1', kind: 'sofa_lounge', x: 1938, y: 1636, w: 112, h: 56, solid: true },
   { id: 'p_lng_s2', kind: 'sofa_lounge', x: 2250, y: 1636, w: 112, h: 56, solid: true },
   { id: 'p_lng_s3', kind: 'sofa_lounge', x: 1938, y: 1858, w: 112, h: 56, solid: true },
@@ -584,7 +691,7 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_lng_p3', kind: 'plant_pot', x: 1898, y: 1894, w: 36, h: 36, solid: false },
   { id: 'p_lng_p4', kind: 'plant_pot', x: 2366, y: 1894, w: 36, h: 36, solid: false },
 
-  // Phòng điều chỉnh và vá lá chắn (shifted width 520px: x 2600..3120 — wide passages on both sides!)
+  // Phòng điều chỉnh và vá lá chắn
   { id: 'p_shd_core', kind: 'shield_core', x: 2775, y: 1685, w: 170, h: 120, solid: true, label: 'Lõi lá chắn' },
   { id: 'p_shd_c1', kind: 'shield_console', x: 2625, y: 1862, w: 96, h: 48, solid: true },
   { id: 'p_shd_c2', kind: 'shield_console', x: 2999, y: 1862, w: 96, h: 48, solid: true },
@@ -663,36 +770,134 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_ref_t1', kind: 'o2_tank', x: 3850, y: 3255, w: 96, h: 86, solid: true },
   { id: 'p_ref_c1', kind: 'pipe_console', x: 3530, y: 3290, w: 160, h: 52, solid: true },
   { id: 'p_ref_cr', kind: 'cargo_crate', x: 3530, y: 3048, w: 100, h: 50, solid: true },
+
+  // Đài thiên văn vũ trụ
+  { id: 'p_obs_dish1', kind: 'comms_dish', x: 385, y: 3570, w: 120, h: 120, solid: true },
+  { id: 'p_obs_dish2', kind: 'comms_dish', x: 385, y: 3760, w: 120, h: 120, solid: true },
+  { id: 'p_obs_holo', kind: 'holo_table', x: 615, y: 3555, w: 130, h: 80, solid: true, label: 'Quỹ đạo' },
+  { id: 'p_obs_c1', kind: 'map_console', x: 615, y: 3760, w: 150, h: 52, solid: true },
+
+  // Khoang ngủ đông & Nghỉ ca
+  { id: 'p_slp_1', kind: 'bunk_bed', x: 1220, y: 3825, w: 84, h: 126, solid: true, label: '07' },
+  { id: 'p_slp_2', kind: 'bunk_bed', x: 1220, y: 4020, w: 84, h: 126, solid: true, label: '08' },
+  { id: 'p_slp_3', kind: 'bunk_bed', x: 1636, y: 3825, w: 84, h: 126, solid: true, label: '09' },
+  { id: 'p_slp_4', kind: 'bunk_bed', x: 1636, y: 4020, w: 84, h: 126, solid: true, label: '10' },
+  { id: 'p_slp_5', kind: 'bunk_bed', x: 1360, y: 4040, w: 84, h: 120, solid: true, label: '11' },
+  { id: 'p_slp_6', kind: 'bunk_bed', x: 1496, y: 4040, w: 84, h: 120, solid: true, label: '12' },
+
+  // Xưởng cơ khí & Robot
+  { id: 'p_rob_1', kind: 'mining_rig', x: 1905, y: 3835, w: 130, h: 110, solid: true, label: 'Robot A' },
+  { id: 'p_rob_2', kind: 'mining_rig', x: 2265, y: 3835, w: 130, h: 110, solid: true, label: 'Robot B' },
+  { id: 'p_rob_3', kind: 'armory_desk', x: 1915, y: 4070, w: 120, h: 66, solid: true },
+  { id: 'p_rob_4', kind: 'cargo_crate', x: 2275, y: 4070, w: 110, h: 76, solid: true },
+
+  // Thư viện & Hộp đen
+  { id: 'p_arc_h1', kind: 'holo_table', x: 2740, y: 3960, w: 180, h: 96, solid: true, label: 'Hộp đen K-8' },
+  { id: 'p_arc_c1', kind: 'map_console', x: 2580, y: 3830, w: 110, h: 56, solid: true },
+  { id: 'p_arc_c2', kind: 'map_console', x: 2970, y: 3830, w: 110, h: 56, solid: true },
+  { id: 'p_arc_l1', kind: 'locker_bank', x: 2585, y: 4125, w: 130, h: 34, solid: true },
+  { id: 'p_arc_l2', kind: 'locker_bank', x: 2945, y: 4125, w: 130, h: 34, solid: true },
+
+  // Nhà máy lọc nước & Sinh khí
+  { id: 'p_wat_t1', kind: 'o2_tank', x: 3835, y: 3530, w: 92, h: 92, solid: true },
+  { id: 'p_wat_t2', kind: 'o2_tank', x: 3835, y: 3710, w: 92, h: 92, solid: true },
+  { id: 'p_wat_p1', kind: 'zen_pond', x: 3605, y: 3710, w: 130, h: 90, solid: true, label: 'Bể lọc' },
+  { id: 'p_wat_c1', kind: 'pipe_console', x: 3550, y: 3500, w: 130, h: 42, solid: true },
+
+  // Bãi đáp tàu con thoi
+  { id: 'p_sht_1', kind: 'supply_beacon', x: 3825, y: 4050, w: 125, h: 125, solid: true, label: 'Con thoi K-8B' },
+  { id: 'p_sht_c1', kind: 'cargo_crate', x: 3540, y: 3965, w: 92, h: 62, solid: true },
+  { id: 'p_sht_c2', kind: 'cargo_crate', x: 3540, y: 4185, w: 92, h: 62, solid: true },
+  { id: 'p_sht_d1', kind: 'armory_desk', x: 3695, y: 3965, w: 110, h: 56, solid: true },
 ];
+
+// Sleek horizontal Cruiser K-8 room rearrangement (preserves every room's exact interior & doorway side)
+const NEW_ROOM_ORIGINS: Record<RoomId, { x: number; y: number; sector?: RoomDef['sector'] }> = {
+  // Stern Wing (West, door East -> west_spine)
+  aux_engine_1: { x: 320, y: 140, sector: 'stern' },
+  asteroid_collector: { x: 320, y: 580, sector: 'stern' },
+  main_engine: { x: 160, y: 1020, sector: 'stern' },
+  aux_engine_2: { x: 320, y: 2020, sector: 'stern' },
+  observatory: { x: 320, y: 2480, sector: 'stern' },
+
+  // North Outer Deck (door South -> north_corridor)
+  dorm: { x: 1130, y: 170, sector: 'north' },
+  dining: { x: 1780, y: 280, sector: 'north' },
+  electrical: { x: 2430, y: 170, sector: 'north' },
+  aux_engine_3: { x: 3080, y: 280, sector: 'north' },
+  map_room: { x: 3730, y: 280, sector: 'north' },
+  armory: { x: 4380, y: 170, sector: 'north' },
+
+  // Mid-North Science & Living Deck (door North -> north_corridor)
+  sleep_bay: { x: 1130, y: 940, sector: 'north' },
+  medbay: { x: 1780, y: 940, sector: 'north' },
+  hydroponics: { x: 2430, y: 940, sector: 'north' },
+  zen_oxygen: { x: 3110, y: 940, sector: 'mid' },
+  comms: { x: 3730, y: 940, sector: 'mid' },
+  shields: { x: 4410, y: 940, sector: 'mid' },
+
+  // Mid-South Hub & Action Deck (lounge 4-door center, others door North -> center_spine)
+  gym: { x: 1180, y: 1660, sector: 'mid' },
+  restroom: { x: 1890, y: 1660, sector: 'mid' },
+  lounge: { x: 2770, y: 1710, sector: 'mid' },
+  robotics_bay: { x: 3600, y: 1660, sector: 'mid' },
+  turret: { x: 4300, y: 1660, sector: 'mid' },
+
+  // South Outer Deck (door North -> south_corridor / door West -> mid_east_spine)
+  navigation_archive: { x: 2630, y: 2360, sector: 'south' },
+  supply_dock: { x: 3550, y: 2360, sector: 'south' },
+  ore_refinery: { x: 3550, y: 2780, sector: 'south' },
+
+  // Bow Wing (East, door West -> east_spine)
+  bio_lab: { x: 5230, y: 140, sector: 'bow' },
+  water_plant: { x: 5230, y: 600, sector: 'bow' },
+  helm: { x: 5210, y: 1090, sector: 'bow' },
+  cargo_bay: { x: 5230, y: 1990, sector: 'bow' },
+  shuttle_bay: { x: 5230, y: 2450, sector: 'bow' },
+};
+
+export const ROOM_LAYOUT_DELTAS: Record<RoomId, { dx: number; dy: number }> = (() => {
+  const map = {} as Record<RoomId, { dx: number; dy: number }>;
+  for (const r of BASE_ROOMS) {
+    const target = NEW_ROOM_ORIGINS[r.id];
+    map[r.id] = { dx: target.x - r.x, dy: target.y - r.y };
+  }
+  return map;
+})();
 
 const BASE_SPAWN_POINTS: { x: number; y: number }[] = [
-  { x: 2150, y: 1450 },
-  { x: 2070, y: 1420 },
-  { x: 2230, y: 1420 },
-  { x: 2070, y: 1480 },
-  { x: 2230, y: 1480 },
-  { x: 1990, y: 1450 },
-  { x: 2310, y: 1450 },
-  { x: 2150, y: 1410 },
-  { x: 2150, y: 1490 },
-  { x: 1990, y: 1415 },
-  { x: 2310, y: 1415 },
-  { x: 1990, y: 1485 },
-  { x: 2310, y: 1485 },
-  { x: 1910, y: 1450 },
-  { x: 2390, y: 1450 },
-  { x: 2150, y: 1455 },
+  { x: 3030, y: 1540 },
+  { x: 2950, y: 1510 },
+  { x: 3110, y: 1510 },
+  { x: 2950, y: 1570 },
+  { x: 3110, y: 1570 },
+  { x: 2870, y: 1540 },
+  { x: 3190, y: 1540 },
+  { x: 3030, y: 1500 },
+  { x: 3030, y: 1580 },
+  { x: 2870, y: 1505 },
+  { x: 3190, y: 1505 },
+  { x: 2870, y: 1575 },
+  { x: 3190, y: 1575 },
+  { x: 2790, y: 1540 },
+  { x: 3270, y: 1540 },
+  { x: 3030, y: 1545 },
 ];
 
-export const ROOMS: RoomDef[] = BASE_ROOMS.map((r) => ({
-  ...r,
-  x: S(r.x),
-  y: S(r.y),
-  w: S(r.w),
-  h: S(r.h),
-  waypointX: S(r.waypointX),
-  waypointY: S(r.waypointY),
-}));
+export const ROOMS: RoomDef[] = BASE_ROOMS.map((r) => {
+  const d = ROOM_LAYOUT_DELTAS[r.id];
+  const nextSector = NEW_ROOM_ORIGINS[r.id].sector ?? r.sector;
+  return {
+    ...r,
+    sector: nextSector,
+    x: S(r.x + d.dx),
+    y: S(r.y + d.dy),
+    w: S(r.w),
+    h: S(r.h),
+    waypointX: S(r.waypointX + d.dx),
+    waypointY: S(r.waypointY + d.dy),
+  };
+});
 
 export const CORRIDORS: CorridorDef[] = BASE_CORRIDORS.map((c) => ({
   ...c,
@@ -702,21 +907,30 @@ export const CORRIDORS: CorridorDef[] = BASE_CORRIDORS.map((c) => ({
   h: S(c.h),
 }));
 
-export const DOORWAYS: DoorwayDef[] = BASE_DOORWAYS.map((d) => ({
-  ...d,
-  x: S(d.x),
-  y: S(d.y),
-  w: S(d.w),
-  h: S(d.h),
-}));
+export const DOORWAYS: DoorwayDef[] = BASE_DOORWAYS.map((d) => {
+  const delta = ROOM_LAYOUT_DELTAS[d.roomId];
+  return {
+    ...d,
+    x: S(d.x + delta.dx),
+    y: S(d.y + delta.dy),
+    w: S(d.w),
+    h: S(d.h),
+  };
+});
 
-export const PROPS: ShipProp[] = BASE_PROPS.map((p) => ({
-  ...p,
-  x: S(p.x),
-  y: S(p.y),
-  w: S(p.w),
-  h: S(p.h),
-}));
+export const PROPS: ShipProp[] = BASE_PROPS.map((p) => {
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  const owner = BASE_ROOMS.find((r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h);
+  const delta = owner ? ROOM_LAYOUT_DELTAS[owner.id] : { dx: 0, dy: 0 };
+  return {
+    ...p,
+    x: S(p.x + delta.dx),
+    y: S(p.y + delta.dy),
+    w: S(p.w),
+    h: S(p.h),
+  };
+});
 
 export const SPAWN_POINTS: { x: number; y: number }[] = BASE_SPAWN_POINTS.map((sp) => ({
   x: S(sp.x),

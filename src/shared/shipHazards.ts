@@ -1,3 +1,4 @@
+import { createInitialDayClock } from './dayNight';
 import { findShipPath } from './pathfinding';
 import { getRoomAtPoint, isPositionClear, moveWithCollision } from './physics';
 import { ROOMS } from './shipLayout';
@@ -5,6 +6,7 @@ import {
   SHIP_SCALE,
   type AcidPool,
   type GameMode,
+  type HullBreach,
   type IncomingAsteroid,
   type OutbreakState,
   type PlayerState,
@@ -34,6 +36,9 @@ export const INITIAL_POWER_LEVEL = 100;
 export const POWER_DRAIN_NO_OIL_PER_SEC = 2.0; // ~50s backup battery before blackout when engineOil === 0
 export const POWER_RECHARGE_WITH_OIL_PER_SEC = 14; // Fast recovery once engineOil is refined
 export const POWER_RESTORE_THRESHOLD = 15;
+export const HULL_BREACH_O2_DRAIN_PER_SEC = 1.65;
+export const HULL_BREACH_WELD_RANGE = 120;
+export const MAX_ACTIVE_HULL_BREACHES = 8;
 
 // --- Virus Outbreak & Survival Vitals constants ---
 export const OUTBREAK_CHANCE_ON_IMPACT = 0.65; // 65% chance when an unshielded asteroid hits hull
@@ -50,42 +55,46 @@ export const ZOMBIE_ATTACK_COOLDOWN_MS = 1400;
 export const SPRAY_RANGE = 125;
 export const MAX_ANTIVIRUS_CHARGES = 6;
 export const INITIAL_ANTIVIRUS_CHARGES = 0;
-export const MEDBAY_RESPAWN_POINT = {
-  x: Math.round(1470 * SHIP_SCALE),
-  y: Math.round(2430 * SHIP_SCALE),
-};
+const _medbayRoom = ROOMS.find((r) => r.id === 'medbay');
+export const MEDBAY_RESPAWN_POINT = _medbayRoom
+  ? { x: _medbayRoom.waypointX, y: _medbayRoom.waypointY }
+  : {
+      x: Math.round(2070 * SHIP_SCALE),
+      y: Math.round(1090 * SHIP_SCALE),
+    };
 
 // --- Zombie Mode (3-minute prep + 10-level outbreak) constants ---
 export const ZOMBIE_PREP_DURATION_MS = 3 * 60 * 1000;
 export const ZOMBIE_INITIAL_NEST_LEVEL = 5;
 export const MAX_NEST_LEVEL = 10;
 export const ZOMBIE_MAX_ACTIVE_NESTS = 10;
-export const ZOMBIE_MAX_ACTIVE_ZOMBIES = 36;
+export const ZOMBIE_MAX_ACTIVE_ZOMBIES = 48;
 
 export function getNestMaxHp(level: number): number {
   const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
-  return 2 + lv * 2; // Lv1 = 4, Lv5 = 12, Lv10 = 22
+  return 6 + lv * 4; // Lv1 = 10, Lv5 = 26, Lv10 = 46
 }
 
 export function getNestSpawnIntervalMs(level: number): number {
   const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
-  return Math.max(4500, 14500 - lv * 950); // Lv1 = 13.55s, Lv5 = 9.75s, Lv10 = 5.0s
+  return Math.max(3600, 12500 - lv * 850); // Lv1 = 11.65s, Lv5 = 8.25s, Lv10 = 4.0s
 }
 
 export function getNestLevelUpIntervalMs(level: number): number {
   const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
-  return 44000 + lv * 1800; // Steady ramp toward Lv10 if left unchecked
+  return 40000 + lv * 1600; // Steady ramp toward Lv10 if left unchecked
 }
 
 export function getNestSpreadIntervalMs(level: number): number {
   const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
-  return Math.max(18000, 62000 - lv * 4200); // Higher level spreads FASTER (Lv5 = 41s, Lv10 = 20s)
+  return Math.max(16000, 52000 - lv * 3600); // Higher level spreads FASTER (Lv5 = 34s, Lv10 = 16s)
 }
 
 export function getNestSpawnBurstCount(level: number): number {
   const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
-  if (lv >= 8) return 3;
-  if (lv >= 5) return 2;
+  if (lv >= 8) return 4;
+  if (lv >= 5) return 3;
+  if (lv >= 3) return 2;
   return 1;
 }
 
@@ -230,6 +239,8 @@ export function createInitialHazards(
     defenses: [],
     upgrades: { backupBattery: 0, moveSpeed: 0, oxygenRegen: 0, flashlightBoost: 0 },
     pings: [],
+    hullBreaches: [],
+    dayClock: createInitialDayClock(),
     ...(settings ? { settings } : {}),
   };
 }
@@ -424,6 +435,14 @@ export function applyMissionResourceDelta(
     case 'shoot_asteroids':
       ammoCount = clampR(ammoCount - 1);
       break;
+    case 'assemble_drone':
+      res.supplyCrates = clampR(res.supplyCrates + 1);
+      ammoCount = clampR(ammoCount + 3);
+      break;
+    case 'shuttle_prep':
+      res.rawOre = clampR(res.rawOre + 2);
+      res.crystals = clampR(res.crystals + 1);
+      break;
     default:
       break;
   }
@@ -472,10 +491,12 @@ export function tickShipPower(
     }
   }
 
-  // Passive oxygen regen from ship upgrade
+  // Passive oxygen regen from ship upgrade minus rapid O2 drain from unsealed hull breaches!
   const o2RegenLv = state.upgrades?.oxygenRegen ?? 0;
-  const nextO2 = o2RegenLv > 0
-    ? Math.min(100, Math.round((state.oxygenLevel + o2RegenLv * 0.45 * dt) * 10) / 10)
+  const breachCount = state.hullBreaches?.length ?? 0;
+  const o2Delta = (o2RegenLv * 0.45 - breachCount * HULL_BREACH_O2_DRAIN_PER_SEC) * dt;
+  const nextO2 = o2Delta !== 0
+    ? Math.max(0, Math.min(100, Math.round((state.oxygenLevel + o2Delta) * 10) / 10))
     : state.oxygenLevel;
 
   if (nextLevel === curLevel && nextOut === wasOut && nextO2 === state.oxygenLevel) {
@@ -491,6 +512,84 @@ export function tickShipPower(
     },
     turnedOff: !wasOut && nextOut,
     turnedOn: wasOut && !nextOut,
+  };
+}
+
+/** Spawns 3-4 walkable hull breaches in distinct rooms when an unshielded hit lands. */
+export function spawnHullBreaches(
+  state: ShipHazardState,
+  now: number,
+  count = 3,
+  source: 'asteroid' | 'enemy_ship' = 'asteroid',
+  rng: () => number = Math.random
+): { state: ShipHazardState; spawned: HullBreach[] } {
+  const existing = state.hullBreaches ?? [];
+  if (existing.length >= MAX_ACTIVE_HULL_BREACHES) {
+    return { state, spawned: [] };
+  }
+  const usedRooms = new Set<RoomId>(existing.map((b) => b.roomId));
+  const pool = ROOMS.filter((r) => !usedRooms.has(r.id) && r.id !== 'lounge');
+  const fallbackPool = pool.length > 0 ? pool : ROOMS;
+  const want = Math.min(count, MAX_ACTIVE_HULL_BREACHES - existing.length);
+  const spawned: HullBreach[] = [];
+
+  for (let i = 0; i < want; i++) {
+    const candidates = fallbackPool.filter((r) => !spawned.some((s) => s.roomId === r.id));
+    const room = (candidates.length > 0 ? candidates : ROOMS)[
+      Math.floor(rng() * (candidates.length > 0 ? candidates.length : ROOMS.length))
+    ];
+    let bx = room.waypointX;
+    let by = room.waypointY;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const tx = room.x + 80 + rng() * Math.max(40, room.w - 160);
+      const ty = room.y + 80 + rng() * Math.max(40, room.h - 160);
+      if (isPositionClear(tx, ty, 20)) {
+        bx = Math.round(tx);
+        by = Math.round(ty);
+        break;
+      }
+    }
+    spawned.push({
+      id: `br_${now}_${i}_${Math.floor(rng() * 9999)}`,
+      roomId: room.id,
+      x: bx,
+      y: by,
+      createdAt: now,
+      source,
+    });
+  }
+
+  return {
+    spawned,
+    state: {
+      ...state,
+      hullBreaches: [...existing, ...spawned],
+    },
+  };
+}
+
+/** Welds shut a hull breach when a player or AI stands within welding range. */
+export function weldHullBreach(
+  state: ShipHazardState,
+  x: number,
+  y: number,
+  breachId: string,
+  maxRange = HULL_BREACH_WELD_RANGE
+): { ok: true; state: ShipHazardState; welded: HullBreach } | { ok: false; reason: string } {
+  const existing = state.hullBreaches ?? [];
+  const breach = existing.find((b) => b.id === breachId);
+  if (!breach) return { ok: false, reason: 'Vết nứt đã được hàn xong.' };
+  if (Math.hypot(breach.x - x, breach.y - y) > maxRange) {
+    return { ok: false, reason: 'Hãy đứng gần vết nứt hơn để hàn!' };
+  }
+  return {
+    ok: true,
+    welded: breach,
+    state: {
+      ...state,
+      hullBreaches: existing.filter((b) => b.id !== breachId),
+      crewScore: state.crewScore + 65,
+    },
   };
 }
 
@@ -900,7 +999,7 @@ export function tickOutbreakAndZombies(
     const spawned = spawnZombieOutbreakNest(workingState, now, ZOMBIE_INITIAL_NEST_LEVEL, {
       excludedRooms: excluded,
       revealed: true,
-      initialZombieBurst: 6,
+      initialZombieBurst: 9,
       rng,
     });
     workingState = spawned.state;
@@ -1512,6 +1611,7 @@ export function tickPlayerVitals(
   return {
     needsRespawn: false,
     vitals: {
+      ...vitals,
       hp: Math.round(hp * 10) / 10,
       hunger: Math.round(hunger * 10) / 10,
       stamina: Math.round(stamina * 10) / 10,
@@ -1577,5 +1677,5 @@ export function applyMissionRewardsToVitals(
       break;
   }
 
-  return { hp, hunger, stamina, antivirusCharges };
+  return { ...vitals, hp, hunger, stamina, antivirusCharges };
 }

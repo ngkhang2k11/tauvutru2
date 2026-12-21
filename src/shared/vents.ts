@@ -1,3 +1,4 @@
+import { ROOM_LAYOUT_DELTAS } from './shipLayout';
 import { SHIP_SCALE, type PlayerRole, type PlayerState, type RoomId } from './types';
 
 export const VENT_INTERACT_RANGE = 125;
@@ -153,21 +154,21 @@ const BASE_VENTS: VentNode[] = [
     roomId: 'hydroponics',
     x: 1450,
     y: 3060,
-    connections: ['vent_aux2', 'vent_medbay', 'vent_gym', 'vent_asteroid'],
+    connections: ['vent_aux2', 'vent_medbay', 'vent_gym', 'vent_asteroid', 'vent_sleep_bay'],
   },
   {
     id: 'vent_gym',
     roomId: 'gym',
     x: 1920,
     y: 3270,
-    connections: ['vent_restroom', 'vent_hydroponics', 'vent_comms'],
+    connections: ['vent_restroom', 'vent_hydroponics', 'vent_comms', 'vent_robotics_bay'],
   },
   {
     id: 'vent_comms',
     roomId: 'comms',
     x: 2780,
     y: 3060,
-    connections: ['vent_turret', 'vent_gym', 'vent_cargo_bay', 'vent_refinery'],
+    connections: ['vent_turret', 'vent_gym', 'vent_cargo_bay', 'vent_refinery', 'vent_archive'],
   },
   // --- 3 NEW RESOURCE & LOGISTICS ROOM VENTS ---
   {
@@ -175,7 +176,7 @@ const BASE_VENTS: VentNode[] = [
     roomId: 'asteroid_collector',
     x: 770,
     y: 2780,
-    connections: ['vent_aux2', 'vent_hydroponics'],
+    connections: ['vent_aux2', 'vent_hydroponics', 'vent_observatory'],
   },
   {
     id: 'vent_supply',
@@ -189,15 +190,61 @@ const BASE_VENTS: VentNode[] = [
     roomId: 'ore_refinery',
     x: 3685,
     y: 3075,
-    connections: ['vent_comms', 'vent_supply'],
+    connections: ['vent_comms', 'vent_supply', 'vent_water_plant'],
+  },
+  // --- 6 NEW DEEP-SPACE WING VENTS ---
+  {
+    id: 'vent_observatory',
+    roomId: 'observatory',
+    x: 780,
+    y: 3860,
+    connections: ['vent_asteroid', 'vent_sleep_bay'],
+  },
+  {
+    id: 'vent_sleep_bay',
+    roomId: 'sleep_bay',
+    x: 1345,
+    y: 3960,
+    connections: ['vent_observatory', 'vent_hydroponics', 'vent_robotics_bay'],
+  },
+  {
+    id: 'vent_robotics_bay',
+    roomId: 'robotics_bay',
+    x: 2150,
+    y: 4005,
+    connections: ['vent_sleep_bay', 'vent_gym', 'vent_archive'],
+  },
+  {
+    id: 'vent_archive',
+    roomId: 'navigation_archive',
+    x: 3015,
+    y: 4060,
+    connections: ['vent_robotics_bay', 'vent_comms', 'vent_water_plant', 'vent_shuttle_bay'],
+  },
+  {
+    id: 'vent_water_plant',
+    roomId: 'water_plant',
+    x: 3785,
+    y: 3665,
+    connections: ['vent_refinery', 'vent_archive', 'vent_shuttle_bay'],
+  },
+  {
+    id: 'vent_shuttle_bay',
+    roomId: 'shuttle_bay',
+    x: 3655,
+    y: 4225,
+    connections: ['vent_water_plant', 'vent_archive'],
   },
 ];
 
-export const VENTS: VentNode[] = BASE_VENTS.map((v) => ({
-  ...v,
-  x: Math.round(v.x * SHIP_SCALE),
-  y: Math.round(v.y * SHIP_SCALE),
-}));
+export const VENTS: VentNode[] = BASE_VENTS.map((v) => {
+  const d = ROOM_LAYOUT_DELTAS[v.roomId];
+  return {
+    ...v,
+    x: Math.round((v.x + d.dx) * SHIP_SCALE),
+    y: Math.round((v.y + d.dy) * SHIP_SCALE),
+  };
+});
 
 export const VENT_MAP = new Map<string, VentNode>(VENTS.map((v) => [v.id, v]));
 export const VENT_BY_ROOM = new Map<RoomId, VentNode>(VENTS.map((v) => [v.roomId, v]));

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Backpack,
+  BookOpen,
   Camera,
   Check,
   Copy,
@@ -12,12 +13,16 @@ import {
   Map as MapIcon,
   Megaphone,
   MessageSquare,
+  Moon,
+  Navigation,
   Send,
   Shield,
   Skull,
   Smile,
   Sparkles,
   SprayCan,
+  Sun,
+  Sunset,
   Users,
   Volume2,
   VolumeX,
@@ -27,6 +32,15 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  MIN_SLEEP_HOURS_PER_DAY,
+  formatDayClock,
+  getDayNightPhaseLabel,
+  getSleepDebtHours,
+  getSleepHoursToday,
+  isPlayerFatigued,
+  isSleepRoom,
+} from '../shared/dayNight';
 import { CREW_SPECIALTY_META } from '../shared/enhancements';
 import { INVENTORY_MAX_SLOTS, ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import { FAULT_TYPE_META } from '../shared/repairs';
@@ -51,7 +65,6 @@ import {
   type ShipHazardState,
   type SocialState,
 } from '../shared/types';
-import { MinimapCanvas } from './MinimapCanvas';
 import { RepairAlertBoard } from './RepairAlertBoard';
 
 interface GameHudProps {
@@ -102,6 +115,14 @@ interface GameHudProps {
   selfSpecialty?: CrewSpecialty | null;
   onOpenCctv?: () => void;
   onOpenUpgrades?: () => void;
+  onOpenStory?: () => void;
+  hasNewStoryLog?: boolean;
+  currentRoomId?: RoomId | null;
+  faultsRevealed?: boolean;
+  nearestBreachId?: string | null;
+  onWeldBreach?: (breachId: string) => void;
+  onOpenHelmFlight?: () => void;
+  onToggleSleep?: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -154,6 +175,14 @@ export function GameHud({
   selfSpecialty = null,
   onOpenCctv,
   onOpenUpgrades,
+  onOpenStory,
+  hasNewStoryLog = false,
+  currentRoomId = null,
+  faultsRevealed = true,
+  nearestBreachId = null,
+  onWeldBreach,
+  onOpenHelmFlight,
+  onToggleSleep,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
@@ -357,8 +386,69 @@ export function GameHud({
                 round={repairRound}
                 nowMs={nowMs}
                 targetRoomId={targetRoomId}
+                faultsRevealed={faultsRevealed || currentRoomId === 'map_room'}
                 onNavigateToRoom={onNavigateToRoom}
               />
+            )}
+
+            {hazards?.dayClock && (() => {
+              const clk = hazards.dayClock;
+              const phaseLabel = getDayNightPhaseLabel(clk.phase);
+              const slept = getSleepHoursToday(selfVitals ?? undefined);
+              const debt = getSleepDebtHours(selfVitals ?? undefined);
+              const tired = isPlayerFatigued(selfVitals ?? undefined, clk);
+              const isNight = clk.phase === 'night';
+              const isTransition = clk.phase === 'dusk' || clk.phase === 'dawn';
+              return (
+                <div
+                  data-testid="day-night-pill"
+                  className={`hud-surface pointer-events-auto flex items-center gap-2 rounded-lg border px-2.5 py-1 text-[11px] font-bold shadow-md ${
+                    tired || debt >= 1
+                      ? 'border-rose-400/75 bg-rose-950/90 text-rose-100'
+                      : isNight
+                      ? 'border-indigo-400/65 bg-indigo-950/88 text-indigo-100'
+                      : isTransition
+                      ? 'border-amber-400/65 bg-amber-950/85 text-amber-100'
+                      : 'border-sky-400/50 bg-slate-900/85 text-sky-100'
+                  }`}
+                  title="Chu kỳ ngày/đêm 24h — mỗi phi hành gia và AI cần ngủ đủ 6h/ngày tại Phòng ngủ hoặc Khoang ngủ đông"
+                >
+                  {isNight ? (
+                    <Moon className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                  ) : isTransition ? (
+                    <Sunset className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  ) : (
+                    <Sun className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  )}
+                  <span className="font-mono-num">
+                    Ngày {clk.dayNumber} · {formatDayClock(clk)}
+                  </span>
+                  <span className="hidden sm:inline opacity-80">({phaseLabel})</span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono-num text-[10px] ${
+                      selfVitals?.isSleeping
+                        ? 'bg-indigo-500/40 text-indigo-100 animate-pulse'
+                        : slept >= MIN_SLEEP_HOURS_PER_DAY
+                        ? 'bg-emerald-500/25 text-emerald-200'
+                        : debt >= 1
+                        ? 'bg-rose-500/35 text-rose-100'
+                        : 'bg-slate-800/80 text-slate-200'
+                    }`}
+                  >
+                    {selfVitals?.isSleeping ? '💤 ' : ''}Ngủ {slept.toFixed(1)}/{MIN_SLEEP_HOURS_PER_DAY}h
+                    {debt >= 1 ? ` (thiếu ${debt.toFixed(1)}h)` : ''}
+                  </span>
+                </div>
+              );
+            })()}
+
+            {(hazards?.hullBreaches?.length ?? 0) > 0 && (
+              <div className="pointer-events-none flex items-center gap-1.5 rounded-lg border border-rose-400/80 bg-rose-950/92 px-2.5 py-1 text-[11px] font-bold text-rose-100 shadow-lg animate-pulse">
+                <AlertTriangle className="h-3.5 w-3.5 text-rose-300" />
+                <span>
+                  {hazards?.hullBreaches?.length} vết nứt vỏ tàu · O₂ đang xì rất nhanh!
+                </span>
+              </div>
             )}
 
             {hazards && (
@@ -524,6 +614,21 @@ export function GameHud({
               </button>
             )}
 
+            {onOpenStory && (
+              <button
+                type="button"
+                onClick={onOpenStory}
+                aria-label="Mở hồ sơ cốt truyện K-8"
+                title="Cốt truyện & Hộp đen [L]"
+                className="hud-surface relative flex h-10 w-10 items-center justify-center rounded-lg text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+              >
+                <BookOpen className="h-4 w-4" />
+                {hasNewStoryLog && (
+                  <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-amber-400" />
+                )}
+              </button>
+            )}
+
             {onOpenUpgrades && (
               <button
                 type="button"
@@ -580,14 +685,18 @@ export function GameHud({
               <MessageSquare className="h-4 w-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenMap}
-              aria-label="Mở bản đồ toàn tàu"
-              className="hud-surface flex h-10 w-10 items-center justify-center rounded-lg text-slate-200 hover:text-white sm:hidden"
-            >
-              <MapIcon className="h-4 w-4" />
-            </button>
+            {currentRoomId === 'map_room' && (
+              <button
+                type="button"
+                onClick={onOpenMap}
+                aria-label="Mở bản đồ toàn tàu"
+                title="Xem bản đồ & lỗi cần sửa [M]"
+                className="hud-surface flex h-10 items-center gap-1 rounded-lg border border-sky-400/70 bg-sky-500/20 px-2.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30"
+              >
+                <MapIcon className="h-4 w-4" />
+                <span>Bản đồ</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -607,17 +716,6 @@ export function GameHud({
               <LogOut className="h-4 w-4" />
             </button>
           </div>
-
-          <div className="hidden sm:block">
-            <MinimapCanvas
-              players={players}
-              selfId={selfId}
-              targetRoomId={targetRoomId}
-              repairRound={repairRound}
-              hazards={hazards}
-              onOpenFullMap={onOpenMap}
-            />
-          </div>
         </div>
       </div>
 
@@ -626,7 +724,7 @@ export function GameHud({
         <div
           role="status"
           data-testid="hud-toast"
-          className={`pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-lg border px-3.5 py-2 text-xs font-semibold shadow-xl sm:bottom-20 ${
+          className={`pointer-events-none fixed top-16 left-1/2 z-30 max-w-[90vw] -translate-x-1/2 rounded-lg border px-3.5 py-2 text-center text-xs font-semibold shadow-xl sm:top-20 ${
             toastTone === 'rose'
               ? 'border-rose-400/80 bg-[#240d14]/94 text-rose-100'
               : toastTone === 'cyan'
@@ -879,6 +977,58 @@ export function GameHud({
                   ? `Xịt ${nearestSprayTarget.label} [G]`
                   : 'Hết vũ khí/thuốc! Mở kho [I]'}
               </span>
+            </button>
+          )}
+
+          {!selfIsDead && nearestBreachId && onWeldBreach && (
+            <button
+              type="button"
+              data-testid="weld-breach-btn"
+              onClick={() => onWeldBreach(nearestBreachId)}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.55)] transition-transform hover:bg-rose-500 active:scale-95 animate-pulse"
+            >
+              <Wrench className="h-4 w-4 shrink-0" />
+              <span>Hàn vết nứt vỏ tàu [H]</span>
+            </button>
+          )}
+
+          {!selfIsDead && currentRoomId === 'helm' && onOpenHelmFlight && (
+            <button
+              type="button"
+              data-testid="open-helm-flight-btn"
+              onClick={onOpenHelmFlight}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-sky-200 bg-sky-500 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-[0_8px_24px_rgba(56,189,248,0.45)] transition-transform hover:bg-sky-400 active:scale-95"
+            >
+              <Navigation className="h-4 w-4 shrink-0" />
+              <span>Chế độ lái tàu [P]</span>
+            </button>
+          )}
+
+          {!selfIsDead && currentRoomId === 'map_room' && (
+            <button
+              type="button"
+              data-testid="open-map-room-btn"
+              onClick={onOpenMap}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-cyan-200 bg-cyan-600 px-4 py-2 text-sm font-extrabold text-white shadow-lg transition-transform hover:bg-cyan-500 active:scale-95"
+            >
+              <MapIcon className="h-4 w-4 shrink-0" />
+              <span>Xem bản đồ & lỗi [M]</span>
+            </button>
+          )}
+
+          {!selfIsDead && (isSleepRoom(currentRoomId) || selfVitals?.isSleeping) && onToggleSleep && (
+            <button
+              type="button"
+              data-testid="toggle-sleep-btn"
+              onClick={onToggleSleep}
+              className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                selfVitals?.isSleeping
+                  ? 'border-indigo-200 bg-indigo-500 text-white hover:bg-indigo-400'
+                  : 'border-indigo-300/80 bg-indigo-900/95 text-indigo-100 hover:bg-indigo-800'
+              }`}
+            >
+              <Moon className="h-4 w-4 shrink-0" />
+              <span>{selfVitals?.isSleeping ? 'Thức dậy [Z]' : 'Ngủ hồi sức [Z]'}</span>
             </button>
           )}
 

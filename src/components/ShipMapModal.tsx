@@ -90,7 +90,7 @@ export function ShipMapModal({
               Bản đồ toàn tàu K-8
             </h2>
             <p className="text-xs text-slate-400">
-              Chọn một phòng để hiện mũi tên dẫn đường · 24 phòng chức năng · {players.length}/8 thành viên
+              Chọn một phòng để hiện mũi tên dẫn đường · 30 phòng chức năng · {players.length}/16 thành viên
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -343,6 +343,30 @@ export function ShipMapModal({
                   </g>
                 );
               })}
+              {/* Active hull breaches */}
+              {(hazards?.hullBreaches ?? []).map((br) => (
+                <g key={br.id} pointerEvents="none">
+                  <circle
+                    cx={br.x}
+                    cy={br.y}
+                    r={78}
+                    fill="rgba(244, 63, 94, 0.35)"
+                    stroke="#fb7185"
+                    strokeWidth="14"
+                  />
+                  <text
+                    x={br.x}
+                    y={br.y - 98}
+                    textAnchor="middle"
+                    fill="#fda4af"
+                    fontSize="48"
+                    fontWeight="700"
+                    style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                  >
+                    ⚠ Nứt O₂
+                  </text>
+                </g>
+              ))}
             </svg>
           </div>
 

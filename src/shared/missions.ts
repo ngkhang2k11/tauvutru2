@@ -1,3 +1,4 @@
+import { ROOM_LAYOUT_DELTAS } from './shipLayout';
 import { SHIP_SCALE, type RoomMissionDef } from './types';
 
 export const MISSION_INTERACT_RADIUS = 115;
@@ -323,13 +324,95 @@ const BASE_ROOM_MISSIONS: RoomMissionDef[] = [
     y: 3175,
     cooldownSec: 0,
   },
+  // --- 6 NEW DEEP-SPACE WING MISSIONS (infinite!) ---
+  {
+    id: 'mis_obs_stars',
+    roomId: 'observatory',
+    type: 'observe_stars',
+    name: 'Quan sát quỹ đạo thiên thạch',
+    shortName: 'Thiên văn',
+    description: 'Căn chỉnh kính thiên văn để dự báo hướng bay thiên thạch và kéo dài thời gian sửa.',
+    rewardLabel: '+85 điểm · +12s sửa chữa · +8% O₂',
+    color: '#60a5fa',
+    x: 565,
+    y: 3695,
+    cooldownSec: 0,
+  },
+  {
+    id: 'mis_sleep_pod_check',
+    roomId: 'sleep_bay',
+    type: 'sleep_pod_check',
+    name: 'Kiểm tra khoang ngủ đông',
+    shortName: 'Buồng ngủ',
+    description: 'Cân chỉnh nhịp sinh học buồng ngủ đông để hồi thể lực và sức khỏe.',
+    rewardLabel: '+45 Thể lực · +20 Máu',
+    color: '#a78bfa',
+    x: 1545,
+    y: 3945,
+    cooldownSec: 0,
+  },
+  {
+    id: 'mis_assemble_drone',
+    roomId: 'robotics_bay',
+    type: 'assemble_drone',
+    name: 'Bảo trì & lắp ráp robot phụ trợ',
+    shortName: 'Lắp robot',
+    description: 'Lắp mô-đun robot tuần tra để hỗ trợ tiếp tế và đạn dược.',
+    rewardLabel: '+1 Kiện tiếp tế · +3 Đạn · +75 điểm',
+    color: '#f59e0b',
+    x: 2150,
+    y: 4090,
+    cooldownSec: 0,
+  },
+  {
+    id: 'mis_archive_data',
+    roomId: 'navigation_archive',
+    type: 'archive_data',
+    name: 'Giải mã hồ sơ hộp đen',
+    shortName: 'Hộp đen',
+    description: 'Khôi phục dữ liệu chuyến bay, định vị ổ virus và nhận thưởng thời gian sửa.',
+    rewardLabel: 'Lộ ổ virus · +10s sửa chữa · +90 điểm',
+    color: '#38bdf8',
+    x: 2830,
+    y: 4110,
+    cooldownSec: 0,
+  },
+  {
+    id: 'mis_purify_water',
+    roomId: 'water_plant',
+    type: 'purify_water',
+    name: 'Lọc nước & tái tạo sinh khí',
+    shortName: 'Lọc nước',
+    description: 'Khởi động chu trình lọc sinh học để bơm thêm ô xi và bổ sung thể lực.',
+    rewardLabel: '+18% O₂ · +25 Thể lực · +15 Độ no',
+    color: '#2dd4bf',
+    x: 3765,
+    y: 3615,
+    cooldownSec: 0,
+  },
+  {
+    id: 'mis_shuttle_prep',
+    roomId: 'shuttle_bay',
+    type: 'shuttle_prep',
+    name: 'Kiểm tra & phóng tàu con thoi',
+    shortName: 'Con thoi',
+    description: 'Cho tàu trinh sát ra ngoài vành đai mang về quặng thô và tinh thể.',
+    rewardLabel: '+2 Quặng thô · +1 Tinh thể · +80 điểm',
+    color: '#fb7185',
+    x: 3750,
+    y: 4115,
+    cooldownSec: 0,
+  },
 ];
 
-export const ROOM_MISSIONS: RoomMissionDef[] = BASE_ROOM_MISSIONS.map((m) => ({
-  ...m,
-  x: Math.round(m.x * SHIP_SCALE),
-  y: Math.round(m.y * SHIP_SCALE),
-}));
+export const ROOM_MISSIONS: RoomMissionDef[] = BASE_ROOM_MISSIONS.map((m) => {
+  const d = ROOM_LAYOUT_DELTAS[m.roomId];
+  return {
+    ...m,
+    x: Math.round((m.x + d.dx) * SHIP_SCALE),
+    y: Math.round((m.y + d.dy) * SHIP_SCALE),
+  };
+});
 
 export const ROOM_MISSION_MAP = new Map<string, RoomMissionDef>(
   ROOM_MISSIONS.map((m) => [m.id, m])

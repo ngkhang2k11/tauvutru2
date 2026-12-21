@@ -64,9 +64,9 @@ test('every one of the 24 rooms has 3 to 4 clear walkable repair stations', () =
 });
 
 test('every room has a clear walkable infinite themed mission station inside it', () => {
-  assert.equal(ROOM_MISSIONS.length, 24);
+  assert.equal(ROOM_MISSIONS.length, 30);
   const roomIds = new Set(ROOM_MISSIONS.map((m) => m.roomId));
-  assert.equal(roomIds.size, 24);
+  assert.equal(roomIds.size, 30);
   for (const m of ROOM_MISSIONS) {
     assert.equal(m.cooldownSec, 0, `Mission ${m.id} should be infinite (cooldownSec = 0)`);
     assert.equal(

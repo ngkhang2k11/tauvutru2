@@ -1,0 +1,968 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Crosshair, Navigation, Shield, Sparkles, Users, Wind, X } from 'lucide-react';
+import type { PlayerState, ShipHazardState } from '../shared/types';
+
+export type HelmRole = 'pilot' | 'gunner';
+
+export interface HelmCombatEventPayload {
+  kind: 'enemy_destroyed' | 'asteroid_cleared' | 'ship_hit';
+  loot?: { rawOre?: number; crystals?: number; engineOil?: number; supplyCrates?: number; ammo?: number };
+  score?: number;
+}
+
+interface HelmFlightModalProps {
+  open: boolean;
+  onClose: () => void;
+  players: PlayerState[];
+  selfId: string;
+  hazards: ShipHazardState | null;
+  onCombatEvent: (event: HelmCombatEventPayload) => void;
+}
+
+interface Vec2 {
+  x: number;
+  y: number;
+}
+
+interface SpaceAsteroid {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  hp: number;
+  rot: number;
+  vrot: number;
+}
+
+interface EnemyShip {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  fireCd: number;
+  facing: number;
+}
+
+interface Bolt {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  fromPlayer: boolean;
+  life: number;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+const ARENA_W = 920;
+const ARENA_H = 520;
+const SHIP_R = 14;
+
+export function HelmFlightModal({
+  open,
+  onClose,
+  players,
+  selfId,
+  hazards,
+  onCombatEvent,
+}: HelmFlightModalProps) {
+  const [stage, setStage] = useState<'setup' | 'flying'>('setup');
+  const [role, setRole] = useState<HelmRole>('pilot');
+  const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
+  const [kills, setKills] = useState(0);
+  const [rocksCleared, setRocksCleared] = useState(0);
+  const [lootSummary, setLootSummary] = useState({ ore: 0, crystals: 0, oil: 0, ammo: 0, crates: 0 });
+  const [recentNotice, setRecentNotice] = useState<string | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const keysRef = useRef(new Set<string>());
+  const mouseRef = useRef<{ x: number; y: number; down: boolean }>({
+    x: ARENA_W * 0.7,
+    y: ARENA_H * 0.5,
+    down: false,
+  });
+  const onEventRef = useRef(onCombatEvent);
+  onEventRef.current = onCombatEvent;
+  const shieldRef = useRef(hazards?.shieldHitsLeft ?? 0);
+  shieldRef.current = hazards?.shieldHitsLeft ?? 0;
+
+  const availableBots = useMemo(
+    () => players.filter((p) => p.id !== selfId && p.isBot && !p.isDead),
+    [players, selfId]
+  );
+
+  // Reset stage cleanly whenever modal reopens
+  useEffect(() => {
+    if (open) {
+      setStage('setup');
+      setKills(0);
+      setRocksCleared(0);
+      setLootSummary({ ore: 0, crystals: 0, oil: 0, ammo: 0, crates: 0 });
+      setRecentNotice(null);
+      setSelectedBotIds((prev) => {
+        const valid = prev.filter((id) => availableBots.some((b) => b.id === id));
+        if (valid.length >= 2) return valid;
+        return availableBots.slice(0, Math.min(2, availableBots.length)).map((b) => b.id);
+      });
+    }
+  }, [open, availableBots.length]);
+
+  const toggleBot = (id: string) => {
+    setSelectedBotIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 4 ? [...prev, id] : prev
+    );
+  };
+
+  // Main 60fps flight & combat simulation
+  useEffect(() => {
+    if (!open || stage !== 'flying') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const crewCount = Math.max(2, selectedBotIds.length);
+    const aiBonus = crewCount >= 3 ? 1.25 : 1.0;
+
+    let shipX = ARENA_W / 2;
+    let shipY = ARENA_H / 2;
+    let shipVx = 0;
+    let shipVy = 0;
+    let shipFacing = 0;
+    let invuln = 1.2;
+    let playerFireCd = 0;
+    let aiFireCd = 0.25;
+    let nextId = 1;
+    let rockSpawnCd = 0.8;
+    let enemySpawnCd = 2.6;
+    let hitFlash = 0;
+    let noticeTimer = 0;
+
+    const stars = Array.from({ length: 110 }, () => ({
+      x: Math.random() * ARENA_W,
+      y: Math.random() * ARENA_H,
+      s: 0.6 + Math.random() * 1.8,
+      spd: 12 + Math.random() * 34,
+      a: 0.25 + Math.random() * 0.65,
+    }));
+
+    const rocks: SpaceAsteroid[] = [];
+    const enemies: EnemyShip[] = [];
+    const bolts: Bolt[] = [];
+    const particles: Particle[] = [];
+
+    const spawnBurst = (x: number, y: number, color: string, count = 14) => {
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 40 + Math.random() * 140;
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          life: 0.45 + Math.random() * 0.3,
+          maxLife: 0.75,
+          color,
+        });
+      }
+    };
+
+    const spawnRock = () => {
+      const side = Math.floor(Math.random() * 4);
+      let x = 0;
+      let y = 0;
+      if (side === 0) { x = -30; y = Math.random() * ARENA_H; }
+      else if (side === 1) { x = ARENA_W + 30; y = Math.random() * ARENA_H; }
+      else if (side === 2) { x = Math.random() * ARENA_W; y = -30; }
+      else { x = Math.random() * ARENA_W; y = ARENA_H + 30; }
+      const tx = ARENA_W * 0.25 + Math.random() * ARENA_W * 0.5;
+      const ty = ARENA_H * 0.25 + Math.random() * ARENA_H * 0.5;
+      const ang = Math.atan2(ty - y, tx - x);
+      const spd = 60 + Math.random() * 58;
+      const r = 14 + Math.random() * 16;
+      rocks.push({
+        id: nextId++,
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r,
+        hp: r > 22 ? 2 : 1,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 2.2,
+      });
+    };
+
+    const spawnEnemy = () => {
+      const fromRight = Math.random() < 0.5;
+      const x = fromRight ? ARENA_W + 26 : -26;
+      const y = 60 + Math.random() * (ARENA_H - 120);
+      enemies.push({
+        id: nextId++,
+        x,
+        y,
+        vx: fromRight ? -75 : 75,
+        vy: (Math.random() - 0.5) * 50,
+        hp: 4,
+        maxHp: 4,
+        fireCd: 1.4 + Math.random() * 1.1,
+        facing: fromRight ? Math.PI : 0,
+      });
+    };
+
+    const pushNotice = (msg: string) => {
+      setRecentNotice(msg);
+      noticeTimer = 2.6;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
+        e.stopPropagation();
+        if (k !== ' ') e.preventDefault();
+        keysRef.current.add(k);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.key.toLowerCase());
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+
+    let raf = 0;
+    let lastTs = performance.now();
+
+    const fireBolt = (x: number, y: number, ang: number, fromPlayer: boolean, spd: number) => {
+      bolts.push({
+        x: x + Math.cos(ang) * 16,
+        y: y + Math.sin(ang) * 16,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        fromPlayer,
+        life: fromPlayer ? 1.5 : 2.1,
+      });
+    };
+
+    let aiDodgeBoost = 0;
+
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.008, (now - lastTs) / 1000));
+      lastTs = now;
+
+      if (invuln > 0) invuln = Math.max(0, invuln - dt);
+      if (hitFlash > 0) hitFlash = Math.max(0, hitFlash - dt * 2.5);
+      if (aiDodgeBoost > 0) aiDodgeBoost = Math.max(0, aiDodgeBoost - dt);
+      if (noticeTimer > 0) {
+        noticeTimer -= dt;
+        if (noticeTimer <= 0) setRecentNotice(null);
+      }
+
+      // Spawn waves
+      rockSpawnCd -= dt;
+      if (rockSpawnCd <= 0 && rocks.length < 9) {
+        spawnRock();
+        rockSpawnCd = 1.45 + Math.random() * 0.9;
+      }
+      enemySpawnCd -= dt;
+      if (enemySpawnCd <= 0 && enemies.length < 3) {
+        spawnEnemy();
+        enemySpawnCd = 6.2 + Math.random() * 3.0;
+      }
+
+      // --- PILOT CONTROL (Player OR Smart Predictive AI Pilot) ---
+      let steerX = 0;
+      let steerY = 0;
+      let imminentThreat = false;
+
+      if (role === 'pilot') {
+        const ks = keysRef.current;
+        if (ks.has('a') || ks.has('arrowleft')) steerX -= 1;
+        if (ks.has('d') || ks.has('arrowright')) steerX += 1;
+        if (ks.has('w') || ks.has('arrowup')) steerY -= 1;
+        if (ks.has('s') || ks.has('arrowdown')) steerY += 1;
+      } else {
+        // Predictive Time-to-Closest-Approach (TCPA) evasion + tactical spacing
+        const margin = 105;
+        if (shipX < margin) steerX += ((margin - shipX) / margin) * 3.4;
+        else if (shipX > ARENA_W - margin) steerX -= ((shipX - (ARENA_W - margin)) / margin) * 3.4;
+        if (shipY < margin) steerY += ((margin - shipY) / margin) * 3.4;
+        else if (shipY > ARENA_H - margin) steerY -= ((shipY - (ARENA_H - margin)) / margin) * 3.4;
+
+        // Softly pull toward arena center when idle so ship never camps corners
+        steerX += (ARENA_W / 2 - shipX) * 0.0018;
+        steerY += (ARENA_H / 2 - shipY) * 0.0018;
+
+        // Helper: compute predictive lateral dodge vector against a moving hazard
+        const addPredictiveAvoid = (
+          hx: number,
+          hy: number,
+          hvx: number,
+          hvy: number,
+          safeRadius: number,
+          lookAhead: number,
+          priority: number
+        ) => {
+          const rx = shipX - hx;
+          const ry = shipY - hy;
+          const dist = Math.hypot(rx, ry);
+          if (dist < 1) return;
+
+          // Immediate closeness repulsion fallback
+          if (dist < safeRadius * 1.15) {
+            const w = ((safeRadius * 1.15 - dist) / (safeRadius * 1.15)) * priority * 1.8;
+            steerX += (rx / dist) * w;
+            steerY += (ry / dist) * w;
+            if (dist < safeRadius * 0.85) imminentThreat = true;
+          }
+
+          // Relative velocity (ship relative to hazard)
+          const rvx = shipVx - hvx;
+          const rvy = shipVy - hvy;
+          const rv2 = rvx * rvx + rvy * rvy;
+          if (rv2 < 4) return;
+
+          const tcpa = Math.max(0, Math.min(lookAhead, -(rx * rvx + ry * rvy) / rv2));
+          if (tcpa <= 0 && dist > safeRadius * 1.35) return;
+
+          const cx = rx + rvx * tcpa;
+          const cy = ry + rvy * tcpa;
+          const minSep = Math.hypot(cx, cy);
+          const threatBand = safeRadius + 38;
+
+          if (minSep < threatBand) {
+            const urgency = (1 - tcpa / lookAhead) * 0.65 + (1 - minSep / threatBand) * 0.9;
+            // Choose perpendicular dodge side to hazard's velocity vector (moves cleanly out of flight lane!)
+            const hspd = Math.hypot(hvx, hvy);
+            let dodgeX = minSep > 1 ? cx / minSep : rx / dist;
+            let dodgeY = minSep > 1 ? cy / minSep : ry / dist;
+            if (hspd > 15) {
+              const px = -hvy / hspd;
+              const py = hvx / hspd;
+              // Pick whichever perpendicular side gives more room away from arena walls and threat
+              const sideScorePos =
+                (px * rx + py * ry) * 0.7 +
+                Math.min(shipX + px * 80, ARENA_W - (shipX + px * 80)) * 0.35 +
+                Math.min(shipY + py * 80, ARENA_H - (shipY + py * 80)) * 0.35;
+              const sideScoreNeg =
+                (-px * rx - py * ry) * 0.7 +
+                Math.min(shipX - px * 80, ARENA_W - (shipX - px * 80)) * 0.35 +
+                Math.min(shipY - py * 80, ARENA_H - (shipY - py * 80)) * 0.35;
+              const sign = sideScorePos >= sideScoreNeg ? 1 : -1;
+              dodgeX = px * sign * 0.8 + dodgeX * 0.2;
+              dodgeY = py * sign * 0.8 + dodgeY * 0.2;
+            }
+            const w = priority * Math.max(0.5, urgency * 1.9);
+            steerX += dodgeX * w;
+            steerY += dodgeY * w;
+            if (tcpa < 0.6 && minSep < safeRadius + 16) {
+              imminentThreat = true;
+            }
+          }
+        };
+
+        // 1. Dodge incoming enemy plasma bolts with highest priority
+        for (const b of bolts) {
+          if (b.fromPlayer) continue;
+          addPredictiveAvoid(b.x, b.y, b.vx, b.vy, SHIP_R + 34, 1.35, 5.2);
+        }
+
+        // 2. Dodge moving asteroids early before getting trapped
+        for (const r of rocks) {
+          addPredictiveAvoid(r.x, r.y, r.vx, r.vy, r.r + SHIP_R + 32, 1.65, 3.8);
+        }
+
+        // 3. Maintain smart standoff orbit around nearest enemy ship (good firing angle, never rammed!)
+        let nearestEn: EnemyShip | null = null;
+        let nearestEnD = Infinity;
+        for (const en of enemies) {
+          const d = Math.hypot(en.x - shipX, en.y - shipY);
+          if (d < nearestEnD) {
+            nearestEnD = d;
+            nearestEn = en;
+          }
+        }
+        if (nearestEn && nearestEnD > 1) {
+          const ex = shipX - nearestEn.x;
+          const ey = shipY - nearestEn.y;
+          const idealDist = 290;
+          if (nearestEnD < idealDist - 40) {
+            steerX += (ex / nearestEnD) * 2.1;
+            steerY += (ey / nearestEnD) * 2.1;
+          } else if (nearestEnD > idealDist + 140) {
+            steerX -= (ex / nearestEnD) * 0.85;
+            steerY -= (ey / nearestEnD) * 0.85;
+          }
+          // Continuous slight lateral strafe makes enemy aimed shots miss naturally!
+          const strafeDir = Math.sin(now * 0.0012) >= 0 ? 1 : -1;
+          steerX += (-ey / nearestEnD) * 0.95 * strafeDir;
+          steerY += (ex / nearestEnD) * 0.95 * strafeDir;
+        }
+
+        if (imminentThreat) {
+          aiDodgeBoost = 0.28;
+        }
+      }
+
+      const slen = Math.hypot(steerX, steerY);
+      const boostMul = role !== 'pilot' && aiDodgeBoost > 0 ? 1.85 : 1;
+      const accel = role === 'pilot' ? 245 : 235 * aiBonus * boostMul;
+      if (slen > 0.05) {
+        const nx = steerX / Math.max(1, slen);
+        const ny = steerY / Math.max(1, slen);
+        shipVx += nx * accel * dt * 2.6;
+        shipVy += ny * accel * dt * 2.6;
+        shipFacing = role === 'pilot' ? Math.atan2(ny, nx) : Math.atan2(shipVy || ny, shipVx || nx);
+      }
+      const drag = role !== 'pilot' && aiDodgeBoost > 0 ? 0.14 : 0.07;
+      shipVx *= Math.pow(drag, dt);
+      shipVy *= Math.pow(drag, dt);
+      shipX = Math.max(28, Math.min(ARENA_W - 28, shipX + shipVx * dt));
+      shipY = Math.max(28, Math.min(ARENA_H - 28, shipY + shipVy * dt));
+
+      // --- GUNNER CONTROL (Player OR AI Gunner with Lead Aim) ---
+      playerFireCd = Math.max(0, playerFireCd - dt);
+      aiFireCd = Math.max(0, aiFireCd - dt);
+      if (role === 'gunner') {
+        const aimAng = Math.atan2(mouseRef.current.y - shipY, mouseRef.current.x - shipX);
+        shipFacing = aimAng;
+        if ((mouseRef.current.down || keysRef.current.has(' ')) && playerFireCd <= 0) {
+          fireBolt(shipX, shipY, aimAng, true, 560);
+          playerFireCd = 0.2;
+        }
+      } else if (aiFireCd <= 0) {
+        // AI Gunner leads moving targets slightly for crisp accuracy
+        let target: { x: number; y: number; vx: number; vy: number } | null = null;
+        let bestD = Infinity;
+        for (const en of enemies) {
+          const d = Math.hypot(en.x - shipX, en.y - shipY);
+          if (d < bestD) { bestD = d; target = en; }
+        }
+        if (!target) {
+          for (const rk of rocks) {
+            const d = Math.hypot(rk.x - shipX, rk.y - shipY);
+            if (d < 400 && d < bestD) { bestD = d; target = rk; }
+          }
+        }
+        if (target) {
+          const boltSpd = 560;
+          const leadT = Math.min(0.65, bestD / boltSpd);
+          const lx = target.x + target.vx * leadT;
+          const ly = target.y + target.vy * leadT;
+          const ang = Math.atan2(ly - shipY, lx - shipX);
+          fireBolt(shipX, shipY, ang, true, boltSpd);
+          aiFireCd = 0.44 / aiBonus;
+        }
+      }
+
+      // --- UPDATE ROCKS ---
+      for (let i = rocks.length - 1; i >= 0; i--) {
+        const r = rocks[i];
+        r.x += r.vx * dt;
+        r.y += r.vy * dt;
+        r.rot += r.vrot * dt;
+        if (r.x < -70 || r.x > ARENA_W + 70 || r.y < -70 || r.y > ARENA_H + 70) {
+          rocks.splice(i, 1);
+          continue;
+        }
+        if (invuln <= 0 && Math.hypot(r.x - shipX, r.y - shipY) < r.r + SHIP_R - 2) {
+          rocks.splice(i, 1);
+          invuln = 1.25;
+          hitFlash = 1;
+          const hadShield = shieldRef.current > 0;
+          spawnBurst(shipX, shipY, hadShield ? '#38bdf8' : '#fb7185', 18);
+          pushNotice(
+            hadShield
+              ? 'Lá chắn đã đỡ cú va thiên thạch!'
+              : 'Vỏ tàu bị nứt! Hãy rời ghế lái để hàn vết nứt ngay!'
+          );
+          onEventRef.current({ kind: 'ship_hit' });
+        }
+      }
+
+      // --- UPDATE ENEMIES ---
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const en = enemies[i];
+        const dx = shipX - en.x;
+        const dy = shipY - en.y;
+        const d = Math.max(1, Math.hypot(dx, dy));
+        en.facing = Math.atan2(dy, dx);
+        // Strafe around ship at ~230px distance
+        const ideal = 230;
+        const push = d > ideal ? 1 : -0.45;
+        en.vx += ((dx / d) * push * 90 - (dy / d) * 65) * dt;
+        en.vy += ((dy / d) * push * 90 + (dx / d) * 65) * dt;
+        en.vx *= Math.pow(0.25, dt);
+        en.vy *= Math.pow(0.25, dt);
+        en.x = Math.max(24, Math.min(ARENA_W - 24, en.x + en.vx * dt));
+        en.y = Math.max(24, Math.min(ARENA_H - 24, en.y + en.vy * dt));
+
+        en.fireCd -= dt;
+        if (en.fireCd <= 0) {
+          fireBolt(en.x, en.y, en.facing, false, 310);
+          en.fireCd = 2.0 + Math.random() * 1.0;
+        }
+      }
+
+      // --- UPDATE BOLTS ---
+      for (let i = bolts.length - 1; i >= 0; i--) {
+        const b = bolts[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+        if (b.life <= 0 || b.x < -20 || b.x > ARENA_W + 20 || b.y < -20 || b.y > ARENA_H + 20) {
+          bolts.splice(i, 1);
+          continue;
+        }
+
+        if (b.fromPlayer) {
+          let consumed = false;
+          for (let j = enemies.length - 1; j >= 0; j--) {
+            const en = enemies[j];
+            if (Math.hypot(en.x - b.x, en.y - b.y) < 18) {
+              en.hp -= 1;
+              consumed = true;
+              spawnBurst(b.x, b.y, '#fbbf24', 7);
+              if (en.hp <= 0) {
+                enemies.splice(j, 1);
+                spawnBurst(en.x, en.y, '#f97316', 24);
+                const loot = {
+                  rawOre: 2,
+                  crystals: 1,
+                  engineOil: 1,
+                  ammo: 3,
+                  supplyCrates: Math.random() < 0.55 ? 1 : 0,
+                };
+                setKills((k) => k + 1);
+                setLootSummary((s) => ({
+                  ore: s.ore + loot.rawOre,
+                  crystals: s.crystals + loot.crystals,
+                  oil: s.oil + loot.engineOil,
+                  ammo: s.ammo + loot.ammo,
+                  crates: s.crates + loot.supplyCrates,
+                }));
+                pushNotice('Hạ tàu địch! +2 Quặng · +1 Tinh thể · +1 Dầu · +3 Đạn');
+                onEventRef.current({ kind: 'enemy_destroyed', loot, score: 150 });
+              }
+              break;
+            }
+          }
+          if (!consumed) {
+            for (let j = rocks.length - 1; j >= 0; j--) {
+              const r = rocks[j];
+              if (Math.hypot(r.x - b.x, r.y - b.y) < r.r + 3) {
+                r.hp -= 1;
+                consumed = true;
+                spawnBurst(b.x, b.y, '#94a3b8', 6);
+                if (r.hp <= 0) {
+                  rocks.splice(j, 1);
+                  spawnBurst(r.x, r.y, '#cbd5e1', 12);
+                  setRocksCleared((c) => c + 1);
+                  setLootSummary((s) => ({ ...s, ore: s.ore + 1 }));
+                  onEventRef.current({ kind: 'asteroid_cleared', loot: { rawOre: 1 }, score: 35 });
+                }
+                break;
+              }
+            }
+          }
+          if (consumed) bolts.splice(i, 1);
+        } else if (invuln <= 0 && Math.hypot(b.x - shipX, b.y - shipY) < SHIP_R + 4) {
+          bolts.splice(i, 1);
+          invuln = 1.25;
+          hitFlash = 1;
+          const hadShield = shieldRef.current > 0;
+          spawnBurst(shipX, shipY, hadShield ? '#38bdf8' : '#fb7185', 16);
+          pushNotice(
+            hadShield
+              ? 'Lá chắn chặn đạn tàu địch!'
+              : 'Trúng đạn không khiên! Vỏ tàu nứt 3–4 chỗ!'
+          );
+          onEventRef.current({ kind: 'ship_hit' });
+        }
+      }
+
+      // --- UPDATE PARTICLES ---
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      // --- DRAW WIDE SPACE ARENA ---
+      ctx.fillStyle = '#040812';
+      ctx.fillRect(0, 0, ARENA_W, ARENA_H);
+
+      // Subtle tactical grid
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx < ARENA_W; gx += 80) {
+        ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, ARENA_H); ctx.stroke();
+      }
+      for (let gy = 0; gy < ARENA_H; gy += 80) {
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(ARENA_W, gy); ctx.stroke();
+      }
+
+      // Parallax stars
+      for (const st of stars) {
+        st.x -= st.spd * dt;
+        if (st.x < 0) { st.x = ARENA_W; st.y = Math.random() * ARENA_H; }
+        ctx.fillStyle = `rgba(226, 232, 240, ${st.a})`;
+        ctx.fillRect(st.x, st.y, st.s, st.s);
+      }
+
+      // Asteroids
+      for (const r of rocks) {
+        ctx.save();
+        ctx.translate(r.x, r.y);
+        ctx.rotate(r.rot);
+        ctx.fillStyle = '#334155';
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 7; k++) {
+          const ang = (Math.PI * 2 * k) / 7;
+          const rad = r.r * (k % 2 === 0 ? 1 : 0.8);
+          if (k === 0) ctx.moveTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+          else ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Enemy Raider Ships
+      for (const en of enemies) {
+        ctx.save();
+        ctx.translate(en.x, en.y);
+        ctx.rotate(en.facing);
+        ctx.fillStyle = '#881337';
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(16, 0);
+        ctx.lineTo(-12, -11);
+        ctx.lineTo(-7, 0);
+        ctx.lineTo(-12, 11);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        // HP bar
+        ctx.fillStyle = 'rgba(15,23,42,0.85)';
+        ctx.fillRect(en.x - 16, en.y - 22, 32, 4);
+        ctx.fillStyle = '#fb7185';
+        ctx.fillRect(en.x - 15, en.y - 21, 30 * (en.hp / en.maxHp), 2);
+      }
+
+      // Bolts
+      for (const b of bolts) {
+        ctx.fillStyle = b.fromPlayer ? '#38bdf8' : '#fb7185';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.fromPlayer ? 3.5 : 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Particles
+      for (const p of particles) {
+        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      }
+      ctx.globalAlpha = 1;
+
+      // Miniature Tàu K-8 silhouette
+      ctx.save();
+      ctx.translate(shipX, shipY);
+      if (shieldRef.current > 0) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, SHIP_R + 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.rotate(shipFacing);
+      // Thruster flame (larger golden-cyan flare when AI fires emergency dodge boost)
+      const isBoosting = role !== 'pilot' && aiDodgeBoost > 0;
+      ctx.fillStyle = isBoosting ? 'rgba(52, 211, 153, 0.95)' : 'rgba(56, 189, 248, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(-14, isBoosting ? -6 : -4);
+      ctx.lineTo((isBoosting ? -32 : -22) - Math.random() * 6, 0);
+      ctx.lineTo(-14, isBoosting ? 6 : 4);
+      ctx.closePath();
+      ctx.fill();
+      // Hull
+      ctx.fillStyle = invuln > 0 && Math.floor(now / 80) % 2 === 0 ? '#fecdd3' : '#e2e8f0';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(18, 0);
+      ctx.lineTo(-10, -10);
+      ctx.lineTo(-14, -4);
+      ctx.lineTo(-14, 4);
+      ctx.lineTo(-10, 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Gunner reticle
+      if (role === 'gunner') {
+        const mx = mouseRef.current.x;
+        const my = mouseRef.current.y;
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(mx, my, 10, 0, Math.PI * 2);
+        ctx.moveTo(mx - 15, my); ctx.lineTo(mx - 6, my);
+        ctx.moveTo(mx + 6, my); ctx.lineTo(mx + 15, my);
+        ctx.moveTo(mx, my - 15); ctx.lineTo(mx, my - 6);
+        ctx.moveTo(mx, my + 6); ctx.lineTo(mx, my + 15);
+        ctx.stroke();
+      }
+
+      if (hitFlash > 0) {
+        ctx.fillStyle = `rgba(244, 63, 94, ${hitFlash * 0.25})`;
+        ctx.fillRect(0, 0, ARENA_W, ARENA_H);
+      }
+
+      raf = window.requestAnimationFrame(step);
+    };
+
+    raf = window.requestAnimationFrame(step);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      keysRef.current.clear();
+    };
+  }, [open, stage, role, selectedBotIds]);
+
+  if (!open) return null;
+
+  const breachCount = hazards?.hullBreaches?.length ?? 0;
+  const shieldHits = hazards?.shieldHitsLeft ?? 0;
+  const o2 = Math.round(hazards?.oxygenLevel ?? 100);
+  const partnerNames = availableBots
+    .filter((b) => selectedBotIds.includes(b.id))
+    .map((b) => b.name);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-2 backdrop-blur-sm sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="hud-surface flex w-full max-w-5xl flex-col overflow-hidden rounded-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <Navigation className="h-5 w-5 text-sky-300" />
+            <div>
+              <h2 className="font-display text-base font-bold tracking-wide text-white sm:text-lg">
+                BUỒNG LÁI TÀU K-8 · GÓC NHÌN KHÔNG GIAN
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {stage === 'setup'
+                  ? 'Chọn ít nhất 2 AI làm cộng sự (1 lái tàu, 1 bắn đạn) và chọn vai trò của bạn.'
+                  : role === 'pilot'
+                  ? 'WASD / Mũi tên để lái né thiên thạch & đạn · AI cộng sự tự động ngắm bắn!'
+                  : 'Di chuột & Nhấp / Space để bắn tàu địch · AI cộng sự tự động lái né đạn!'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+            <span>Rời ghế lái</span>
+          </button>
+        </div>
+
+        {stage === 'setup' ? (
+          <div className="space-y-4 p-4 sm:p-5">
+            <div>
+              <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <Crosshair className="h-4 w-4 text-amber-300" />
+                Chọn vai trò bạn đảm nhiệm
+              </span>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => setRole('pilot')}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    role === 'pilot'
+                      ? 'border-sky-400 bg-sky-500/20 text-white'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <Navigation className="h-4 w-4 text-sky-300" /> Lái tàu (Pilot)
+                  </div>
+                  <p className="mt-1 text-xs text-slate-300">
+                    Bạn lái tàu K-8 né thiên thạch & đạn địch; AI cộng sự tự động bắn trả.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRole('gunner')}
+                  className={`rounded-xl border p-3 text-left transition ${
+                    role === 'gunner'
+                      ? 'border-amber-400 bg-amber-500/20 text-white'
+                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <Crosshair className="h-4 w-4 text-amber-300" /> Bắn đạn (Gunner)
+                  </div>
+                  <p className="mt-1 text-xs text-slate-300">
+                    Bạn ngắm bắn tàu thù địch & thiên thạch; AI cộng sự tự động lái né.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-2 flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                  <Users className="h-4 w-4 text-emerald-300" />
+                  Chọn cộng sự AI (tối thiểu 2 AI)
+                </span>
+                <span className="font-mono text-emerald-300">
+                  Đã chọn: {selectedBotIds.length}/4
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {availableBots.map((bot) => {
+                  const picked = selectedBotIds.includes(bot.id);
+                  return (
+                    <button
+                      key={bot.id}
+                      type="button"
+                      onClick={() => toggleBot(bot.id)}
+                      className={`rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition ${
+                        picked
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                          : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="truncate">{bot.name}</div>
+                      <div className="text-[10px] font-normal text-slate-400">
+                        {picked ? '✓ Cộng sự buồng lái' : 'Chọn hỗ trợ'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {availableBots.length < 2 && (
+                <p className="mt-2 text-xs text-rose-300">
+                  Cần ít nhất 2 AI còn sống trên tàu để khởi động chế độ lái tàu.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={selectedBotIds.length < 2}
+                onClick={() => setStage('flying')}
+                className="rounded-xl bg-sky-400 px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Bắt đầu xuất kích ({selectedBotIds.length} AI)
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col">
+            {/* Compact top telemetry bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#050a14] px-3 py-1.5 font-mono text-[11px] sm:px-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="flex items-center gap-1 text-sky-300">
+                  <Shield className="h-3.5 w-3.5" /> Khiên: {shieldHits}
+                </span>
+                <span className={`flex items-center gap-1 ${o2 < 45 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                  <Wind className="h-3.5 w-3.5" /> O₂: {o2}%
+                </span>
+                <span className={breachCount > 0 ? 'font-bold text-rose-400' : 'text-slate-400'}>
+                  Vết nứt: {breachCount}
+                </span>
+                <span className="flex items-center gap-1 text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" /> Hạ: {kills} tàu · {rocksCleared} đá
+                </span>
+              </div>
+              <div className="text-slate-300">
+                Quặng +{lootSummary.ore} · TT +{lootSummary.crystals} · Dầu +{lootSummary.oil} · Đạn +{lootSummary.ammo}
+                {partnerNames.length > 0 && ` · AI: ${partnerNames.join(', ')}`}
+              </div>
+            </div>
+
+            <div className="relative bg-[#040812]">
+              <canvas
+                ref={canvasRef}
+                width={ARENA_W}
+                height={ARENA_H}
+                className="block h-auto max-h-[68vh] w-full cursor-crosshair touch-none"
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * ARENA_W;
+                  mouseRef.current.y = ((e.clientY - rect.top) / rect.height) * ARENA_H;
+                }}
+                onMouseDown={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * ARENA_W;
+                  mouseRef.current.y = ((e.clientY - rect.top) / rect.height) * ARENA_H;
+                  mouseRef.current.down = true;
+                }}
+                onMouseUp={() => { mouseRef.current.down = false; }}
+                onMouseLeave={() => { mouseRef.current.down = false; }}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (!t) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  mouseRef.current.x = ((t.clientX - rect.left) / rect.width) * ARENA_W;
+                  mouseRef.current.y = ((t.clientY - rect.top) / rect.height) * ARENA_H;
+                  mouseRef.current.down = true;
+                }}
+                onTouchMove={(e) => {
+                  const t = e.touches[0];
+                  if (!t) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  mouseRef.current.x = ((t.clientX - rect.left) / rect.width) * ARENA_W;
+                  mouseRef.current.y = ((t.clientY - rect.top) / rect.height) * ARENA_H;
+                }}
+                onTouchEnd={() => { mouseRef.current.down = false; }}
+              />
+              {recentNotice && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-lg border border-sky-400/60 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-sky-100">
+                  {recentNotice}
+                </div>
+              )}
+              {breachCount > 0 && (
+                <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border border-rose-400/80 bg-rose-950/92 px-3 py-1.5 text-xs font-bold text-rose-100">
+                  ⚠ Có {breachCount} vết nứt vỏ tàu đang xì O₂ rất nhanh! Hãy rời ghế lái để hàn ngay!
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -8,7 +8,9 @@ import {
   getClosedRoomSet,
 } from '../shared/socialDeduction';
 import { VENTS, findNearestVent, getConnectedVents } from '../shared/vents';
+import { getSleepSpeedMultiplier } from '../shared/dayNight';
 import { getPlayerSpeedMultiplier } from '../shared/enhancements';
+import { HULL_BREACH_WELD_RANGE } from '../shared/shipHazards';
 import { ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import {
   PLAYER_SPEED,
@@ -53,6 +55,7 @@ export interface HudSnapshot {
   nearestBodyToReport: DeadBody | null;
   nearestVentId: string | null;
   nearestVentTargets: { id: string; roomId: RoomId }[];
+  nearestBreachId: string | null;
   selfIsDead: boolean;
 }
 
@@ -129,6 +132,7 @@ export class ShipGameEngine {
   private nearestKillTargetId: string | null = null;
   private nearestKillTargetName: string | null = null;
   private nearestBodyToReport: DeadBody | null = null;
+  private nearestBreachId: string | null = null;
   private nearestVentId: string | null = null;
   private nearestVentTargets: { id: string; roomId: RoomId }[] = [];
   private sprayFx: { x: number; y: number; alpha: number }[] = [];
@@ -464,6 +468,13 @@ export class ShipGameEngine {
     this.hudDirty = true;
   }
 
+  updatePlayerVitals(playerId: string, vitals: PlayerState['vitals']): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.vitals = vitals;
+    this.hudDirty = true;
+  }
+
   setInteractionLocked(locked: boolean): void {
     this.interactionLocked = locked;
     if (locked) {
@@ -627,6 +638,22 @@ export class ShipGameEngine {
       this.hudDirty = true;
     }
 
+    let nextBreachId: string | null = null;
+    if (this.phase === 'playing' && self && !self.isDead && (this.hazards?.hullBreaches?.length ?? 0) > 0) {
+      let bestDist = HULL_BREACH_WELD_RANGE;
+      for (const b of this.hazards?.hullBreaches ?? []) {
+        const d = Math.hypot(b.x - self.x, b.y - self.y);
+        if (d <= bestDist) {
+          bestDist = d;
+          nextBreachId = b.id;
+        }
+      }
+    }
+    if (nextBreachId !== this.nearestBreachId) {
+      this.nearestBreachId = nextBreachId;
+      this.hudDirty = true;
+    }
+
     const killTarget =
       this.phase === 'playing' &&
       self &&
@@ -741,6 +768,7 @@ export class ShipGameEngine {
           nearestBodyToReport: this.nearestBodyToReport,
           nearestVentId: this.nearestVentId,
           nearestVentTargets: this.nearestVentTargets,
+          nearestBreachId: this.nearestBreachId,
           selfIsDead: Boolean(self?.isDead),
         });
       }
@@ -794,6 +822,7 @@ export class ShipGameEngine {
       this.nearestKillTargetId ?? '',
       this.nearestBodyToReport?.id ?? '',
       this.nearestVentId ?? '',
+      this.nearestBreachId ?? '',
       String(list.length),
     ];
     for (let i = 0; i < list.length; i++) {
@@ -847,7 +876,9 @@ export class ShipGameEngine {
     const mag = Math.hypot(ix, iy);
     let vx = 0;
     let vy = 0;
-    const speedMul = getPlayerSpeedMultiplier(self, this.hazards?.upgrades, Date.now());
+    const speedMul =
+      getPlayerSpeedMultiplier(self, this.hazards?.upgrades, Date.now()) *
+      getSleepSpeedMultiplier(self.vitals, this.hazards?.dayClock);
     if (mag > 0.05) {
       const scale = Math.min(1, mag);
       vx = (ix / mag) * PLAYER_SPEED * speedMul * scale;

@@ -25,7 +25,13 @@ export type RoomId =
   | 'comms'
   | 'supply_dock'
   | 'asteroid_collector'
-  | 'ore_refinery';
+  | 'ore_refinery'
+  | 'observatory'
+  | 'sleep_bay'
+  | 'robotics_bay'
+  | 'navigation_archive'
+  | 'water_plant'
+  | 'shuttle_bay';
 
 export interface Rect {
   x: number;
@@ -167,10 +173,10 @@ export const MAX_PLAYERS_PER_ROOM = 16;
 export const PLAYER_RADIUS = 18;
 export const PLAYER_SPEED = 270;
 export const SHIP_SCALE = 1.18;
-export const BASE_WORLD_WIDTH = 4440;
-export const BASE_WORLD_HEIGHT = 3620;
-export const WORLD_WIDTH = 5240;
-export const WORLD_HEIGHT = 4280;
+export const BASE_WORLD_WIDTH = 6040;
+export const BASE_WORLD_HEIGHT = 3300;
+export const WORLD_WIDTH = 7127;
+export const WORLD_HEIGHT = 3894;
 export const CELL_SIZE = 20;
 
 export type ItemType =
@@ -201,6 +207,12 @@ export interface PlayerVitals {
   stamina: number;
   /** Carried antivirus spray charges 0..6 (refilled at bio_lab & medbay) */
   antivirusCharges: number;
+  /** True while resting inside a sleeping room (dorm / sleep_bay) */
+  isSleeping?: boolean;
+  /** Hours slept during the current 24h in-game day (target >= 6h) */
+  sleepHoursToday?: number;
+  /** Accumulated sleep deficit carried across days if < 6h/day */
+  sleepDebtHours?: number;
 }
 
 export interface PlayerState {
@@ -365,7 +377,13 @@ export type RoomMissionType =
   | 'comms_decode'
   | 'receive_supply'
   | 'collect_asteroid'
-  | 'refine_ore';
+  | 'refine_ore'
+  | 'observe_stars'
+  | 'sleep_pod_check'
+  | 'assemble_drone'
+  | 'archive_data'
+  | 'purify_water'
+  | 'shuttle_prep';
 
 export interface RepairStationDef {
   id: string;
@@ -519,6 +537,24 @@ export interface MapPing {
   expiresAt: number;
 }
 
+export type DayNightPhase = 'day' | 'dusk' | 'night' | 'dawn';
+
+export interface DayNightState {
+  dayNumber: number;
+  /** Fractional hour in [0, 24) */
+  hour: number;
+  phase: DayNightPhase;
+}
+
+export interface HullBreach {
+  id: string;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  createdAt: number;
+  source?: 'asteroid' | 'enemy_ship';
+}
+
 export interface OutbreakState {
   active: boolean;
   nests: VirusNest[];
@@ -592,6 +628,16 @@ export interface ShipHazardState {
   upgrades?: ShipUpgrades;
   /** Active tactical map pings shared across crew & AI */
   pings?: MapPing[];
+  /** Active hull cracks draining O2 rapidly until welded shut */
+  hullBreaches?: HullBreach[];
+  /** Repair round number whose fault locations have been revealed via Map Room */
+  faultsRevealedRound?: number;
+  /** Timestamp when a player or AI last scanned the ship map inside map_room */
+  faultsRevealedAt?: number;
+  /** When true, faults stay hidden until scanned at map_room (enabled in live games) */
+  mapScanRequired?: boolean;
+  /** 24-hour day/night shift clock for Tàu K-8 */
+  dayClock?: DayNightState;
   /** Room customization settings chosen by host */
   settings?: RoomSettings;
 }
@@ -624,7 +670,12 @@ export interface ShipEventNotice {
     | 'upgrade_done'
     | 'door_bashed'
     | 'ping_sent'
-    | 'combo_bonus';
+    | 'combo_bonus'
+    | 'hull_breach'
+    | 'breach_welded'
+    | 'helm_loot'
+    | 'helm_hit'
+    | 'map_scanned';
   message: string;
   timestamp: number;
 }
@@ -658,6 +709,15 @@ export type ClientToServerMessage =
   | { type: 'activate_fog'; roomId: RoomId }
   | { type: 'upgrade_ship'; upgrade: keyof ShipUpgrades }
   | { type: 'send_ping'; kind: MapPingKind; roomId: RoomId; x?: number; y?: number }
+  | { type: 'weld_breach'; breachId: string }
+  | { type: 'scan_map' }
+  | {
+      type: 'helm_combat_event';
+      kind: 'enemy_destroyed' | 'asteroid_cleared' | 'ship_hit';
+      loot?: { rawOre?: number; crystals?: number; engineOil?: number; supplyCrates?: number; ammo?: number };
+      score?: number;
+    }
+  | { type: 'toggle_sleep'; sleeping?: boolean }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =

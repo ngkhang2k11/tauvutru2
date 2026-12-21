@@ -3,6 +3,7 @@ import { CctvModal } from './components/CctvModal';
 import { DefeatModal } from './components/DefeatModal';
 import { DoorControlModal } from './components/DoorControlModal';
 import { GameHud } from './components/GameHud';
+import { HelmFlightModal, type HelmCombatEventPayload } from './components/HelmFlightModal';
 import { InventoryModal } from './components/InventoryModal';
 import { MatchEndModal } from './components/MatchEndModal';
 import { MeetingModal } from './components/MeetingModal';
@@ -11,17 +12,20 @@ import { MobileControls } from './components/MobileControls';
 import { RepairMinigameModal } from './components/RepairMinigameModal';
 import { ShipMapModal } from './components/ShipMapModal';
 import { ShipUpgradesModal } from './components/ShipUpgradesModal';
+import { StoryCodexModal } from './components/StoryCodexModal';
 import { TitleScreen } from './components/TitleScreen';
 import { VentTravelModal } from './components/VentTravelModal';
 import { ShipGameEngine, type HudSnapshot } from './game/engine';
 import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
 import { CREW_SPECIALTY_META } from './shared/enhancements';
+import { isSleepRoom } from './shared/dayNight';
 import { getMissionById } from './shared/missions';
 import { normalizeRoomCode } from './shared/physics';
 import { ROUND_CLEAR_BONUS_SEC, formatCountdown, resolveRoundStatus } from './shared/repairs';
 import { getRoomById } from './shared/shipLayout';
 import { createInitialVitals } from './shared/shipHazards';
+import { getBlackBoxLogByRoom, loadUnlockedLogIds, saveUnlockedLogIds } from './shared/storyLore';
 import { getVentById } from './shared/vents';
 import type {
   ChatMessage,
@@ -66,8 +70,12 @@ export default function App() {
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [cctvOpen, setCctvOpen] = useState(false);
   const [upgradesOpen, setUpgradesOpen] = useState(false);
+  const [storyOpen, setStoryOpen] = useState(false);
+  const [unlockedLogIds, setUnlockedLogIds] = useState<string[]>(() => loadUnlockedLogIds());
+  const [hasNewStoryLog, setHasNewStoryLog] = useState(false);
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
   const [ventPanelOpen, setVentPanelOpen] = useState(false);
+  const [helmOpen, setHelmOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [gameMode, setGameMode] = useState<GameMode>('classic');
   const [roomSettings, setRoomSettings] = useState<RoomSettings | null>(null);
@@ -88,6 +96,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const lastRoundStatusRef = useRef<string | null>(null);
   const selfIsDeadRef = useRef(false);
+  const selfIdRef = useRef('local');
 
   const [hud, setHud] = useState<HudSnapshot>({
     phase: 'title',
@@ -105,6 +114,7 @@ export default function App() {
     nearestBodyToReport: null,
     nearestVentId: null,
     nearestVentTargets: [],
+    nearestBreachId: null,
     selfIsDead: false,
   });
 
@@ -156,6 +166,7 @@ export default function App() {
         setUpgradesOpen(false);
         setDoorPanelOpen(false);
         setVentPanelOpen(false);
+        setHelmOpen(false);
         setActiveRepairStationId(null);
         setActiveMissionId(null);
         setRepairRound(null);
@@ -188,6 +199,7 @@ export default function App() {
         setErrorMessage(null);
         setRoomCode(joinedCode);
         setSelfId(myId);
+        selfIdRef.current = myId;
         setGameMode(resolvedMode);
         if (settings) setRoomSettings(settings);
         setChatMessages(chat);
@@ -206,6 +218,7 @@ export default function App() {
         setInventoryOpen(false);
         setDoorPanelOpen(false);
         setVentPanelOpen(false);
+        setHelmOpen(false);
         engineRef.current?.setPlayersFromRoom(myId, players);
         engineRef.current?.setPlayerInventory(myId, me?.inventory ?? []);
         engineRef.current?.setRepairRound(repairs);
@@ -258,11 +271,7 @@ export default function App() {
         setRepairRound(repairs);
         engineRef.current?.setRepairRound(repairs);
 
-        if (lastFixed) {
-          const fixedTask = repairs.tasks.find((t) => t.stationId === lastFixed.stationId);
-          const roomName = getRoomById(fixedTask?.roomId)?.shortName ?? 'trạm';
-          showRepairToast(`${lastFixed.playerName} đã sửa xong ${roomName}!`);
-        }
+        // Skip routine player/AI repair-complete toasts so action buttons stay unobstructed.
 
         if (prevStatus === 'active' && repairs.status === 'completed') {
           sound.playRoundComplete();
@@ -282,7 +291,6 @@ export default function App() {
           if (event.kind === 'shield_block') {
             sound.playShieldBlock();
             engineRef.current?.triggerShieldFlash();
-            showRepairToast(event.message, 'cyan');
           } else if (event.kind === 'asteroid_impact') {
             sound.playHullImpact();
             engineRef.current?.triggerImpactShake();
@@ -318,19 +326,25 @@ export default function App() {
             showRepairToast(event.message, 'rose');
           } else if (event.kind === 'fog_activated') {
             sound.playFogHiss();
-            showRepairToast(event.message, 'cyan');
           } else if (event.kind === 'ping_sent') {
             sound.playPing();
             showRepairToast(event.message, 'sky');
-          } else if (event.kind === 'shield_recharged' || event.kind === 'item_crafted' || event.kind === 'upgrade_done' || event.kind === 'defense_placed') {
-            if (event.kind === 'shield_recharged') {
-              sound.playShieldCharge();
-              engineRef.current?.triggerShieldFlash();
-            }
-            showRepairToast(event.message, 'sky');
-          } else {
-            showRepairToast(event.message, 'emerald');
+          } else if (event.kind === 'shield_recharged') {
+            sound.playShieldCharge();
+            engineRef.current?.triggerShieldFlash();
+          } else if (event.kind === 'hull_breach') {
+            sound.playHullImpact();
+            engineRef.current?.triggerImpactShake();
+            showRepairToast(event.message, 'rose');
+          } else if (event.kind === 'helm_hit') {
+            sound.playHullImpact();
+            engineRef.current?.triggerImpactShake();
+          } else if (event.kind === 'breach_welded') {
+            sound.playShieldCharge();
+          } else if (event.kind === 'map_scanned') {
+            sound.playClick();
           }
+          // Intentionally omit toasts for routine player/AI actions (shooting asteroids, missions, crafting, upgrades, defenses, welding, scanning, etc.)
         }
       },
       onSocialState: (nextSocial) => {
@@ -354,7 +368,9 @@ export default function App() {
           showRepairToast('Vai trò bí mật: PHI HÀNH ĐOÀN. Hoàn thành nhiệm vụ & bảo vệ tàu!', 'emerald');
         }
       },
-      onPlayerVitals: ({ vitals, respawned }) => {
+      onPlayerVitals: ({ playerId, vitals, respawned }) => {
+        engineRef.current?.updatePlayerVitals(playerId, vitals);
+        if (playerId !== selfIdRef.current) return;
         setSelfVitals(vitals);
         if (respawned) {
           engineRef.current?.applyRespawn(respawned.x, respawned.y);
@@ -430,7 +446,7 @@ export default function App() {
   const matchEnd = socialState?.matchEnd ?? null;
   const isDefeated = repairRound?.status === 'failed' && !matchEnd;
 
-  // Lock walking input while map, inventory, door panel, vent panel, repair, mission, meeting, defeat, or match-end modal is open
+  // Lock walking input while map, inventory, door panel, vent panel, helm flight, repair, mission, meeting, defeat, or match-end modal is open
   useEffect(() => {
     engineRef.current?.setInteractionLocked(
       Boolean(activeRepairStationId) ||
@@ -439,13 +455,15 @@ export default function App() {
         inventoryOpen ||
         cctvOpen ||
         upgradesOpen ||
+        storyOpen ||
         doorPanelOpen ||
         ventPanelOpen ||
+        helmOpen ||
         meetingActive ||
         Boolean(matchEnd) ||
         isDefeated
     );
-  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, doorPanelOpen, ventPanelOpen, meetingActive, matchEnd, isDefeated]);
+  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, meetingActive, matchEnd, isDefeated]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -458,6 +476,7 @@ export default function App() {
       setUpgradesOpen(false);
       setDoorPanelOpen(false);
       setVentPanelOpen(false);
+      setHelmOpen(false);
     }
   }, [isDefeated, meetingActive, matchEnd]);
 
@@ -473,11 +492,12 @@ export default function App() {
     }
   }, [activeRepairStationId, repairRound, showRepairToast]);
 
-  // Prevent soft-lock if player dies while a repair/mission modal is open
+  // Prevent soft-lock if player dies while a repair/mission/helm modal is open
   useEffect(() => {
     if (hud.selfIsDead) {
       setActiveRepairStationId(null);
       setActiveMissionId(null);
+      setHelmOpen(false);
     }
   }, [hud.selfIsDead]);
 
@@ -506,7 +526,46 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [phase, repairRound?.roundNumber, repairRound?.status, Boolean(hazards), Boolean(socialState)]);
 
-  // Global keyboard shortcuts (M = map, E = repair, F = mission, G = spray, R = report, Q/C/X = impostor, Esc = close)
+  const handleOpenMap = useCallback(() => {
+    if (mapOpen) {
+      setMapOpen(false);
+      return;
+    }
+    if (hud.currentRoomId !== 'map_room') {
+      showRepairToast('Hãy tới Phòng bản đồ toàn tàu để xem bản đồ & vị trí lỗi!', 'sky');
+      return;
+    }
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendScanMap();
+    setMapOpen(true);
+  }, [mapOpen, hud.currentRoomId, showRepairToast]);
+
+  const handleWeldBreach = useCallback((breachId: string) => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendWeldBreach(breachId);
+  }, []);
+
+  const handleOpenHelmFlight = useCallback(() => {
+    if (hud.currentRoomId !== 'helm' || hud.selfIsDead) return;
+    sound.unlock();
+    sound.playClick();
+    setHelmOpen(true);
+  }, [hud.currentRoomId, hud.selfIsDead]);
+
+  const handleHelmCombatEvent = useCallback((ev: HelmCombatEventPayload) => {
+    netRef.current?.sendHelmCombatEvent(ev.kind, ev.loot, ev.score);
+  }, []);
+
+  const handleToggleSleep = useCallback(() => {
+    if (!isSleepRoom(hud.currentRoomId) && !selfVitals.isSleeping) return;
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendToggleSleep();
+  }, [hud.currentRoomId, selfVitals.isSleeping]);
+
+  // Global keyboard shortcuts (M = map, E = repair, F = mission, G = spray, H = weld, P = helm flight, R = report, Q/C/X = impostor, Esc = close)
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       const tag = (ev.target as HTMLElement | null)?.tagName;
@@ -529,24 +588,51 @@ export default function App() {
           !activeMissionId &&
           !mapOpen &&
           !inventoryOpen &&
+          !cctvOpen &&
+          !upgradesOpen &&
+          !storyOpen &&
           !doorPanelOpen &&
-          !ventPanelOpen;
+          !ventPanelOpen &&
+          !helmOpen;
 
-        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !doorPanelOpen && !ventPanelOpen) {
+        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen) {
           ev.preventDefault();
-          setMapOpen((open) => !open);
-        } else if (key === 'i' && !activeRepairStationId && !activeMissionId && !mapOpen && !cctvOpen && !upgradesOpen && !doorPanelOpen && !ventPanelOpen) {
+          handleOpenMap();
+        } else if (key === 'p' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen) {
+          if (helmOpen) {
+            ev.preventDefault();
+            setHelmOpen(false);
+          } else if (hud.currentRoomId === 'helm' && !hud.selfIsDead) {
+            ev.preventDefault();
+            handleOpenHelmFlight();
+          }
+        } else if (key === 'i' && !activeRepairStationId && !activeMissionId && !mapOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen) {
           ev.preventDefault();
           sound.playClick();
           setInventoryOpen((open) => !open);
-        } else if (key === 'u' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !doorPanelOpen && !ventPanelOpen) {
+        } else if (key === 'u' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen) {
           ev.preventDefault();
           sound.playClick();
           setUpgradesOpen((open) => !open);
-        } else if (key === 'b' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !upgradesOpen && !doorPanelOpen && !ventPanelOpen) {
+        } else if (key === 'b' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen) {
           ev.preventDefault();
           sound.playClick();
           setCctvOpen((open) => !open);
+        } else if (key === 'l' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen) {
+          ev.preventDefault();
+          sound.playClick();
+          setHasNewStoryLog(false);
+          setStoryOpen((open) => !open);
+        } else if (key === 'h' && noOverlay && !hud.selfIsDead) {
+          if (hud.nearestBreachId) {
+            ev.preventDefault();
+            handleWeldBreach(hud.nearestBreachId);
+          }
+        } else if (key === 'z' && noOverlay && !hud.selfIsDead) {
+          if (isSleepRoom(hud.currentRoomId) || selfVitals.isSleeping) {
+            ev.preventDefault();
+            handleToggleSleep();
+          }
         } else if (key === 'e' && noOverlay && !hud.selfIsDead) {
           if (hud.nearestRepairStationId) {
             ev.preventDefault();
@@ -582,10 +668,10 @@ export default function App() {
               netRef.current?.sendKill(hud.nearestKillTargetId);
             }
           }
-        } else if (key === 'c' && !activeRepairStationId && !activeMissionId && !mapOpen && !ventPanelOpen && !hud.selfIsDead && selfRole === 'impostor') {
+        } else if (key === 'c' && !activeRepairStationId && !activeMissionId && !mapOpen && !ventPanelOpen && !helmOpen && !hud.selfIsDead && selfRole === 'impostor') {
           ev.preventDefault();
           setDoorPanelOpen((open) => !open);
-        } else if (key === 'v' && !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !hud.selfIsDead && selfRole === 'impostor') {
+        } else if (key === 'v' && !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !helmOpen && !hud.selfIsDead && selfRole === 'impostor') {
           if (hud.nearestVentId || ventPanelOpen) {
             ev.preventDefault();
             sound.playClick();
@@ -602,8 +688,10 @@ export default function App() {
           setInventoryOpen(false);
           setCctvOpen(false);
           setUpgradesOpen(false);
+          setStoryOpen(false);
           setDoorPanelOpen(false);
           setVentPanelOpen(false);
+          setHelmOpen(false);
           setActiveRepairStationId(null);
           setActiveMissionId(null);
         }
@@ -622,20 +710,41 @@ export default function App() {
     inventoryOpen,
     cctvOpen,
     upgradesOpen,
+    storyOpen,
     doorPanelOpen,
     ventPanelOpen,
+    helmOpen,
     selfRole,
     selfId,
     gameMode,
     socialState,
     hud.selfIsDead,
+    hud.currentRoomId,
+    hud.nearestBreachId,
     hud.nearestRepairStationId,
     hud.nearestMissionId,
     hud.nearestSprayTarget,
     hud.nearestBodyToReport,
     hud.nearestKillTargetId,
     hud.nearestVentId,
+    handleOpenMap,
+    handleOpenHelmFlight,
+    handleWeldBreach,
   ]);
+
+  // Silently unlock black-box lore logs when entering key rooms (no intrusive toast)
+  useEffect(() => {
+    if (phase !== 'playing' || !hud.currentRoomId) return;
+    const log = getBlackBoxLogByRoom(hud.currentRoomId);
+    if (!log) return;
+    setUnlockedLogIds((prev) => {
+      if (prev.includes(log.id)) return prev;
+      const next = [...prev, log.id];
+      saveUnlockedLogIds(next);
+      setHasNewStoryLog(true);
+      return next;
+    });
+  }, [phase, hud.currentRoomId]);
 
   const handleCreateRoom = (name: string, colorId: string, selectedMode: GameMode, settings?: RoomSettings) => {
     sound.unlock();
@@ -675,6 +784,7 @@ export default function App() {
     setUpgradesOpen(false);
     setDoorPanelOpen(false);
     setVentPanelOpen(false);
+    setHelmOpen(false);
     setActiveRepairStationId(null);
     setActiveMissionId(null);
     setRepairRound(null);
@@ -857,6 +967,10 @@ export default function App() {
 
   const activeMission = activeMissionId ? getMissionById(activeMissionId) ?? null : null;
   const nearestMission = hud.nearestMissionId ? getMissionById(hud.nearestMissionId) ?? null : null;
+  const faultsRevealed =
+    !hazards?.mapScanRequired ||
+    !repairRound ||
+    hazards.faultsRevealedRound === repairRound.roundNumber;
 
   const savedName = typeof window !== 'undefined' ? localStorage.getItem('k8_name') || '' : '';
   const savedColor = typeof window !== 'undefined' ? localStorage.getItem('k8_color') || 'sky' : 'sky';
@@ -880,6 +994,13 @@ export default function App() {
           connecting={connecting}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
+          onOpenStory={() => {
+            sound.unlock();
+            sound.playClick();
+            setHasNewStoryLog(false);
+            setStoryOpen(true);
+          }}
+          unlockedLogCount={unlockedLogIds.length}
         />
       )}
 
@@ -911,7 +1032,7 @@ export default function App() {
             toastTone={toastTone}
             muted={muted}
             onToggleMute={handleToggleMute}
-            onOpenMap={() => setMapOpen(true)}
+            onOpenMap={handleOpenMap}
             onZoomIn={() => engineRef.current?.adjustZoom(0.15)}
             onZoomOut={() => engineRef.current?.adjustZoom(-0.15)}
             onSendEmote={handleSendEmote}
@@ -949,9 +1070,31 @@ export default function App() {
               sound.playClick();
               setUpgradesOpen(true);
             }}
+            onOpenStory={() => {
+              sound.unlock();
+              sound.playClick();
+              setHasNewStoryLog(false);
+              setStoryOpen(true);
+            }}
+            hasNewStoryLog={hasNewStoryLog}
+            currentRoomId={hud.currentRoomId}
+            faultsRevealed={faultsRevealed}
+            nearestBreachId={hud.nearestBreachId}
+            onWeldBreach={handleWeldBreach}
+            onOpenHelmFlight={handleOpenHelmFlight}
+            onToggleSleep={handleToggleSleep}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
+
+          <HelmFlightModal
+            open={helmOpen}
+            onClose={() => setHelmOpen(false)}
+            players={hud.players}
+            selfId={selfId}
+            hazards={hazards}
+            onCombatEvent={handleHelmCombatEvent}
+          />
 
           <ShipMapModal
             open={mapOpen}
@@ -1073,6 +1216,12 @@ export default function App() {
           )}
         </>
       )}
+
+      <StoryCodexModal
+        open={storyOpen}
+        onClose={() => setStoryOpen(false)}
+        unlockedLogIds={unlockedLogIds}
+      />
     </main>
   );
 }

@@ -181,6 +181,18 @@ export function MissionModal({
               <ReceiveSupplyMission onSolve={handleSuccess} />
             ) : mission.type === 'refine_ore' ? (
               <RefineOreMission onSolve={handleSuccess} />
+            ) : mission.type === 'observe_stars' ? (
+              <MapScanMission onSolve={handleSuccess} />
+            ) : mission.type === 'sleep_pod_check' ? (
+              <BriefingMission onSolve={handleSuccess} />
+            ) : mission.type === 'assemble_drone' ? (
+              <SortCargoMission onSolve={handleSuccess} />
+            ) : mission.type === 'archive_data' ? (
+              <CommsDecodeMission onSolve={handleSuccess} />
+            ) : mission.type === 'purify_water' ? (
+              <OxygenGardenMission onSolve={handleSuccess} />
+            ) : mission.type === 'shuttle_prep' ? (
+              <CollectAsteroidMission onSolve={handleSuccess} />
             ) : (
               <TurbineTuneMission onSolve={handleSuccess} />
             );

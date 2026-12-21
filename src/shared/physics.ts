@@ -1,4 +1,4 @@
-import { CORRIDORS, DOORWAYS, PROPS, ROOMS } from './shipLayout';
+import { CORRIDORS, DOORWAYS, PROPS, ROOMS, SPAWN_POINTS } from './shipLayout';
 import {
   CELL_SIZE,
   PLAYER_RADIUS,
@@ -167,8 +167,8 @@ export function moveWithCollision(
 export function clampToWalkable(
   x: number,
   y: number,
-  fallbackX = Math.round(2150 * 1.18),
-  fallbackY = Math.round(1450 * 1.18)
+  fallbackX = SPAWN_POINTS[0].x,
+  fallbackY = SPAWN_POINTS[0].y
 ): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return { x: fallbackX, y: fallbackY };

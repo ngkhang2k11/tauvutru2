@@ -40,17 +40,25 @@ import {
   applyMissionResourceDelta,
   applyMissionRewardsToVitals,
   checkMissionResourceCost,
+  computeShieldLayers,
   createInitialHazards,
   createInitialVitals,
   defeatNearestAsteroid,
   maybeSpawnOutbreakNest,
   rechargeShieldLayer,
   revealAllNests,
+  spawnHullBreaches,
   spawnIncomingAsteroid,
   tickOutbreakAndZombies,
   tickPlayerVitals,
   tickShipPower,
+  weldHullBreach,
 } from '../shared/shipHazards';
+import {
+  isSleepRoom,
+  tickDayClock,
+  tickPlayerSleep,
+} from '../shared/dayNight';
 import { SPAWN_POINTS, getRoomById } from '../shared/shipLayout';
 import {
   EMERGENCY_COOLDOWN_SEC,
@@ -250,7 +258,7 @@ export class P2PHostRoom {
       roundNumber: 1,
       count: this.settings.faultsPerRound,
     });
-    this.hazards = createInitialHazards(now, this.gameMode, this.settings);
+    this.hazards = { ...createInitialHazards(now, this.gameMode, this.settings), mapScanRequired: true, faultsRevealedRound: 0 };
     this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
   }
 
@@ -605,7 +613,7 @@ export class P2PHostRoom {
       roundNumber: 1,
       count: this.settings.faultsPerRound,
     });
-    this.hazards = createInitialHazards(now, this.gameMode, this.settings);
+    this.hazards = { ...createInitialHazards(now, this.gameMode, this.settings), mapScanRequired: true, faultsRevealedRound: 0 };
     this.deadBodies = [];
     this.doorLocks = {};
     this.lastVentAt.clear();
@@ -967,6 +975,15 @@ export class P2PHostRoom {
         player.facing = facing;
         player.isMoving = isMoving;
         player.roomId = roomId;
+
+        if (isMoving && player.vitals?.isSleeping) {
+          player.vitals = { ...player.vitals, isSleeping: false };
+          this.transport.broadcast({
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: player.vitals,
+          });
+        }
 
         this.transport.broadcast(
           {
@@ -1626,6 +1643,34 @@ export class P2PHostRoom {
               : `${player.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
             break;
           }
+          case 'observe_stars': {
+            const rev = revealAllNests({ ...hz, crewScore: hz.crewScore + 75 });
+            hz = rev.state;
+            eventMessage = `${player.name} quan sát bầu trời tại Đài thiên văn (+75đ)!`;
+            break;
+          }
+          case 'sleep_pod_check':
+            hz = { ...hz, crewScore: hz.crewScore + 60, oxygenLevel: Math.min(100, hz.oxygenLevel + 4) };
+            eventMessage = `${player.name} kiểm tra khoang ngủ đông (+60đ, +4% O₂)!`;
+            break;
+          case 'assemble_drone':
+            hz = { ...hz, crewScore: hz.crewScore + 80 };
+            eventMessage = `${player.name} lắp ráp robot tại Xưởng cơ khí (+1 Kiện, +3 Đạn)!`;
+            break;
+          case 'archive_data':
+            hz = { ...hz, crewScore: hz.crewScore + 80 };
+            this.repairs = addBonusTime(this.repairs, 8);
+            repairsChanged = true;
+            eventMessage = `${player.name} sao lưu hộp đen (+80đ, +8s)!`;
+            break;
+          case 'purify_water':
+            hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
+            eventMessage = `${player.name} lọc nước sinh khí (+75đ, +14% O₂)!`;
+            break;
+          case 'shuttle_prep':
+            hz = { ...hz, crewScore: hz.crewScore + 85 };
+            eventMessage = `${player.name} hoàn tất chuyến trinh sát con thoi (+2 Quặng, +1 TT)!`;
+            break;
         }
 
         if (combo.bonusScore > 0) {
@@ -1836,6 +1881,142 @@ export class P2PHostRoom {
         void PING_DURATION_MS;
         break;
       }
+
+      case 'weld_breach': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        if (typeof msg.breachId !== 'string') return;
+        const welded = weldHullBreach(this.hazards, player.x, player.y, msg.breachId);
+        if (!welded.ok) {
+          if (!player.isBot) {
+            this.transport.sendTo(player.id, { type: 'error', message: welded.reason });
+          }
+          return;
+        }
+        this.hazards = welded.state;
+        const rn = getRoomById(welded.welded.roomId)?.shortName ?? welded.welded.roomId;
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'breach_welded',
+            message: `${player.name} đã hàn kín vết nứt tại ${rn}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'scan_map': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd) return;
+        if (player.roomId !== 'map_room') return;
+        if (this.hazards.faultsRevealedRound === this.repairs.roundNumber) return;
+        this.hazards = {
+          ...this.hazards,
+          faultsRevealedRound: this.repairs.roundNumber,
+          faultsRevealedAt: now,
+        };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'map_scanned',
+            message: `${player.name} đã quét bản đồ tại Phòng bản đồ — lộ toàn bộ vị trí lỗi!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'toggle_sleep': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        const curV = player.vitals ?? createInitialVitals();
+        const wantSleep = typeof msg.sleeping === 'boolean' ? msg.sleeping : !curV.isSleeping;
+        if (wantSleep && !isSleepRoom(player.roomId)) {
+          if (!player.isBot) {
+            this.transport.sendTo(player.id, {
+              type: 'error',
+              message: 'Hãy vào Phòng ngủ hoặc Khoang ngủ đông để ngủ nghỉ!',
+            });
+          }
+          return;
+        }
+        player.vitals = { ...curV, isSleeping: wantSleep };
+        if (wantSleep) {
+          player.isMoving = false;
+          player.vx = 0;
+          player.vy = 0;
+        }
+        this.transport.broadcast({
+          type: 'player_vitals',
+          playerId: player.id,
+          vitals: player.vitals,
+        });
+        break;
+      }
+
+      case 'helm_combat_event': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        if (msg.kind === 'enemy_destroyed' || msg.kind === 'asteroid_cleared') {
+          const curRes = this.hazards.resources;
+          const loot = msg.loot ?? {};
+          const addScore = Math.max(0, Math.min(250, Math.round(Number(msg.score) || 0)));
+          this.hazards = {
+            ...this.hazards,
+            crewScore: this.hazards.crewScore + addScore,
+            defeatedCount: this.hazards.defeatedCount + (msg.kind === 'asteroid_cleared' ? 1 : 0),
+            ammoCount: Math.min(99, this.hazards.ammoCount + Math.max(0, Math.min(6, loot.ammo ?? 0))),
+            resources: {
+              ...curRes,
+              rawOre: Math.min(99, curRes.rawOre + Math.max(0, Math.min(4, loot.rawOre ?? 0))),
+              crystals: Math.min(99, curRes.crystals + Math.max(0, Math.min(3, loot.crystals ?? 0))),
+              engineOil: Math.min(99, curRes.engineOil + Math.max(0, Math.min(3, loot.engineOil ?? 0))),
+              supplyCrates: Math.min(99, curRes.supplyCrates + Math.max(0, Math.min(3, loot.supplyCrates ?? 0))),
+            },
+          };
+          this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
+        } else if (msg.kind === 'ship_hit') {
+          if (this.hazards.shieldHitsLeft > 0) {
+            const nextHits = Math.max(0, this.hazards.shieldHitsLeft - 1);
+            this.hazards = {
+              ...this.hazards,
+              shieldHitsLeft: nextHits,
+              shieldLayers: computeShieldLayers(nextHits, this.hazards.hitsPerLayer),
+              blockedCount: this.hazards.blockedCount + 1,
+            };
+            this.transport.broadcast({
+              type: 'hazard_state',
+              hazards: this.hazards,
+              event: {
+                id: makeId(),
+                kind: 'shield_block',
+                message: 'Lá chắn đã đỡ đòn tấn công!',
+                timestamp: now,
+              },
+            });
+          } else {
+            const crackCount = 3 + (Math.random() < 0.5 ? 1 : 0);
+            const br = spawnHullBreaches(this.hazards, now, crackCount, 'enemy_ship');
+            this.hazards = { ...br.state, impactCount: br.state.impactCount + 1 };
+            this.transport.broadcast({
+              type: 'hazard_state',
+              hazards: this.hazards,
+              event: {
+                id: makeId(),
+                kind: 'hull_breach',
+                message: `Tàu trúng đạn không khiên! Nứt ${br.spawned.length} chỗ — O₂ đang cạn rất nhanh!`,
+                timestamp: now,
+              },
+            });
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -1932,6 +2113,12 @@ export class P2PHostRoom {
         this.handleMessage(action.botId, { type: 'craft_item', itemType: action.itemType }, now);
       } else if (action.type === 'use_item') {
         this.handleMessage(action.botId, { type: 'use_item', itemId: action.itemId }, now);
+      } else if (action.type === 'weld_breach') {
+        this.handleMessage(action.botId, { type: 'weld_breach', breachId: action.breachId }, now);
+      } else if (action.type === 'scan_map') {
+        this.handleMessage(action.botId, { type: 'scan_map' }, now);
+      } else if (action.type === 'sleep') {
+        this.handleMessage(action.botId, { type: 'toggle_sleep', sleeping: action.sleeping }, now);
       }
     }
   }
@@ -1995,6 +2182,17 @@ export class P2PHostRoom {
     if (Math.round(this.hazards.powerLevel ?? 100) !== prevPowerInt) {
       hzChanged = true;
     }
+
+    const prevPhase = this.hazards.dayClock?.phase;
+    const dayTick = tickDayClock(this.hazards.dayClock, 1);
+    this.hazards = { ...this.hazards, dayClock: dayTick.clock };
+    if (
+      dayTick.dayRolledOver ||
+      dayTick.clock.phase !== prevPhase ||
+      Math.floor(dayTick.clock.hour * 4) % 2 === 0
+    ) {
+      hzChanged = true;
+    }
     if (pwTick.turnedOff) {
       this.transport.broadcast({
         type: 'hazard_state',
@@ -2048,6 +2246,10 @@ export class P2PHostRoom {
         this.hazards = ob.state;
         if (ob.spawnedNest) spawnedOutbreak = true;
       }
+      const crackCount = 3 + (Math.random() < 0.5 ? 1 : 0);
+      const br = spawnHullBreaches(this.hazards, now, crackCount, 'asteroid');
+      this.hazards = br.state;
+      const brCount = br.spawned.length;
       this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
       this.transport.broadcast({
         type: 'hazard_state',
@@ -2056,8 +2258,8 @@ export class P2PHostRoom {
           id: makeId(),
           kind: spawnedOutbreak ? 'outbreak_started' : 'asteroid_impact',
           message: spawnedOutbreak
-            ? `Thiên thạch va vào tàu (+${totalAdded} lỗi) và phát tán Ổ VIRUS! Hãy dò vị trí & xịt kháng virus!`
-            : `Thiên thạch va vào tàu! Phát sinh thêm ${totalAdded} lỗi mới!`,
+            ? `Thiên thạch va vào tàu (+${totalAdded} lỗi, nứt ${brCount} chỗ O₂) và phát tán Ổ VIRUS!`
+            : `Thiên thạch va vào tàu! +${totalAdded} lỗi & nứt ${brCount} chỗ đang xì O₂ rất nhanh!`,
           timestamp: now,
         },
       });
@@ -2310,7 +2512,14 @@ export class P2PHostRoom {
     for (const player of livingPlayers) {
       const curV = player.vitals ?? createInitialVitals();
       const dr = tickPlayerVitals(curV, this.hazards.oxygenLevel, player.isMoving, 1);
-      player.vitals = dr.vitals;
+      const sleptVitals = tickPlayerSleep(
+        dr.vitals,
+        isSleepRoom(player.roomId),
+        1,
+        dayTick.clock,
+        dayTick.dayRolledOver
+      );
+      player.vitals = sleptVitals;
       if (dr.needsRespawn) {
         player.x = MEDBAY_RESPAWN_POINT.x;
         player.y = MEDBAY_RESPAWN_POINT.y;
@@ -2320,7 +2529,7 @@ export class P2PHostRoom {
           this.transport.sendTo(player.id, {
             type: 'player_vitals',
             playerId: player.id,
-            vitals: dr.vitals,
+            vitals: sleptVitals,
             respawned: { ...MEDBAY_RESPAWN_POINT },
           });
         }
@@ -2339,15 +2548,17 @@ export class P2PHostRoom {
           player.id
         );
       } else if (
-        !player.isBot &&
-        (Math.floor(curV.hp) !== Math.floor(dr.vitals.hp) ||
-          Math.floor(curV.hunger) !== Math.floor(dr.vitals.hunger) ||
-          Math.floor(curV.stamina) !== Math.floor(dr.vitals.stamina))
+        Math.floor(curV.hp) !== Math.floor(sleptVitals.hp) ||
+        Math.floor(curV.hunger) !== Math.floor(sleptVitals.hunger) ||
+        Math.floor(curV.stamina) !== Math.floor(sleptVitals.stamina) ||
+        Boolean(curV.isSleeping) !== Boolean(sleptVitals.isSleeping) ||
+        Math.floor((curV.sleepHoursToday ?? 0) * 4) !== Math.floor((sleptVitals.sleepHoursToday ?? 0) * 4) ||
+        Math.floor(curV.sleepDebtHours ?? 0) !== Math.floor(sleptVitals.sleepDebtHours ?? 0)
       ) {
-        this.transport.sendTo(player.id, {
+        this.transport.broadcast({
           type: 'player_vitals',
           playerId: player.id,
-          vitals: dr.vitals,
+          vitals: sleptVitals,
         });
       }
     }

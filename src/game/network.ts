@@ -793,6 +793,26 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'send_ping', kind, roomId, x, y });
   }
 
+  sendWeldBreach(breachId: string): void {
+    this.sendCommand({ type: 'weld_breach', breachId });
+  }
+
+  sendScanMap(): void {
+    this.sendCommand({ type: 'scan_map' });
+  }
+
+  sendHelmCombatEvent(
+    kind: 'enemy_destroyed' | 'asteroid_cleared' | 'ship_hit',
+    loot?: { rawOre?: number; crystals?: number; engineOil?: number; supplyCrates?: number; ammo?: number },
+    score?: number
+  ): void {
+    this.sendCommand({ type: 'helm_combat_event', kind, loot, score });
+  }
+
+  sendToggleSleep(sleeping?: boolean): void {
+    this.sendCommand({ type: 'toggle_sleep', sleeping });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
