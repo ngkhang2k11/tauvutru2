@@ -11,10 +11,20 @@ import { REPAIR_STATION_MAP } from './repairs';
 import { SPRAY_RANGE } from './shipHazards';
 import { ROOMS, getRoomById } from './shipLayout';
 import {
+  KILL_RANGE,
+  REPORT_RANGE,
+  findNearestReportableBody,
+} from './socialDeduction';
+import {
   CELL_SIZE,
   MAX_PLAYERS_PER_ROOM,
   SUIT_COLORS,
+  type DeadBody,
+  type DoorLockEntry,
   type EmoteId,
+  type EmergencySabotageState,
+  type MeetingState,
+  type PlayerRole,
   type PlayerState,
   type RepairRoundState,
   type RoomId,
@@ -22,7 +32,7 @@ import {
 } from './types';
 
 /** Total players (humans + AI) maintained when a room has few real players. */
-export const MIN_CREW_WITH_BOTS = 5;
+export const MIN_CREW_WITH_BOTS = 12;
 /** Delay before a replacement AI joins after a human leaves. */
 export const BOT_REFILL_DELAY_MS = 2500;
 /** Smooth simulation step interval for AI movement/actions. */
@@ -41,11 +51,23 @@ const BOT_NAMES = [
   'An',
   'Tùng',
   'Mai',
+  'Long',
+  'Thảo',
+  'Nam',
+  'Hà',
+  'Quân',
+  'Ngọc',
+  'Bảo',
+  'Dũng',
+  'Khang',
+  'Lan',
+  'Sơn',
+  'Yến',
 ];
 
 const BOT_GREETINGS = [
   'Mình vào hỗ trợ tàu K-8 đây!',
-  'Xin chào cả đội, cần sửa phòng nào nhỉ?',
+  'Xin chào cả đội, chia nhau sửa phòng nhé!',
   'Có mặt! Để mình phụ một tay.',
 ];
 
@@ -66,12 +88,27 @@ const BOT_OUTBREAK_CHAT = [
   'Mình đi lấy thuốc kháng virus xử lý ổ dịch nhé.',
 ];
 
+const BOT_EMERGENCY_CHAT = [
+  'Lỗi khẩn cấp rồi! Mọi người chạy tới xử lý ngay!',
+  'Để mình chạy qua sửa lỗi khẩn cấp!',
+];
+
+const BOT_MEETING_CREW_CHAT = [
+  'Ai vừa ở gần khu vực đó vậy?',
+  'Mọi người đang làm nhiệm vụ ở phòng nào thế?',
+  'Mình thấy hơi nghi ngờ, bỏ phiếu cẩn thận nhé!',
+  'Hồi nãy mình đi sửa trạm suốt mà.',
+];
+
 export type BotGoalKind =
   | 'idle'
   | 'repair'
+  | 'fake_repair'
   | 'mission'
   | 'spray_zombie'
   | 'spray_nest'
+  | 'report_body'
+  | 'hunt'
   | 'patrol';
 
 export interface BotPoint {
@@ -99,6 +136,10 @@ export interface BotBrainState {
   lastProgressX: number;
   lastProgressY: number;
   stuckCount: number;
+  /** Preferred role focus so crew bots naturally divide work across the ship. */
+  specialty: 'repair' | 'defense' | 'support' | 'medical';
+  /** Cooldown for impostor AI sabotage/door actions. */
+  nextSabotageThinkAt: number;
 }
 
 export type BotAction =
@@ -107,7 +148,24 @@ export type BotAction =
   | { type: 'chat'; botId: string; text: string }
   | { type: 'repair_complete'; botId: string; stationId: string }
   | { type: 'mission_complete'; botId: string; missionId: string }
-  | { type: 'spray_antivirus'; botId: string; targetKind: 'nest' | 'zombie'; targetId: string };
+  | { type: 'spray_antivirus'; botId: string; targetKind: 'nest' | 'zombie'; targetId: string }
+  | { type: 'impostor_kill'; botId: string; targetId: string }
+  | { type: 'toggle_door'; botId: string; roomId: RoomId; closed: boolean }
+  | { type: 'trigger_emergency'; botId: string }
+  | { type: 'report_body'; botId: string; bodyId: string }
+  | { type: 'cast_vote'; botId: string; targetId: string };
+
+export interface BotSocialContext {
+  roles: Map<string, PlayerRole>;
+  deadBodies: DeadBody[];
+  doorLocks: Partial<Record<RoomId, DoorLockEntry>>;
+  closedRooms: Set<RoomId>;
+  emergency: EmergencySabotageState | null;
+  emergencyCooldownUntil: number;
+  killCooldowns: Map<string, number>;
+  meeting: MeetingState | null;
+  matchEnded: boolean;
+}
 
 // --- Cached clearance grid for ultra-fast BFS pathfinding ---
 const BOT_PATH_RADIUS = 13;
@@ -205,7 +263,6 @@ export function findShipPath(
   parent[startIdx] = -1;
 
   let found = false;
-  // 4-way movement guarantees bots never clip diagonal corners of furniture or doorways
   while (head < tail) {
     const cur = queue[head++];
     if (cur === goalIdx) {
@@ -251,7 +308,6 @@ export function findShipPath(
 
   if (!found) return [];
 
-  // Reconstruct cell path and compress colinear runs into clean waypoints
   const reversed: BotPoint[] = [];
   let cur = goalIdx;
   let prevDirX = 0;
@@ -316,6 +372,8 @@ export function pickBotIdentity(
   return { name, colorId };
 }
 
+const SPECIALTIES: BotBrainState['specialty'][] = ['repair', 'defense', 'support', 'medical'];
+
 export function createBotBrain(
   id: string,
   x: number,
@@ -325,19 +383,21 @@ export function createBotBrain(
 ): BotBrainState {
   return {
     id,
-    speed: 205 + Math.round(rng() * 48), // Natural human-like speed variance
+    speed: 205 + Math.round(rng() * 48),
     goalKind: 'idle',
     targetId: null,
     targetRoomId: null,
     path: [],
     pathIndex: 0,
     workingUntil: 0,
-    nextThinkAt: now + 400 + Math.round(rng() * 900),
+    nextThinkAt: now + 350 + Math.round(rng() * 900),
     nextEmoteAt: now + 7000 + Math.round(rng() * 9000),
     lastChatAt: now - 15000,
     lastProgressX: x,
     lastProgressY: y,
     stuckCount: 0,
+    specialty: SPECIALTIES[Math.floor(rng() * SPECIALTIES.length)],
+    nextSabotageThinkAt: now + 18000 + Math.round(rng() * 14000),
   };
 }
 
@@ -397,26 +457,158 @@ function setBotGoal(
   return true;
 }
 
+/**
+ * Computes global greedy nearest-unclaimed repair assignments across all living
+ * crew bots so bots split up efficiently without duplicating trips.
+ */
+function buildRepairAssignments(
+  brains: Map<string, BotBrainState>,
+  players: Map<string, PlayerState>,
+  repairs: RepairRoundState,
+  roles: Map<string, PlayerRole> | undefined
+): Map<string, string> {
+  const assignments = new Map<string, string>(); // botId -> stationId
+  if (repairs.status !== 'active') return assignments;
+  const broken = repairs.tasks.filter((t) => !t.fixed);
+  if (broken.length === 0) return assignments;
+
+  const alreadyClaimed = new Set<string>();
+  const idleBots: PlayerState[] = [];
+
+  for (const bot of brains.values()) {
+    const p = players.get(bot.id);
+    if (!p || p.isDead) continue;
+    if ((roles?.get(bot.id) ?? 'crew') === 'impostor') continue;
+    if (bot.goalKind === 'repair' && bot.targetId && broken.some((t) => t.stationId === bot.targetId)) {
+      alreadyClaimed.add(bot.targetId);
+      assignments.set(bot.id, bot.targetId);
+    } else if (bot.goalKind === 'idle') {
+      idleBots.push(p);
+    }
+  }
+
+  const remainingTasks = broken.filter((t) => !alreadyClaimed.has(t.stationId));
+  const pairs: { botId: string; stationId: string; dist: number }[] = [];
+  for (const p of idleBots) {
+    for (const task of remainingTasks) {
+      const st = REPAIR_STATION_MAP.get(task.stationId);
+      if (!st) continue;
+      pairs.push({
+        botId: p.id,
+        stationId: task.stationId,
+        dist: Math.hypot(st.x - p.x, st.y - p.y),
+      });
+    }
+  }
+  pairs.sort((a, b) => a.dist - b.dist);
+
+  const usedBots = new Set<string>();
+  const usedStations = new Set<string>(alreadyClaimed);
+  for (const pair of pairs) {
+    if (usedBots.has(pair.botId) || usedStations.has(pair.stationId)) continue;
+    usedBots.add(pair.botId);
+    usedStations.add(pair.stationId);
+    assignments.set(pair.botId, pair.stationId);
+  }
+  return assignments;
+}
+
+function pickImpostorGoal(
+  bot: BotBrainState,
+  self: PlayerState,
+  players: Map<string, PlayerState>,
+  repairs: RepairRoundState,
+  social: BotSocialContext,
+  now: number,
+  rng: () => number
+): void {
+  const killReadyAt = social.killCooldowns.get(self.id) ?? 0;
+
+  // If kill cooldown is ready or nearly ready, stalk an isolated living crewmate
+  if (now >= killReadyAt - 3000) {
+    const victims: { p: PlayerState; d: number }[] = [];
+    for (const p of players.values()) {
+      if (p.id === self.id || p.isDead) continue;
+      if ((social.roles.get(p.id) ?? 'crew') === 'impostor') continue;
+      victims.push({ p, d: Math.hypot(p.x - self.x, p.y - self.y) });
+    }
+    victims.sort((a, b) => a.d - b.d);
+    if (victims.length > 0) {
+      const target = victims[rng() < 0.7 || victims.length === 1 ? 0 : 1].p;
+      if (setBotGoal(bot, self.x, self.y, 'hunt', target.id, target.roomId, target.x, target.y)) {
+        bot.nextThinkAt = now + 2200;
+        return;
+      }
+    }
+  }
+
+  // Blend in by pretending to fix a broken station (never completes it!)
+  if (repairs.status === 'active' && rng() < 0.55) {
+    const broken = repairs.tasks.filter((t) => !t.fixed);
+    if (broken.length > 0) {
+      const pick = broken[Math.floor(rng() * broken.length)];
+      const st = REPAIR_STATION_MAP.get(pick.stationId);
+      if (st && setBotGoal(bot, self.x, self.y, 'fake_repair', st.id, st.roomId, st.x, st.y)) {
+        return;
+      }
+    }
+  }
+
+  // Patrol ship naturally
+  const room = ROOMS[Math.floor(rng() * ROOMS.length)];
+  if (room) {
+    setBotGoal(bot, self.x, self.y, 'patrol', null, room.id, room.waypointX, room.waypointY);
+  }
+  bot.nextThinkAt = now + 2400;
+}
+
 function pickBestGoal(
   bot: BotBrainState,
   self: PlayerState,
   allBrains: Map<string, BotBrainState>,
+  players: Map<string, PlayerState>,
   repairs: RepairRoundState,
   hazards: ShipHazardState,
+  repairAssignments: Map<string, string>,
+  social: BotSocialContext | undefined,
   now: number,
   rng: () => number,
   actions: BotAction[],
   canBotChat: () => boolean,
   markBotChat: () => void
 ): void {
+  const isImpostor = (social?.roles.get(bot.id) ?? 'crew') === 'impostor';
+  if (isImpostor && social) {
+    pickImpostorGoal(bot, self, players, repairs, social, now, rng);
+    return;
+  }
+
+  // 0. HIGHEST PRIORITY: Active emergency sabotage (60s or impostors win!)
+  if (social?.emergency?.active) {
+    const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
+    if (emSt && !social.closedRooms.has(emSt.roomId)) {
+      if (setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y)) {
+        if (canBotChat() && rng() < 0.35) {
+          markBotChat();
+          actions.push({
+            type: 'chat',
+            botId: bot.id,
+            text: BOT_EMERGENCY_CHAT[Math.floor(rng() * BOT_EMERGENCY_CHAT.length)],
+          });
+        }
+        return;
+      }
+    }
+  }
+
   const vitals = self.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 0 };
 
-  const claimedRepairs = new Set<string>();
   const claimedMissions = new Set<string>();
   const claimedNests = new Set<string>();
   for (const other of allBrains.values()) {
     if (other.id === bot.id) continue;
-    if (other.goalKind === 'repair' && other.targetId) claimedRepairs.add(other.targetId);
+    const otherP = players.get(other.id);
+    if (!otherP || otherP.isDead) continue;
     if (other.goalKind === 'mission' && other.targetId) claimedMissions.add(other.targetId);
     if (other.goalKind === 'spray_nest' && other.targetId) claimedNests.add(other.targetId);
   }
@@ -426,26 +618,24 @@ function pickBestGoal(
     const med = getMissionByRoom('medbay');
     if (med && setBotGoal(bot, self.x, self.y, 'mission', med.id, med.roomId, med.x, med.y)) return;
   }
-  if (vitals.hunger < 40) {
-    const food =
-      rng() < 0.7 ? getMissionByRoom('dining') : getMissionByRoom('hydroponics');
+  if (vitals.hunger < 38) {
+    const food = rng() < 0.7 ? getMissionByRoom('dining') : getMissionByRoom('hydroponics');
     if (food && setBotGoal(bot, self.x, self.y, 'mission', food.id, food.roomId, food.x, food.y)) return;
   }
-  if (vitals.stamina < 28) {
-    const rest =
-      rng() < 0.55 ? getMissionByRoom('dorm') : getMissionByRoom('lounge');
+  if (vitals.stamina < 26) {
+    const rest = rng() < 0.55 ? getMissionByRoom('dorm') : getMissionByRoom('lounge');
     if (rest && setBotGoal(bot, self.x, self.y, 'mission', rest.id, rest.roomId, rest.x, rest.y)) return;
   }
 
-  // 2. Active viral outbreak response (scan -> grab spray -> destroy nests/zombies)
+  // 2. Active viral outbreak response (split scanning, crafting spray, clearing nests)
   if (hazards.outbreak?.active) {
     const unrevealed = hazards.outbreak.nests.some((n) => !n.revealed);
     const revealedNests = hazards.outbreak.nests.filter((n) => n.revealed);
 
-    if (vitals.antivirusCharges <= 0) {
+    if (vitals.antivirusCharges <= 0 && (bot.specialty === 'medical' || rng() < 0.65)) {
       const bio = getMissionByRoom('bio_lab');
       if (bio && setBotGoal(bot, self.x, self.y, 'mission', bio.id, bio.roomId, bio.x, bio.y)) {
-        if (canBotChat() && rng() < 0.35) {
+        if (canBotChat() && rng() < 0.3) {
           markBotChat();
           actions.push({ type: 'chat', botId: bot.id, text: BOT_OUTBREAK_CHAT[1] });
         }
@@ -454,8 +644,7 @@ function pickBestGoal(
     }
 
     if (revealedNests.length > 0 && vitals.antivirusCharges > 0) {
-      const targetNest =
-        revealedNests.find((n) => !claimedNests.has(n.id)) ?? revealedNests[0];
+      const targetNest = revealedNests.find((n) => !claimedNests.has(n.id)) ?? revealedNests[0];
       if (
         setBotGoal(
           bot,
@@ -481,7 +670,7 @@ function pickBestGoal(
         scanMis &&
         setBotGoal(bot, self.x, self.y, 'mission', scanMis.id, scanMis.roomId, scanMis.x, scanMis.y)
       ) {
-        if (canBotChat() && rng() < 0.3) {
+        if (canBotChat() && rng() < 0.25) {
           markBotChat();
           actions.push({ type: 'chat', botId: bot.id, text: BOT_OUTBREAK_CHAT[0] });
         }
@@ -513,8 +702,8 @@ function pickBestGoal(
     }
   }
 
-  // 4. Incoming asteroid defense (shoot or dodge or recharge shields)
-  if (hazards.asteroids.length > 0) {
+  // 4. Incoming asteroid defense (defense-specialty bots prioritize turret/shields/helm)
+  if (hazards.asteroids.length > 0 && (bot.specialty === 'defense' || rng() < 0.55)) {
     const maxHits = hazards.maxShieldLayers * hazards.hitsPerLayer;
     if (hazards.shieldHitsLeft <= 2) {
       const sh = getMissionByRoom('shields');
@@ -535,61 +724,42 @@ function pickBestGoal(
     }
   }
 
-  // 5. Coordinate repairs — pick closest unclaimed unbroken fault!
-  if (repairs.status === 'active') {
-    const broken = repairs.tasks.filter((t) => !t.fixed);
-    if (broken.length > 0) {
-      const unclaimed = broken.filter((t) => !claimedRepairs.has(t.stationId));
-      const pool = unclaimed.length > 0 ? unclaimed : broken;
-
-      // Pick nearest among the top 2 closest so bots look purposeful and varied
-      const ranked = pool
-        .map((t) => {
-          const st = REPAIR_STATION_MAP.get(t.stationId);
-          const dist = st ? Math.hypot(st.x - self.x, st.y - self.y) : Infinity;
-          return { task: t, station: st, dist };
-        })
-        .filter((x) => x.station)
-        .sort((a, b) => a.dist - b.dist);
-
-      const pick = ranked[rng() < 0.78 || ranked.length === 1 ? 0 : 1];
-      if (pick?.station) {
-        if (
-          setBotGoal(
-            bot,
-            self.x,
-            self.y,
-            'repair',
-            pick.task.stationId,
-            pick.task.roomId,
-            pick.station.x,
-            pick.station.y
-          )
-        ) {
-          if (canBotChat() && rng() < 0.22) {
-            const roomName = getRoomById(pick.task.roomId)?.shortName ?? 'trạm';
-            const prefix = BOT_REPAIR_CHAT[Math.floor(rng() * BOT_REPAIR_CHAT.length)];
-            markBotChat();
-            actions.push({ type: 'chat', botId: bot.id, text: `${prefix} ${roomName} nhé.` });
-          }
-          return;
+  // 5. Divided repair assignment (global greedy nearest-unclaimed station!)
+  const assignedStationId = repairAssignments.get(bot.id);
+  if (assignedStationId && repairs.status === 'active') {
+    const st = REPAIR_STATION_MAP.get(assignedStationId);
+    if (st && !social?.closedRooms.has(st.roomId)) {
+      if (setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y)) {
+        if (canBotChat() && rng() < 0.18) {
+          const roomName = getRoomById(st.roomId)?.shortName ?? 'trạm';
+          const prefix = BOT_REPAIR_CHAT[Math.floor(rng() * BOT_REPAIR_CHAT.length)];
+          markBotChat();
+          actions.push({ type: 'chat', botId: bot.id, text: `${prefix} ${roomName} nhé.` });
         }
+        return;
       }
     }
   }
 
-  // 6. Proactive ship maintenance (shields, O2, ammo, coffee)
+  // 6. Specialty-driven ship maintenance so crew bots cover distinct stations
   const maintenanceQueue: RoomId[] = [];
   if (hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer) {
     maintenanceQueue.push('shields');
   }
-  if (hazards.oxygenLevel < 82) maintenanceQueue.push('zen_oxygen', 'hydroponics');
+  if (hazards.oxygenLevel < 85) maintenanceQueue.push('zen_oxygen', 'hydroponics');
   if (hazards.ammoCount < 18) maintenanceQueue.push('armory');
   if (vitals.antivirusCharges < 2) maintenanceQueue.push('bio_lab');
-  maintenanceQueue.push('main_engine', 'electrical', 'map_room', 'lounge', 'gym', 'cargo_bay');
+  if (bot.specialty === 'support') {
+    maintenanceQueue.push('map_room', 'comms', 'cargo_bay', 'main_engine');
+  } else if (bot.specialty === 'medical') {
+    maintenanceQueue.push('medbay', 'bio_lab', 'restroom', 'dining');
+  } else if (bot.specialty === 'defense') {
+    maintenanceQueue.push('turret', 'armory', 'shields', 'helm');
+  } else {
+    maintenanceQueue.push('main_engine', 'electrical', 'aux_engine_1', 'aux_engine_2');
+  }
 
   for (const rid of maintenanceQueue) {
-    if (rng() < 0.35 && rid !== 'shields') continue;
     const m = getMissionByRoom(rid);
     if (m && !claimedMissions.has(m.id)) {
       if (setBotGoal(bot, self.x, self.y, 'mission', m.id, m.roomId, m.x, m.y)) return;
@@ -605,8 +775,61 @@ function pickBestGoal(
 }
 
 /**
- * Advances all AI crewmates in a room by `dtSec` seconds, returning authoritative
- * actions (move, emote, chat, repair_complete, mission_complete, spray_antivirus).
+ * Casts AI votes during an active meeting. Living impostors never vote fellow
+ * impostors; crewmates never vote themselves.
+ */
+export function tickBotMeetingVotes(
+  brains: Map<string, BotBrainState>,
+  players: Map<string, PlayerState>,
+  meeting: MeetingState,
+  roles: Map<string, PlayerRole>,
+  now: number,
+  rng: () => number = Math.random
+): BotAction[] {
+  const actions: BotAction[] = [];
+  const elapsedMs = now - meeting.startedAt;
+  if (elapsedMs < 3500) return actions;
+
+  const living = [...players.values()].filter((p) => !p.isDead);
+  if (living.length < 2) return actions;
+
+  for (const bot of brains.values()) {
+    const self = players.get(bot.id);
+    if (!self || self.isDead) continue;
+    if (meeting.votes[bot.id]) continue;
+
+    // Stagger votes realistically across 3.5s..15s
+    const voteProgress = elapsedMs / 15000;
+    if (rng() > Math.min(0.45, 0.08 + voteProgress * 0.35)) continue;
+
+    const myRole = roles.get(bot.id) ?? 'crew';
+    let candidates = living.filter((p) => p.id !== bot.id);
+    if (myRole === 'impostor') {
+      const nonImpostors = candidates.filter((p) => (roles.get(p.id) ?? 'crew') !== 'impostor');
+      if (nonImpostors.length > 0) candidates = nonImpostors;
+    }
+    if (candidates.length === 0) continue;
+
+    const chosen = candidates[Math.floor(rng() * candidates.length)];
+    actions.push({ type: 'cast_vote', botId: bot.id, targetId: chosen.id });
+
+    // Occasional short meeting discussion message
+    if (now - bot.lastChatAt >= 20000 && rng() < 0.16) {
+      bot.lastChatAt = now;
+      actions.push({
+        type: 'chat',
+        botId: bot.id,
+        text: BOT_MEETING_CREW_CHAT[Math.floor(rng() * BOT_MEETING_CREW_CHAT.length)],
+      });
+    }
+  }
+  return actions;
+}
+
+/**
+ * Advances all AI crewmates & AI impostors in a room by `dtSec` seconds, returning
+ * authoritative actions (move, emote, chat, repair_complete, mission_complete,
+ * spray_antivirus, impostor_kill, toggle_door, trigger_emergency, report_body, cast_vote).
  */
 export function tickCrewBots(
   brains: Map<string, BotBrainState>,
@@ -615,12 +838,21 @@ export function tickCrewBots(
   hazards: ShipHazardState,
   now: number,
   dtSec: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  social?: BotSocialContext
 ): BotAction[] {
   const actions: BotAction[] = [];
-  const clampedDt = Math.max(0.05, Math.min(0.4, dtSec));
 
-  // Throttle ambient bot chat room-wide (max 1 line per ~28s across all bots)
+  if (social?.matchEnded) return actions;
+
+  // During a meeting, nobody walks or kills — bots only discuss and vote!
+  if (social?.meeting?.active) {
+    return tickBotMeetingVotes(brains, players, social.meeting, social.roles, now, rng);
+  }
+
+  const clampedDt = Math.max(0.05, Math.min(0.4, dtSec));
+  const repairAssignments = buildRepairAssignments(brains, players, repairs, social?.roles);
+
   let mostRecentRoomBotChat = 0;
   for (const b of brains.values()) {
     if (b.lastChatAt > mostRecentRoomBotChat) mostRecentRoomBotChat = b.lastChatAt;
@@ -633,11 +865,77 @@ export function tickCrewBots(
 
   for (const bot of brains.values()) {
     const self = players.get(bot.id);
-    if (!self) continue;
+    if (!self || self.isDead) continue;
+
+    const myRole = social?.roles.get(bot.id) ?? 'crew';
+
+    // --- IMPOSTOR AI ACTIONS ---
+    if (myRole === 'impostor' && social) {
+      const killReadyAt = social.killCooldowns.get(bot.id) ?? 0;
+      if (now >= killReadyAt) {
+        // Look for an isolated living crewmate in kill range
+        let bestTarget: PlayerState | null = null;
+        let bestDist = Infinity;
+        for (const p of players.values()) {
+          if (p.id === self.id || p.isDead) continue;
+          if ((social.roles.get(p.id) ?? 'crew') === 'impostor') continue;
+          const d = Math.hypot(p.x - self.x, p.y - self.y);
+          if (d <= KILL_RANGE - 8 && d < bestDist) {
+            bestDist = d;
+            bestTarget = p;
+          }
+        }
+        if (bestTarget) {
+          let nearbyWitnesses = 0;
+          for (const w of players.values()) {
+            if (w.id === self.id || w.id === bestTarget.id || w.isDead) continue;
+            if ((social.roles.get(w.id) ?? 'crew') === 'impostor') continue;
+            if (Math.hypot(w.x - self.x, w.y - self.y) < 360) nearbyWitnesses++;
+          }
+          if (nearbyWitnesses === 0 || (nearbyWitnesses === 1 && rng() < 0.08)) {
+            actions.push({ type: 'impostor_kill', botId: bot.id, targetId: bestTarget.id });
+            bot.goalKind = 'idle';
+            bot.path = [];
+            bot.nextThinkAt = now + 500;
+            // Often close the current room's door briefly to cover escape!
+            if (self.roomId && rng() < 0.6) {
+              const lock = social.doorLocks[self.roomId];
+              if (!lock || now >= lock.cooldownUntil) {
+                actions.push({ type: 'toggle_door', botId: bot.id, roomId: self.roomId, closed: true });
+              }
+            }
+            continue;
+          }
+        }
+      }
+
+      // Occasional strategic emergency sabotage or door lock
+      if (now >= bot.nextSabotageThinkAt) {
+        bot.nextSabotageThinkAt = now + 22000 + Math.round(rng() * 18000);
+        if (!social.emergency?.active && now >= social.emergencyCooldownUntil && rng() < 0.45) {
+          actions.push({ type: 'trigger_emergency', botId: bot.id });
+        } else if (self.roomId && rng() < 0.35) {
+          const lock = social.doorLocks[self.roomId];
+          if (!lock || now >= lock.cooldownUntil) {
+            actions.push({ type: 'toggle_door', botId: bot.id, roomId: self.roomId, closed: true });
+          }
+        }
+      }
+    }
+
+    // --- CREWMATE AI AUTO-REPORT NEARBY BODY ---
+    if (myRole === 'crew' && social && social.deadBodies.length > 0) {
+      const body = findNearestReportableBody(self, social.deadBodies, REPORT_RANGE - 5);
+      if (body && rng() < 0.72) {
+        actions.push({ type: 'report_body', botId: bot.id, bodyId: body.id });
+        return actions;
+      }
+    }
+
     const vitals = self.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 0 };
 
     // Immediate self-defense: spray any zombie within range while carrying antivirus
-    if (hazards.outbreak?.active && vitals.antivirusCharges > 0) {
+    if (hazards.outbreak?.active && vitals.antivirusCharges > 0 && myRole === 'crew') {
       const closeZombie = hazards.outbreak.zombies.find(
         (z) => Math.hypot(z.x - self.x, z.y - self.y) <= SPRAY_RANGE - 10
       );
@@ -669,15 +967,31 @@ export function tickCrewBots(
       }
     }
 
-    // Drop stale repair goal if another teammate already fixed it!
-    if (bot.goalKind === 'repair' && bot.targetId) {
+    // Drop stale repair goal if already fixed
+    if ((bot.goalKind === 'repair' || bot.goalKind === 'fake_repair') && bot.targetId) {
       const task = repairs.tasks.find((t) => t.stationId === bot.targetId && !t.fixed);
-      if (!task || repairs.status !== 'active') {
+      const isEmergencyTarget = social?.emergency?.active && social.emergency.stationId === bot.targetId;
+      if ((!task && !isEmergencyTarget) || (repairs.status !== 'active' && !isEmergencyTarget)) {
         bot.goalKind = 'idle';
         bot.targetId = null;
         bot.workingUntil = 0;
         bot.path = [];
         bot.nextThinkAt = now + 350;
+      }
+    }
+
+    // Drop stale hunt goal if target died or disappeared
+    if (bot.goalKind === 'hunt' && bot.targetId) {
+      const target = players.get(bot.targetId);
+      if (!target || target.isDead) {
+        bot.goalKind = 'idle';
+        bot.targetId = null;
+        bot.path = [];
+        bot.nextThinkAt = now + 400;
+      } else if (now >= bot.nextThinkAt) {
+        // Refresh path toward moving target
+        bot.nextThinkAt = now + 2200;
+        setBotGoal(bot, self.x, self.y, 'hunt', target.id, target.roomId, target.x, target.y);
       }
     }
 
@@ -730,11 +1044,24 @@ export function tickCrewBots(
             bot.nextEmoteAt = now + 9000 + Math.round(rng() * 8000);
             actions.push({ type: 'emote', botId: bot.id, emote: 'ok' });
           }
-        } else if (finishedKind === 'mission' && finishedTarget) {
+        } else if (finishedKind === 'mission' && finishedTarget && myRole === 'crew') {
           actions.push({ type: 'mission_complete', botId: bot.id, missionId: finishedTarget });
         }
+        // Note: 'fake_repair' deliberately does NOT emit repair_complete!
       }
       continue;
+    }
+
+    // Emergency sabotage overrides idle/patrol/mission goals for crew bots immediately
+    if (
+      myRole === 'crew' &&
+      social?.emergency?.active &&
+      bot.targetId !== social.emergency.stationId
+    ) {
+      const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
+      if (emSt) {
+        setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y);
+      }
     }
 
     // Pick a new goal if idle
@@ -743,8 +1070,11 @@ export function tickCrewBots(
         bot,
         self,
         brains,
+        players,
         repairs,
         hazards,
+        repairAssignments,
+        social,
         now,
         rng,
         actions,
@@ -753,7 +1083,7 @@ export function tickCrewBots(
       );
     }
 
-    // Move along BFS waypoints
+    // Move along BFS waypoints (respecting closed room doors!)
     if (bot.pathIndex < bot.path.length) {
       const wp = bot.path[bot.pathIndex];
       const dx = wp.x - self.x;
@@ -769,16 +1099,22 @@ export function tickCrewBots(
       const vx = (dx / dist) * bot.speed;
       const vy = (dy / dist) * bot.speed;
       const facing = Math.atan2(dy, dx);
-      const moved = moveWithCollision(self.x, self.y, (dx / dist) * step, (dy / dist) * step);
+      const moved = moveWithCollision(
+        self.x,
+        self.y,
+        (dx / dist) * step,
+        (dy / dist) * step,
+        undefined,
+        social?.closedRooms
+      );
 
       if (Math.hypot(moved.x - bot.lastProgressX, moved.y - bot.lastProgressY) < 2.5) {
         bot.stuckCount++;
         if (bot.stuckCount >= 6) {
-          // Force repath cleanly
           bot.goalKind = 'idle';
           bot.path = [];
           bot.stuckCount = 0;
-          bot.nextThinkAt = now + 300;
+          bot.nextThinkAt = now + 500;
         }
       } else {
         bot.lastProgressX = moved.x;
@@ -797,10 +1133,9 @@ export function tickCrewBots(
         isMoving: true,
       });
 
-      // Occasional friendly wave when walking past a real player
       if (now >= bot.nextEmoteAt && rng() < 0.04) {
         for (const p of players.values()) {
-          if (p.id === bot.id || p.isBot) continue;
+          if (p.id === bot.id || p.isBot || p.isDead) continue;
           if (Math.hypot(p.x - self.x, p.y - self.y) < 160) {
             bot.nextEmoteAt = now + 14000 + Math.round(rng() * 12000);
             actions.push({ type: 'emote', botId: bot.id, emote: 'wave' });
@@ -826,19 +1161,23 @@ export function tickCrewBots(
     }
 
     if (bot.goalKind === 'repair' && bot.targetId) {
-      // Realistic human puzzle solving time (4.5s – 8.5s)
-      bot.workingUntil = now + 4500 + Math.round(rng() * 4000);
+      bot.workingUntil = now + 4200 + Math.round(rng() * 3500);
       if (now >= bot.nextEmoteAt && rng() < 0.65) {
         bot.nextEmoteAt = now + 10000 + Math.round(rng() * 7000);
         actions.push({ type: 'emote', botId: bot.id, emote: 'wrench' });
       }
+    } else if (bot.goalKind === 'fake_repair' && bot.targetId) {
+      bot.workingUntil = now + 3500 + Math.round(rng() * 3000);
+      if (now >= bot.nextEmoteAt && rng() < 0.45) {
+        bot.nextEmoteAt = now + 11000 + Math.round(rng() * 7000);
+        actions.push({ type: 'emote', botId: bot.id, emote: 'wrench' });
+      }
     } else if (bot.goalKind === 'mission' && bot.targetId) {
       bot.workingUntil = now + 3200 + Math.round(rng() * 2800);
-    } else if (bot.goalKind === 'patrol') {
+    } else if (bot.goalKind === 'patrol' || bot.goalKind === 'hunt') {
       bot.goalKind = 'idle';
-      bot.nextThinkAt = now + 1400 + Math.round(rng() * 2200);
+      bot.nextThinkAt = now + 1200 + Math.round(rng() * 1800);
     } else if (bot.goalKind === 'spray_nest' || bot.goalKind === 'spray_zombie') {
-      // Target moved slightly out of reach — repath quickly
       bot.goalKind = 'idle';
       bot.nextThinkAt = now + 250;
     }
@@ -847,7 +1186,6 @@ export function tickCrewBots(
   return actions;
 }
 
-/** Ensures rooms always keep track of real human room occupancy cleanly. */
 export function getRoomSummary(x: number, y: number): RoomId | null {
   return getRoomAtPoint(x, y);
 }

@@ -14,10 +14,13 @@ import { getMissionById } from '../shared/missions';
 import {
   clampToWalkable,
   getRoomAtPoint,
+  isBlockedByClosedDoor,
   sanitizeChatText,
   sanitizePlayerName,
 } from '../shared/physics';
 import {
+  FAULT_TYPE_META,
+  REPAIR_STATION_MAP,
   addBonusTime,
   createNextRepairRound,
   createRepairRound,
@@ -43,20 +46,72 @@ import {
 } from '../shared/shipHazards';
 import { SPAWN_POINTS, getRoomById } from '../shared/shipLayout';
 import {
+  EMERGENCY_COOLDOWN_SEC,
+  INITIAL_EMERGENCY_COOLDOWN_SEC,
+  INITIAL_KILL_COOLDOWN_SEC,
+  KILL_COOLDOWN_SEC,
+  REPORT_RANGE,
+  allLivingPlayersVoted,
+  applyDoorToggle,
+  assignRoles,
+  buildPublicSocialState,
+  canKillTarget,
+  createDeadBody,
+  createEmergencySabotage,
+  evaluateMatchWinner,
+  getClosedRoomSet,
+  resolveMeetingVotes,
+  startMeetingFromBody,
+  tickDoorLocks,
+} from '../shared/socialDeduction';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
+  PLAYER_RADIUS,
   SUIT_COLORS,
   type ChatMessage,
   type ClientToServerMessage,
+  type DeadBody,
+  type DoorLockEntry,
+  type EjectionResult,
+  type EmergencySabotageState,
   type EmoteId,
+  type MatchEndState,
+  type MeetingState,
+  type PlayerRole,
   type PlayerState,
   type RepairRoundState,
+  type RoomId,
   type ServerToClientMessage,
   type ShipHazardState,
+  type SocialState,
 } from '../shared/types';
 
 const VALID_COLORS = new Set(SUIT_COLORS.map((c) => c.id));
 const VALID_EMOTES = new Set<EmoteId>(EMOTES.map((e) => e.id));
+const VALID_ROOM_IDS = new Set<RoomId>([
+  'helm',
+  'turret',
+  'map_room',
+  'shields',
+  'dining',
+  'lounge',
+  'dorm',
+  'medbay',
+  'restroom',
+  'zen_oxygen',
+  'electrical',
+  'armory',
+  'aux_engine_1',
+  'aux_engine_2',
+  'aux_engine_3',
+  'main_engine',
+  'bio_lab',
+  'cargo_bay',
+  'hydroponics',
+  'gym',
+  'comms',
+]);
 const MAX_CHAT_HISTORY = 40;
 
 function makeId(): string {
@@ -83,9 +138,9 @@ interface RateRecord {
 
 /**
  * Browser-side authoritative room simulation for Host-Authoritative WebRTC P2P.
- * Reuses the exact shared physics, repairs, missions, hazards, and outbreak logic
- * as server.ts so rooms work on static hosts (Vercel, Netlify, GitHub Pages)
- * with zero backend server and zero Firebase write quota usage.
+ * Reuses the exact shared physics, repairs, missions, hazards, outbreak, AI, and
+ * social-deduction logic as server.ts so rooms work on static hosts (Vercel,
+ * Netlify, GitHub Pages) with zero backend server and zero Firebase writes.
  */
 export class P2PHostRoom {
   readonly code: string;
@@ -103,12 +158,25 @@ export class P2PHostRoom {
   private nextBotSpawnAt = 0;
   private botSeq = 0;
 
+  // Social deduction authoritative state (roles stay strictly secret!)
+  private roles = new Map<string, PlayerRole>();
+  private killCooldowns = new Map<string, number>();
+  private deadBodies: DeadBody[] = [];
+  private doorLocks: Partial<Record<RoomId, DoorLockEntry>> = {};
+  private emergency: EmergencySabotageState | null = null;
+  private emergencyCooldownUntil = 0;
+  private meeting: MeetingState | null = null;
+  private lastEjection: EjectionResult | null = null;
+  private matchEnd: MatchEndState | null = null;
+  private rolesAssigned = false;
+
   constructor(code: string, hostId: string, transport: HostRoomTransport, now = Date.now()) {
     this.code = code;
     this.hostId = hostId;
     this.transport = transport;
     this.repairs = createRepairRound(now, { roundNumber: 1 });
     this.hazards = createInitialHazards(now);
+    this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
   }
 
   start(): void {
@@ -133,6 +201,8 @@ export class P2PHostRoom {
     this.botBrains.clear();
     this.players.clear();
     this.rates.clear();
+    this.roles.clear();
+    this.killCooldowns.clear();
   }
 
   getPlayerCount(): number {
@@ -151,6 +221,277 @@ export class P2PHostRoom {
       else humans++;
     }
     return { humans, bots };
+  }
+
+  private getFellowImpostorIds(playerId: string): string[] {
+    if ((this.roles.get(playerId) ?? 'crew') !== 'impostor') return [];
+    const list: string[] = [];
+    for (const [id, role] of this.roles) {
+      if (id !== playerId && role === 'impostor') list.push(id);
+    }
+    return list;
+  }
+
+  private buildSocialForRecipient(recipientId: string): SocialState {
+    const role = this.roles.get(recipientId) ?? 'crew';
+    const recipientCooldowns: Record<string, number> = {};
+    if (role === 'impostor') {
+      const cd = this.killCooldowns.get(recipientId);
+      if (typeof cd === 'number') recipientCooldowns[recipientId] = cd;
+    }
+    return buildPublicSocialState(
+      {
+        deadBodies: this.deadBodies,
+        doorLocks: this.doorLocks,
+        emergency: this.emergency,
+        emergencyCooldownUntil: this.emergencyCooldownUntil,
+        meeting: this.meeting,
+        lastEjection: this.lastEjection,
+        matchEnd: this.matchEnd,
+      },
+      this.players.values(),
+      this.roles,
+      recipientCooldowns
+    );
+  }
+
+  private broadcastSocialState(): void {
+    for (const p of this.players.values()) {
+      if (p.isBot) continue;
+      this.transport.sendTo(p.id, {
+        type: 'social_state',
+        social: this.buildSocialForRecipient(p.id),
+      });
+    }
+  }
+
+  private sendRoleToPlayer(playerId: string): void {
+    const p = this.players.get(playerId);
+    if (!p || p.isBot) return;
+    const role = this.roles.get(playerId) ?? 'crew';
+    this.transport.sendTo(playerId, {
+      type: 'role_assigned',
+      role,
+      fellowImpostorIds: this.getFellowImpostorIds(playerId),
+      killCooldownUntil: role === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
+    });
+  }
+
+  private broadcastRolesToAll(): void {
+    for (const p of this.players.values()) {
+      this.sendRoleToPlayer(p.id);
+    }
+  }
+
+  private assignMatchRoles(now: number): void {
+    const ids = Array.from(this.players.keys());
+    const humanIds = new Set<string>();
+    for (const p of this.players.values()) {
+      if (!p.isBot) humanIds.add(p.id);
+    }
+    this.roles = assignRoles(ids, Math.random, humanIds);
+    this.rolesAssigned = true;
+    this.killCooldowns.clear();
+    for (const [id, role] of this.roles) {
+      if (role === 'impostor') {
+        this.killCooldowns.set(id, now + INITIAL_KILL_COOLDOWN_SEC * 1000);
+      }
+    }
+    this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
+    this.broadcastRolesToAll();
+  }
+
+  private emitSystemChat(text: string, now: number): void {
+    const chatMsg: ChatMessage = {
+      id: makeId(),
+      playerId: 'system',
+      playerName: 'Hệ thống K-8',
+      colorId: 'amber',
+      text: sanitizeChatText(text),
+      timestamp: now,
+    };
+    this.chat.push(chatMsg);
+    if (this.chat.length > MAX_CHAT_HISTORY) {
+      this.chat.shift();
+    }
+    this.transport.broadcast({ type: 'chat_message', message: chatMsg });
+  }
+
+  private emitPlayerChat(sender: PlayerState, text: string, now: number): void {
+    const isGhost = Boolean(sender.isDead);
+    const chatMsg: ChatMessage = {
+      id: makeId(),
+      playerId: sender.id,
+      playerName: sender.name,
+      colorId: sender.colorId,
+      text: sanitizeChatText(text),
+      timestamp: now,
+      ...(isGhost ? { isGhost: true } : {}),
+    };
+
+    if (isGhost) {
+      // Ghost chat is isolated: only dead players can read it!
+      for (const p of this.players.values()) {
+        if (!p.isBot && p.isDead) {
+          this.transport.sendTo(p.id, { type: 'chat_message', message: chatMsg });
+        }
+      }
+      return;
+    }
+
+    this.chat.push(chatMsg);
+    if (this.chat.length > MAX_CHAT_HISTORY) {
+      this.chat.shift();
+    }
+    this.transport.broadcast({ type: 'chat_message', message: chatMsg });
+  }
+
+  private checkAndHandleMatchEnd(now: number, emergencyExpired = false): boolean {
+    if (this.matchEnd) return true;
+    const winner = evaluateMatchWinner(this.players.values(), this.roles, emergencyExpired, now);
+    if (!winner) return false;
+    this.matchEnd = winner;
+    this.meeting = null;
+    this.emergency = null;
+    this.broadcastSocialState();
+    return true;
+  }
+
+  private finishMeeting(now: number): void {
+    if (!this.meeting) return;
+    const meetingDurationMs = Math.max(0, now - this.meeting.startedAt);
+    const result = resolveMeetingVotes(this.meeting, this.players, this.roles, now);
+    this.meeting = null;
+    this.lastEjection = result;
+    this.deadBodies = [];
+
+    // Pause-compensate repair, emergency, and kill timers for meeting duration
+    if (this.repairs.status === 'active') {
+      this.repairs = { ...this.repairs, endsAt: this.repairs.endsAt + meetingDurationMs };
+      this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
+    }
+    if (this.emergency?.active) {
+      this.emergency = { ...this.emergency, endsAt: this.emergency.endsAt + meetingDurationMs };
+    }
+    for (const [id, cd] of this.killCooldowns) {
+      if (cd > now - meetingDurationMs) {
+        this.killCooldowns.set(id, Math.max(cd + meetingDurationMs, now + 8000));
+      } else {
+        this.killCooldowns.set(id, now + 8000);
+      }
+    }
+
+    // Apply ejection (EVEN IF WRONG, top-voted player IS ejected into space!)
+    if (result.ejectedId) {
+      const ejected = this.players.get(result.ejectedId);
+      if (ejected) {
+        ejected.isDead = true;
+        ejected.isMoving = false;
+        ejected.vx = 0;
+        ejected.vy = 0;
+      }
+      const roleNote = result.wasImpostor ? 'là SÁT NHÂN' : 'KHÔNG phải sát nhân';
+      this.emitSystemChat(
+        `${result.ejectedName} đã bị ném ra ngoài không gian (${roleNote}). Còn ${result.remainingImpostors} sát nhân!`,
+        now
+      );
+    } else {
+      this.emitSystemChat('Không có phiếu bầu nào. Không ai bị ném ra ngoài không gian.', now);
+    }
+
+    // Reset living players cleanly around central spine
+    let idx = 0;
+    for (const player of this.players.values()) {
+      const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+      idx++;
+      player.x = spawn.x;
+      player.y = spawn.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.isMoving = false;
+      player.roomId = getRoomAtPoint(spawn.x, spawn.y);
+      this.resetBotBrain(player.id, spawn.x, spawn.y, now);
+      if (!player.isBot) {
+        this.transport.sendTo(player.id, {
+          type: 'player_vitals',
+          playerId: player.id,
+          vitals: player.vitals ?? createInitialVitals(),
+          respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+        });
+      }
+      this.transport.broadcast(
+        {
+          type: 'player_moved',
+          playerId: player.id,
+          x: spawn.x,
+          y: spawn.y,
+          vx: 0,
+          vy: 0,
+          facing: 0,
+          isMoving: false,
+          roomId: player.roomId,
+        },
+        player.id
+      );
+    }
+
+    if (!this.checkAndHandleMatchEnd(now, false)) {
+      this.broadcastSocialState();
+    }
+  }
+
+  private performFullRestart(now: number): void {
+    this.repairs = createRepairRound(now, { roundNumber: 1 });
+    this.hazards = createInitialHazards(now);
+    this.deadBodies = [];
+    this.doorLocks = {};
+    this.emergency = null;
+    this.meeting = null;
+    this.lastEjection = null;
+    this.matchEnd = null;
+    this.chat = [];
+
+    let idx = 0;
+    for (const player of this.players.values()) {
+      const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+      idx++;
+      player.x = spawn.x;
+      player.y = spawn.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.isMoving = false;
+      player.isDead = false;
+      player.roomId = getRoomAtPoint(spawn.x, spawn.y);
+      player.vitals = createInitialVitals();
+      this.resetBotBrain(player.id, spawn.x, spawn.y, now);
+      if (!player.isBot) {
+        this.transport.sendTo(player.id, {
+          type: 'player_vitals',
+          playerId: player.id,
+          vitals: player.vitals,
+          respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+        });
+      }
+      this.transport.broadcast(
+        {
+          type: 'player_moved',
+          playerId: player.id,
+          x: spawn.x,
+          y: spawn.y,
+          vx: 0,
+          vy: 0,
+          facing: 0,
+          isMoving: false,
+          roomId: player.roomId,
+        },
+        player.id
+      );
+    }
+
+    this.assignMatchRoles(now);
+    this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
+    this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
+    this.broadcastSocialState();
   }
 
   private pickOpenSpawnIndex(): number {
@@ -186,49 +527,44 @@ export class P2PHostRoom {
       isMoving: false,
       linkMode: 'local',
       isBot: true,
+      isDead: false,
       vitals: createInitialVitals(),
     };
 
     this.players.set(botId, botState);
+    this.roles.set(botId, 'crew');
     this.botBrains.set(botId, createBotBrain(botId, spawn.x, spawn.y, now));
     this.transport.broadcast({ type: 'player_joined', player: botState });
 
     if (announce) {
-      this.emitBotChat(botState, pickRandomGreeting(), now);
+      this.emitPlayerChat(botState, pickRandomGreeting(), now);
     }
     return botState;
   }
 
-  private emitBotChat(bot: PlayerState, text: string, now: number): void {
-    const chatMsg: ChatMessage = {
-      id: makeId(),
-      playerId: bot.id,
-      playerName: bot.name,
-      colorId: bot.colorId,
-      text: sanitizeChatText(text),
-      timestamp: now,
-    };
-    this.chat.push(chatMsg);
-    if (this.chat.length > MAX_CHAT_HISTORY) {
-      this.chat.shift();
-    }
-    this.transport.broadcast({ type: 'chat_message', message: chatMsg });
-  }
-
-  private yieldBotsForIncomingHuman(now: number): void {
+  /**
+   * Yields excess AI bots when a real human joins. If a yielded bot held the
+   * secret 'impostor' role, returns 'impostor' so the joining human inherits it
+   * seamlessly and room role balance stays intact.
+   */
+  private yieldBotsForIncomingHuman(now: number): PlayerRole {
     const { humans, bots } = this.getCounts();
     const yieldCount = howManyBotsShouldYield(humans, bots);
-    if (yieldCount <= 0) return;
+    if (yieldCount <= 0) return 'crew';
 
+    let inheritedRole: PlayerRole = 'crew';
     const botIds = Array.from(this.botBrains.keys());
     for (let i = 0; i < yieldCount && i < botIds.length; i++) {
       const botId = botIds[botIds.length - 1 - i];
+      const botRole = this.roles.get(botId) ?? 'crew';
+      if (botRole === 'impostor') inheritedRole = 'impostor';
       const bot = this.players.get(botId);
-      if (bot) {
-        this.emitBotChat(bot, pickRandomYieldMessage(), now);
+      if (bot && !bot.isDead) {
+        this.emitPlayerChat(bot, pickRandomYieldMessage(), now);
       }
-      this.removePlayer(botId);
+      this.removePlayer(botId, true);
     }
+    return inheritedRole;
   }
 
   private ensureInitialBots(now: number): void {
@@ -246,9 +582,9 @@ export class P2PHostRoom {
 
   addPlayer(playerId: string, rawName: unknown, rawColor: unknown, isHost: boolean): boolean {
     if (this.players.has(playerId)) {
-      // Idempotent reconnect snapshot
       const existing = this.players.get(playerId)!;
       this.repairs = resolveRoundStatus(this.repairs, Date.now());
+      const role = this.roles.get(playerId) ?? 'crew';
       this.transport.sendTo(playerId, {
         type: 'room_joined',
         roomCode: this.code,
@@ -257,14 +593,17 @@ export class P2PHostRoom {
         chat: this.chat.slice(-MAX_CHAT_HISTORY),
         repairs: this.repairs,
         hazards: this.hazards,
+        social: this.buildSocialForRecipient(playerId),
+        role,
+        fellowImpostorIds: this.getFellowImpostorIds(playerId),
+        killCooldownUntil: role === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
         isHost,
       });
       return true;
     }
 
     const now = Date.now();
-    // Make room immediately by asking AI bots to leave when a real player joins
-    this.yieldBotsForIncomingHuman(now);
+    const inheritedRole = this.yieldBotsForIncomingHuman(now);
 
     if (this.players.size >= MAX_PLAYERS_PER_ROOM) {
       this.transport.sendTo(playerId, {
@@ -293,18 +632,28 @@ export class P2PHostRoom {
       isMoving: false,
       linkMode: isHost ? 'local' : 'p2p',
       isBot: false,
+      isDead: false,
       vitals: createInitialVitals(),
     };
 
     this.players.set(playerId, playerState);
     this.rates.set(playerId, { lastMsgTime: now, msgCount: 0 });
+    this.roles.set(playerId, inheritedRole);
+    if (inheritedRole === 'impostor') {
+      this.killCooldowns.set(playerId, now + INITIAL_KILL_COOLDOWN_SEC * 1000);
+    }
+
     this.repairs = resolveRoundStatus(this.repairs, now);
 
-    // If the host just opened a room with few real players, populate smart AI crewmates right away
+    // Host populates initial smart AI crewmates and assigns 1–2 secret impostors right away
     if (isHost && this.botBrains.size === 0) {
       this.ensureInitialBots(now);
     }
+    if (!this.rolesAssigned && this.players.size >= 2) {
+      this.assignMatchRoles(now);
+    }
 
+    const myRole = this.roles.get(playerId) ?? 'crew';
     this.transport.sendTo(playerId, {
       type: 'room_joined',
       roomCode: this.code,
@@ -313,19 +662,30 @@ export class P2PHostRoom {
       chat: this.chat.slice(-MAX_CHAT_HISTORY),
       repairs: this.repairs,
       hazards: this.hazards,
+      social: this.buildSocialForRecipient(playerId),
+      role: myRole,
+      fellowImpostorIds: this.getFellowImpostorIds(playerId),
+      killCooldownUntil: myRole === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
       isHost,
     });
 
     this.transport.broadcast({ type: 'player_joined', player: playerState }, playerId);
+    if (inheritedRole === 'impostor') {
+      // Refresh fellow impostors' list with the new player's ID
+      this.broadcastRolesToAll();
+    }
+    this.broadcastSocialState();
     return true;
   }
 
-  removePlayer(playerId: string): void {
+  removePlayer(playerId: string, silentYield = false): void {
     const removed = this.players.get(playerId);
     if (!removed) return;
     this.players.delete(playerId);
     this.rates.delete(playerId);
     this.botBrains.delete(playerId);
+    this.roles.delete(playerId);
+    this.killCooldowns.delete(playerId);
     this.transport.broadcast({ type: 'player_left', playerId });
 
     if (!removed.isBot) {
@@ -334,17 +694,22 @@ export class P2PHostRoom {
         for (const botId of Array.from(this.botBrains.keys())) {
           this.players.delete(botId);
           this.botBrains.delete(botId);
+          this.roles.delete(botId);
         }
       } else if (howManyBotsToAdd(humans, bots) > 0) {
         this.nextBotSpawnAt = Date.now() + BOT_REFILL_DELAY_MS;
       }
+    }
+
+    if (!silentYield && this.players.size > 0 && !this.matchEnd) {
+      this.checkAndHandleMatchEnd(Date.now(), false);
+      this.broadcastSocialState();
     }
   }
 
   handleMessage(senderId: string, msg: ClientToServerMessage, now = Date.now()): void {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
-    // Rate limit per human peer (max 90 msgs/sec)
     if (!this.botBrains.has(senderId)) {
       const rate = this.rates.get(senderId) ?? { lastMsgTime: now, msgCount: 0 };
       if (now - rate.lastMsgTime > 1000) {
@@ -370,8 +735,15 @@ export class P2PHostRoom {
       case 'move': {
         const player = this.players.get(senderId);
         if (!player) return;
+        if (this.meeting?.active && !player.isDead) return;
 
         const clamped = clampToWalkable(Number(msg.x), Number(msg.y), player.x, player.y);
+        // Living players cannot pass through locked doors; ghosts phase right through!
+        const closedRooms = getClosedRoomSet(this.doorLocks, now);
+        if (!player.isDead && isBlockedByClosedDoor(clamped.x, clamped.y, PLAYER_RADIUS, closedRooms)) {
+          return;
+        }
+
         const vx = Number.isFinite(msg.vx) ? Math.max(-500, Math.min(500, Number(msg.vx))) : 0;
         const vy = Number.isFinite(msg.vy) ? Math.max(-500, Math.min(500, Number(msg.vy))) : 0;
         const facing = Number.isFinite(msg.facing) ? Number(msg.facing) : player.facing;
@@ -405,7 +777,7 @@ export class P2PHostRoom {
 
       case 'emote': {
         const player = this.players.get(senderId);
-        if (!player) return;
+        if (!player || player.isDead) return;
         if (typeof msg.emote !== 'string' || !VALID_EMOTES.has(msg.emote)) return;
 
         const emoteUntil = now + 2600;
@@ -426,20 +798,7 @@ export class P2PHostRoom {
         if (!player) return;
         const text = sanitizeChatText(typeof msg.text === 'string' ? msg.text : '');
         if (!text) return;
-
-        const chatMsg: ChatMessage = {
-          id: makeId(),
-          playerId: senderId,
-          playerName: player.name,
-          colorId: player.colorId,
-          text,
-          timestamp: now,
-        };
-        this.chat.push(chatMsg);
-        if (this.chat.length > MAX_CHAT_HISTORY) {
-          this.chat.shift();
-        }
-        this.transport.broadcast({ type: 'chat_message', message: chatMsg });
+        this.emitPlayerChat(player, text, now);
         break;
       }
 
@@ -459,15 +818,25 @@ export class P2PHostRoom {
 
       case 'repair_complete': {
         const player = this.players.get(senderId);
-        if (!player) return;
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
         if (typeof msg.stationId !== 'string' || msg.stationId.length === 0 || msg.stationId.length > 40) {
           return;
         }
 
         const prevStatus = this.repairs.status;
         if (prevStatus === 'failed') return;
+
+        const wasEmergencyTarget =
+          this.emergency?.active && this.emergency.stationId === msg.stationId;
         const res = markStationRepaired(this.repairs, msg.stationId, player.name, now);
         this.repairs = res.round;
+
+        if (wasEmergencyTarget) {
+          this.emergency = null;
+          this.emitSystemChat(`${player.name} đã khắc phục thành công lỗi khẩn cấp!`, now);
+          this.broadcastSocialState();
+        }
+
         if (res.changed) {
           this.transport.broadcast({
             type: 'repair_state',
@@ -483,52 +852,159 @@ export class P2PHostRoom {
       case 'repair_start_round': {
         if (!this.players.has(senderId)) return;
         this.repairs = resolveRoundStatus(this.repairs, now);
-        // Only allow manual restart after defeat; completed rounds auto-start after 10s
         if (this.repairs.status !== 'failed') return;
+        this.performFullRestart(now);
+        break;
+      }
 
-        this.repairs = createRepairRound(now, { roundNumber: 1 });
-        this.hazards = createInitialHazards(now);
-        let idx = 0;
-        for (const player of this.players.values()) {
-          const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
-          idx++;
-          player.x = spawn.x;
-          player.y = spawn.y;
-          player.vx = 0;
-          player.vy = 0;
-          player.isMoving = false;
-          player.roomId = getRoomAtPoint(spawn.x, spawn.y);
-          player.vitals = createInitialVitals();
-          this.resetBotBrain(player.id, spawn.x, spawn.y, now);
-          this.transport.sendTo(player.id, {
-            type: 'player_vitals',
-            playerId: player.id,
-            vitals: player.vitals,
-            respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
-          });
-          this.transport.broadcast(
-            {
-              type: 'player_moved',
-              playerId: player.id,
-              x: spawn.x,
-              y: spawn.y,
-              vx: 0,
-              vy: 0,
-              facing: 0,
-              isMoving: false,
-              roomId: player.roomId,
-            },
-            player.id
-          );
+      case 'restart_match': {
+        if (!this.players.has(senderId)) return;
+        if (!this.matchEnd && this.repairs.status !== 'failed') return;
+        this.performFullRestart(now);
+        break;
+      }
+
+      case 'impostor_kill': {
+        const killer = this.players.get(senderId);
+        const target = typeof msg.targetId === 'string' ? this.players.get(msg.targetId) : undefined;
+        if (!killer || !target) return;
+        const cd = this.killCooldowns.get(senderId) ?? 0;
+        if (!canKillTarget(killer, target, this.roles, cd, now, Boolean(this.meeting?.active), Boolean(this.matchEnd))) {
+          return;
         }
-        this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
-        this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
+        target.isDead = true;
+        target.isMoving = false;
+        target.vx = 0;
+        target.vy = 0;
+        this.deadBodies.push(createDeadBody(target, now, Math.random().toString(36).slice(2, 6)));
+        this.killCooldowns.set(senderId, now + KILL_COOLDOWN_SEC * 1000);
+
+        if (!this.checkAndHandleMatchEnd(now, false)) {
+          this.broadcastSocialState();
+        }
+        break;
+      }
+
+      case 'toggle_door': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        if ((this.roles.get(senderId) ?? 'crew') !== 'impostor') return;
+        if (typeof msg.roomId !== 'string' || !VALID_ROOM_IDS.has(msg.roomId as RoomId)) return;
+
+        const res = applyDoorToggle(this.doorLocks, msg.roomId as RoomId, Boolean(msg.closed), now);
+        if (!res.ok) {
+          if (!player.isBot && res.reason) {
+            this.transport.sendTo(senderId, { type: 'error', message: res.reason });
+          }
+          return;
+        }
+        this.broadcastSocialState();
+        break;
+      }
+
+      case 'trigger_emergency': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        if ((this.roles.get(senderId) ?? 'crew') !== 'impostor') return;
+        if (this.emergency?.active) {
+          if (!player.isBot) {
+            this.transport.sendTo(senderId, { type: 'error', message: 'Đang có lỗi khẩn cấp khác!' });
+          }
+          return;
+        }
+        if (now < this.emergencyCooldownUntil) {
+          if (!player.isBot) {
+            const wait = Math.ceil((this.emergencyCooldownUntil - now) / 1000);
+            this.transport.sendTo(senderId, { type: 'error', message: `Lỗi khẩn cấp đang hồi chiêu (${wait}s).` });
+          }
+          return;
+        }
+
+        const brokenIds = new Set(this.repairs.tasks.filter((t) => !t.fixed).map((t) => t.stationId));
+        const em = createEmergencySabotage(now, brokenIds);
+        this.emergency = em;
+        this.emergencyCooldownUntil = now + EMERGENCY_COOLDOWN_SEC * 1000;
+
+        // Ensure the emergency station is actively repairable inside the round!
+        const hasUnbroken = this.repairs.tasks.some((t) => t.stationId === em.stationId && !t.fixed);
+        if (!hasUnbroken) {
+          const st = REPAIR_STATION_MAP.get(em.stationId);
+          if (st) {
+            const kept = this.repairs.tasks.filter((t) => t.stationId !== em.stationId);
+            const taskType = st.defaultType;
+            this.repairs = {
+              ...this.repairs,
+              status: 'active',
+              completedAt: undefined,
+              nextRoundAt: undefined,
+              savedRemainingMs: undefined,
+              tasks: [
+                ...kept,
+                {
+                  stationId: st.id,
+                  roomId: st.roomId,
+                  type: taskType,
+                  title: `KHẨN CẤP · ${FAULT_TYPE_META[taskType].name}`,
+                  fixed: false,
+                  seed: Math.floor(Math.random() * 999999) + 77,
+                },
+              ],
+            };
+            this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
+          }
+        }
+        this.emitSystemChat(`CẢNH BÁO! ${em.label}. Phải sửa trong 60 giây!`, now);
+        this.broadcastSocialState();
+        break;
+      }
+
+      case 'report_body': {
+        const reporter = this.players.get(senderId);
+        if (!reporter || reporter.isDead || this.matchEnd || this.meeting?.active) return;
+        const body = this.deadBodies.find((b) => b.id === msg.bodyId);
+        if (!body) return;
+        if (Math.hypot(reporter.x - body.x, reporter.y - body.y) > REPORT_RANGE + 20) return;
+
+        this.meeting = startMeetingFromBody(reporter, body, now);
+        this.deadBodies = [];
+        // Stop movement for everyone
+        for (const p of this.players.values()) {
+          p.isMoving = false;
+          p.vx = 0;
+          p.vy = 0;
+        }
+        this.emitSystemChat(
+          `${reporter.name} đã báo cáo phát hiện xác của ${body.victimName}! Cả đội họp bỏ phiếu!`,
+          now
+        );
+        this.broadcastSocialState();
+        break;
+      }
+
+      case 'cast_vote': {
+        const voter = this.players.get(senderId);
+        if (!voter || voter.isDead || this.matchEnd || !this.meeting?.active) return;
+        if (typeof msg.targetId !== 'string') return;
+        const target = this.players.get(msg.targetId);
+        if (!target || target.isDead) return;
+        if (this.meeting.votes[senderId]) return;
+
+        this.meeting = {
+          ...this.meeting,
+          votes: { ...this.meeting.votes, [senderId]: msg.targetId },
+        };
+
+        if (allLivingPlayersVoted(this.meeting, this.players.values())) {
+          this.finishMeeting(now);
+        } else {
+          this.broadcastSocialState();
+        }
         break;
       }
 
       case 'mission_complete': {
         const player = this.players.get(senderId);
-        if (!player) return;
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
         if (this.repairs.status === 'failed') return;
         if (typeof msg.missionId !== 'string') return;
         const mission = getMissionById(msg.missionId);
@@ -547,11 +1023,13 @@ export class P2PHostRoom {
         const currentVitals = player.vitals ?? createInitialVitals();
         const updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
         player.vitals = updatedVitals;
-        this.transport.sendTo(player.id, {
-          type: 'player_vitals',
-          playerId: player.id,
-          vitals: updatedVitals,
-        });
+        if (!player.isBot) {
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: updatedVitals,
+          });
+        }
 
         switch (mission.type) {
           case 'recharge_shield':
@@ -589,19 +1067,11 @@ export class P2PHostRoom {
             eventMessage = `${player.name} nấu xong bữa nóng (hồi độ no, máu, thể lực)!`;
             break;
           case 'heal':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 90,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 6),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 6) };
             eventMessage = `${player.name} sơ cứu & nhận thuốc kháng virus (+6% O₂)!`;
             break;
           case 'oxygen_garden':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 75,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 16),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 16) };
             eventMessage = `${player.name} tạo thêm ô xi từ Phòng thiên (+16% O₂)!`;
             break;
           case 'ammo_reload':
@@ -609,21 +1079,13 @@ export class P2PHostRoom {
             eventMessage = `${player.name} nạp thêm 12 đạn cho ụ pháo!`;
             break;
           case 'reactor_boost':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 90,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 8),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
             this.repairs = addBonusTime(this.repairs, 10);
             repairsChanged = true;
             eventMessage = `${player.name} tăng áp lò phản ứng (+10s, +8% O₂)!`;
             break;
           case 'power_balance':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 80,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 8),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
             eventMessage = `${player.name} cân bằng nguồn điện (+8% O₂)!`;
             break;
           case 'map_scan': {
@@ -636,11 +1098,7 @@ export class P2PHostRoom {
             break;
           }
           case 'sanitize':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 70,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 8),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 70, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
             eventMessage = `${player.name} khử khuẩn xong (+15 Máu, +8% O₂)!`;
             break;
           case 'rest_briefing':
@@ -652,11 +1110,7 @@ export class P2PHostRoom {
             eventMessage = `${player.name} pha cà phê hồi thể lực & độ no!`;
             break;
           case 'turbine_tune':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 75,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 6),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 6) };
             break;
           case 'craft_antivirus': {
             const rev = revealAllNests({ ...hz, crewScore: hz.crewScore + 85 });
@@ -669,11 +1123,7 @@ export class P2PHostRoom {
             eventMessage = `${player.name} phân loại hàng tiếp tế (+8 đạn, +1 thuốc, +20 độ no)!`;
             break;
           case 'hydro_harvest':
-            hz = {
-              ...hz,
-              crewScore: hz.crewScore + 80,
-              oxygenLevel: Math.min(100, hz.oxygenLevel + 14),
-            };
+            hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
             eventMessage = `${player.name} thu hoạch rau thủy canh (+32 độ no, +14% O₂)!`;
             break;
           case 'gym_workout':
@@ -700,19 +1150,14 @@ export class P2PHostRoom {
         this.transport.broadcast({
           type: 'hazard_state',
           hazards: this.hazards,
-          event: {
-            id: makeId(),
-            kind: eventKind,
-            message: eventMessage,
-            timestamp: now,
-          },
+          event: { id: makeId(), kind: eventKind, message: eventMessage, timestamp: now },
         });
         break;
       }
 
       case 'spray_antivirus': {
         const player = this.players.get(senderId);
-        if (!player) return;
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
         if (this.repairs.status === 'failed') return;
         const targetKind =
           msg.targetKind === 'nest' ? 'nest' : msg.targetKind === 'zombie' ? 'zombie' : null;
@@ -733,11 +1178,13 @@ export class P2PHostRoom {
         this.hazards = res.state;
         const nextVitals = { ...vitals, antivirusCharges: Math.max(0, vitals.antivirusCharges - 1) };
         player.vitals = nextVitals;
-        this.transport.sendTo(player.id, {
-          type: 'player_vitals',
-          playerId: player.id,
-          vitals: nextVitals,
-        });
+        if (!player.isBot) {
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: nextVitals,
+          });
+        }
 
         const roomLabel = res.roomId ? getRoomById(res.roomId)?.shortName ?? res.roomId : '';
         let kind: 'nest_damaged' | 'nest_destroyed' | 'outbreak_cleared' | 'mission_done' = 'mission_done';
@@ -759,18 +1206,13 @@ export class P2PHostRoom {
         this.transport.broadcast({
           type: 'hazard_state',
           hazards: this.hazards,
-          event: {
-            id: makeId(),
-            kind,
-            message,
-            timestamp: now,
-          },
+          event: { id: makeId(), kind, message, timestamp: now },
         });
         break;
       }
 
       case 'trigger_asteroid': {
-        if (!this.players.has(senderId)) return;
+        if (!this.players.has(senderId) || this.matchEnd || this.meeting?.active) return;
         if (this.repairs.status === 'failed') return;
         if (this.hazards.asteroids.length >= 4) return;
         const res = spawnIncomingAsteroid(this.hazards, now);
@@ -784,7 +1226,7 @@ export class P2PHostRoom {
   private tickBots(now: number): void {
     const dtSec = Math.max(0.05, Math.min(0.4, (now - this.lastBotTickAt) / 1000));
     this.lastBotTickAt = now;
-    if (this.repairs.status === 'failed') return;
+    if (this.repairs.status === 'failed' || this.matchEnd) return;
 
     const { humans, bots } = this.getCounts();
     if (humans === 0) return;
@@ -802,8 +1244,21 @@ export class P2PHostRoom {
       this.repairs,
       this.hazards,
       now,
-      dtSec
+      dtSec,
+      Math.random,
+      {
+        roles: this.roles,
+        deadBodies: this.deadBodies,
+        doorLocks: this.doorLocks,
+        closedRooms: getClosedRoomSet(this.doorLocks, now),
+        emergency: this.emergency,
+        emergencyCooldownUntil: this.emergencyCooldownUntil,
+        killCooldowns: this.killCooldowns,
+        meeting: this.meeting,
+        matchEnded: Boolean(this.matchEnd),
+      }
     );
+
     for (const action of actions) {
       if (action.type === 'move') {
         this.handleMessage(
@@ -824,33 +1279,50 @@ export class P2PHostRoom {
       } else if (action.type === 'chat') {
         this.handleMessage(action.botId, { type: 'chat', text: action.text }, now);
       } else if (action.type === 'repair_complete') {
-        this.handleMessage(
-          action.botId,
-          { type: 'repair_complete', stationId: action.stationId },
-          now
-        );
+        this.handleMessage(action.botId, { type: 'repair_complete', stationId: action.stationId }, now);
       } else if (action.type === 'mission_complete') {
-        this.handleMessage(
-          action.botId,
-          { type: 'mission_complete', missionId: action.missionId },
-          now
-        );
+        this.handleMessage(action.botId, { type: 'mission_complete', missionId: action.missionId }, now);
       } else if (action.type === 'spray_antivirus') {
         this.handleMessage(
           action.botId,
-          {
-            type: 'spray_antivirus',
-            targetKind: action.targetKind,
-            targetId: action.targetId,
-          },
+          { type: 'spray_antivirus', targetKind: action.targetKind, targetId: action.targetId },
           now
         );
+      } else if (action.type === 'impostor_kill') {
+        this.handleMessage(action.botId, { type: 'impostor_kill', targetId: action.targetId }, now);
+      } else if (action.type === 'toggle_door') {
+        this.handleMessage(action.botId, { type: 'toggle_door', roomId: action.roomId, closed: action.closed }, now);
+      } else if (action.type === 'trigger_emergency') {
+        this.handleMessage(action.botId, { type: 'trigger_emergency' }, now);
+      } else if (action.type === 'report_body') {
+        this.handleMessage(action.botId, { type: 'report_body', bodyId: action.bodyId }, now);
+      } else if (action.type === 'cast_vote') {
+        this.handleMessage(action.botId, { type: 'cast_vote', targetId: action.targetId }, now);
       }
     }
   }
 
   private tick(now: number): void {
-    if (this.players.size === 0) return;
+    if (this.players.size === 0 || this.matchEnd) return;
+
+    // Auto-reopen expired locked doors
+    if (tickDoorLocks(this.doorLocks, now)) {
+      this.broadcastSocialState();
+    }
+
+    // Check active meeting countdown
+    if (this.meeting?.active) {
+      if (now >= this.meeting.endsAt) {
+        this.finishMeeting(now);
+      }
+      return; // Pause hazards, repairs, emergency timer while meeting is active
+    }
+
+    // Check 60s emergency sabotage expiry -> impostors win!
+    if (this.emergency?.active && now >= this.emergency.endsAt) {
+      this.checkAndHandleMatchEnd(now, true);
+      return;
+    }
 
     if (this.repairs.status === 'active') {
       const nextRep = resolveRoundStatus(this.repairs, now);
@@ -926,8 +1398,9 @@ export class P2PHostRoom {
       hzChanged = false;
     }
 
-    const playerList = Array.from(this.players.values());
-    const obTick = tickOutbreakAndZombies(this.hazards, playerList, now, 1);
+    // Only living players interact with zombies & vitals drift
+    const livingPlayers = Array.from(this.players.values()).filter((p) => !p.isDead);
+    const obTick = tickOutbreakAndZombies(this.hazards, livingPlayers, now, 1);
     if (
       obTick.newlySpawnedZombies > 0 ||
       obTick.attacks.length > 0 ||
@@ -939,7 +1412,7 @@ export class P2PHostRoom {
 
     for (const atk of obTick.attacks) {
       const player = this.players.get(atk.playerId);
-      if (!player) continue;
+      if (!player || player.isDead) continue;
       const curV = player.vitals ?? createInitialVitals();
       const nextHp = Math.max(0, curV.hp - atk.damage);
       if (nextHp <= 0) {
@@ -953,12 +1426,14 @@ export class P2PHostRoom {
           stamina: 75,
           antivirusCharges: Math.max(curV.antivirusCharges, 1),
         };
-        this.transport.sendTo(player.id, {
-          type: 'player_vitals',
-          playerId: player.id,
-          vitals: player.vitals,
-          respawned: { ...MEDBAY_RESPAWN_POINT },
-        });
+        if (!player.isBot) {
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: player.vitals,
+            respawned: { ...MEDBAY_RESPAWN_POINT },
+          });
+        }
         this.transport.broadcast(
           {
             type: 'player_moved',
@@ -986,25 +1461,27 @@ export class P2PHostRoom {
         hzChanged = false;
       } else {
         player.vitals = { ...curV, hp: nextHp };
-        this.transport.sendTo(player.id, {
-          type: 'player_vitals',
-          playerId: player.id,
-          vitals: player.vitals,
-        });
-        this.transport.sendTo(player.id, {
-          type: 'hazard_state',
-          hazards: this.hazards,
-          event: {
-            id: makeId(),
-            kind: 'zombie_hit',
-            message: `Bạn bị zombie tấn công (-${atk.damage} máu)!`,
-            timestamp: now,
-          },
-        });
+        if (!player.isBot) {
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: player.vitals,
+          });
+          this.transport.sendTo(player.id, {
+            type: 'hazard_state',
+            hazards: this.hazards,
+            event: {
+              id: makeId(),
+              kind: 'zombie_hit',
+              message: `Bạn bị zombie tấn công (-${atk.damage} máu)!`,
+              timestamp: now,
+            },
+          });
+        }
       }
     }
 
-    for (const player of this.players.values()) {
+    for (const player of livingPlayers) {
       const curV = player.vitals ?? createInitialVitals();
       const dr = tickPlayerVitals(curV, this.hazards.oxygenLevel, player.isMoving, 1);
       player.vitals = dr.vitals;
@@ -1013,12 +1490,14 @@ export class P2PHostRoom {
         player.y = MEDBAY_RESPAWN_POINT.y;
         player.roomId = 'medbay';
         this.resetBotBrain(player.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
-        this.transport.sendTo(player.id, {
-          type: 'player_vitals',
-          playerId: player.id,
-          vitals: dr.vitals,
-          respawned: { ...MEDBAY_RESPAWN_POINT },
-        });
+        if (!player.isBot) {
+          this.transport.sendTo(player.id, {
+            type: 'player_vitals',
+            playerId: player.id,
+            vitals: dr.vitals,
+            respawned: { ...MEDBAY_RESPAWN_POINT },
+          });
+        }
         this.transport.broadcast(
           {
             type: 'player_moved',
@@ -1034,9 +1513,10 @@ export class P2PHostRoom {
           player.id
         );
       } else if (
-        Math.floor(curV.hp) !== Math.floor(dr.vitals.hp) ||
-        Math.floor(curV.hunger) !== Math.floor(dr.vitals.hunger) ||
-        Math.floor(curV.stamina) !== Math.floor(dr.vitals.stamina)
+        !player.isBot &&
+        (Math.floor(curV.hp) !== Math.floor(dr.vitals.hp) ||
+          Math.floor(curV.hunger) !== Math.floor(dr.vitals.hunger) ||
+          Math.floor(curV.stamina) !== Math.floor(dr.vitals.stamina))
       ) {
         this.transport.sendTo(player.id, {
           type: 'player_vitals',

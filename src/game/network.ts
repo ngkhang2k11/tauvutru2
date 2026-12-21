@@ -5,13 +5,16 @@ import type {
   ClientToServerMessage,
   EmoteId,
   P2PMessage,
+  PlayerRole,
   PlayerState,
   PlayerVitals,
   RepairRoundState,
+  RoomId,
   RtcSignalPayload,
   ServerToClientMessage,
   ShipEventNotice,
   ShipHazardState,
+  SocialState,
 } from '../shared/types';
 import { P2PHostRoom } from './p2pHostRoom';
 
@@ -27,6 +30,10 @@ export interface NetworkCallbacks {
     chat: ChatMessage[];
     repairs: RepairRoundState;
     hazards: ShipHazardState;
+    social?: SocialState;
+    role?: PlayerRole;
+    fellowImpostorIds?: string[];
+    killCooldownUntil?: number;
     isHost: boolean;
   }) => void;
   onPlayerJoined?: (player: PlayerState) => void;
@@ -47,6 +54,12 @@ export interface NetworkCallbacks {
   onChatMessage?: (message: ChatMessage) => void;
   onRepairState?: (repairs: RepairRoundState, lastFixed?: { stationId: string; playerName: string }) => void;
   onHazardState?: (hazards: ShipHazardState, event?: ShipEventNotice) => void;
+  onSocialState?: (social: SocialState) => void;
+  onRoleAssigned?: (payload: {
+    role: PlayerRole;
+    fellowImpostorIds: string[];
+    killCooldownUntil: number;
+  }) => void;
   onPlayerVitals?: (payload: {
     playerId: string;
     vitals: PlayerVitals;
@@ -683,6 +696,30 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'spray_antivirus', targetKind, targetId });
   }
 
+  sendKill(targetId: string): void {
+    this.sendCommand({ type: 'impostor_kill', targetId });
+  }
+
+  sendToggleDoor(roomId: RoomId, closed: boolean): void {
+    this.sendCommand({ type: 'toggle_door', roomId, closed });
+  }
+
+  sendTriggerEmergency(): void {
+    this.sendCommand({ type: 'trigger_emergency' });
+  }
+
+  sendReportBody(bodyId: string): void {
+    this.sendCommand({ type: 'report_body', bodyId });
+  }
+
+  sendCastVote(targetId: string): void {
+    this.sendCommand({ type: 'cast_vote', targetId });
+  }
+
+  sendRestartMatch(): void {
+    this.sendCommand({ type: 'restart_match' });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -709,6 +746,10 @@ export class ShipNetworkClient {
           chat: msg.chat,
           repairs: msg.repairs,
           hazards: msg.hazards,
+          social: msg.social,
+          role: msg.role,
+          fellowImpostorIds: msg.fellowImpostorIds,
+          killCooldownUntil: msg.killCooldownUntil,
           isHost: msg.isHost,
         });
         if (this.mode === 'ws') {
@@ -791,6 +832,18 @@ export class ShipNetworkClient {
 
       case 'hazard_state':
         this.cb.onHazardState?.(msg.hazards, msg.event);
+        break;
+
+      case 'social_state':
+        this.cb.onSocialState?.(msg.social);
+        break;
+
+      case 'role_assigned':
+        this.cb.onRoleAssigned?.({
+          role: msg.role,
+          fellowImpostorIds: msg.fellowImpostorIds,
+          killCooldownUntil: msg.killCooldownUntil,
+        });
         break;
 
       case 'player_vitals':

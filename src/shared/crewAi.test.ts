@@ -7,13 +7,14 @@ import {
   howManyBotsShouldYield,
   howManyBotsToAdd,
   pickBotIdentity,
+  tickBotMeetingVotes,
   tickCrewBots,
 } from './crewAi';
 import { isPositionClear } from './physics';
 import { createRepairRound, createSeededRng } from './repairs';
 import { createInitialHazards, createInitialVitals } from './shipHazards';
 import { getRoomById } from './shipLayout';
-import type { PlayerState } from './types';
+import type { MeetingState, PlayerRole, PlayerState } from './types';
 
 function makePlayer(id: string, name: string, colorId: string, x: number, y: number, isBot: boolean): PlayerState {
   return {
@@ -50,21 +51,21 @@ test('findShipPath finds valid collision-free paths across the ship', () => {
 });
 
 test('howManyBotsShouldYield and howManyBotsToAdd keep bots yielding to real humans', () => {
-  assert.equal(MIN_CREW_WITH_BOTS, 5);
-  // 1 human -> 4 bots fill room to 5/8
-  assert.equal(howManyBotsToAdd(1, 0), 4);
-  assert.equal(howManyBotsToAdd(1, 4), 0);
+  assert.equal(MIN_CREW_WITH_BOTS, 12);
+  // 1 human -> 11 bots fill room to 12/16
+  assert.equal(howManyBotsToAdd(1, 0), 11);
+  assert.equal(howManyBotsToAdd(1, 11), 0);
   // 0 humans -> never add bots
   assert.equal(howManyBotsToAdd(0, 0), 0);
 
-  // Human #2 joining 1 human + 4 bots -> 1 bot yields so total stays 5/8
-  assert.equal(howManyBotsShouldYield(1, 4), 1);
-  // Human #5 joining 4 humans + 1 bot -> last bot yields (5 real humans)
-  assert.equal(howManyBotsShouldYield(4, 1), 1);
-  // Edge case: 7 humans + 1 bot (8/8 full) -> human #8 joins, 1 bot yields!
-  assert.equal(howManyBotsShouldYield(7, 1), 1);
-  // 5 humans + 0 bots -> 0 bots to yield
-  assert.equal(howManyBotsShouldYield(5, 0), 0);
+  // Human #2 joining 1 human + 11 bots -> 1 bot yields so total stays 12/16
+  assert.equal(howManyBotsShouldYield(1, 11), 1);
+  // Human #12 joining 11 humans + 1 bot -> last bot yields (12 real humans)
+  assert.equal(howManyBotsShouldYield(11, 1), 1);
+  // Edge case: 15 humans + 1 bot (16/16 full) -> human #16 joins, 1 bot yields!
+  assert.equal(howManyBotsShouldYield(15, 1), 1);
+  // 12 humans + 0 bots -> 0 bots to yield
+  assert.equal(howManyBotsShouldYield(12, 0), 0);
 });
 
 test('pickBotIdentity chooses unique names and colors when available', () => {
@@ -102,4 +103,36 @@ test('tickCrewBots spreads multiple AI bots across distinct repair faults and mo
   assert.notEqual(b1.targetId, b2.targetId, 'Bots should coordinate on different repair stations');
   assert.ok(actions.some((a) => a.type === 'move' && a.botId === 'b1'));
   assert.ok(actions.some((a) => a.type === 'move' && a.botId === 'b2'));
+});
+
+test('tickBotMeetingVotes stops impostor bots from voting fellow impostors', () => {
+  const players = new Map<string, PlayerState>([
+    ['imp1', makePlayer('imp1', 'Minh', 'sky', 2150, 1450, true)],
+    ['imp2', makePlayer('imp2', 'Linh', 'coral', 2190, 1450, true)],
+    ['crew1', makePlayer('crew1', 'Huy', 'amber', 2230, 1450, false)],
+  ]);
+  const brains = new Map([
+    ['imp1', createBotBrain('imp1', 2150, 1450, 0, createSeededRng(1))],
+  ]);
+  const roles = new Map<string, PlayerRole>([
+    ['imp1', 'impostor'],
+    ['imp2', 'impostor'],
+    ['crew1', 'crew'],
+  ]);
+  const meeting: MeetingState = {
+    active: true,
+    reporterId: 'crew1',
+    reporterName: 'Huy',
+    victimName: 'Trang',
+    bodyRoomId: 'lounge',
+    startedAt: 0,
+    endsAt: 35000,
+    votes: {},
+  };
+
+  // Run with rng always returning 0 so vote fires immediately after 3.5s
+  const actions = tickBotMeetingVotes(brains, players, meeting, roles, 10000, () => 0);
+  const vote = actions.find((a) => a.type === 'cast_vote');
+  assert.ok(vote && vote.type === 'cast_vote');
+  assert.equal(vote.targetId, 'crew1');
 });

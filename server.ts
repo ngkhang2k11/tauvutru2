@@ -20,6 +20,7 @@ import {
 import {
   clampToWalkable,
   getRoomAtPoint,
+  isBlockedByClosedDoor,
   normalizeRoomCode,
   sanitizeChatText,
   sanitizePlayerName,
@@ -27,6 +28,8 @@ import {
 import { SPAWN_POINTS, getRoomById } from './src/shared/shipLayout';
 import { getMissionById } from './src/shared/missions';
 import {
+  FAULT_TYPE_META,
+  REPAIR_STATION_MAP,
   addBonusTime,
   createNextRepairRound,
   createRepairRound,
@@ -51,17 +54,46 @@ import {
   tickPlayerVitals,
 } from './src/shared/shipHazards';
 import {
+  EMERGENCY_COOLDOWN_SEC,
+  INITIAL_EMERGENCY_COOLDOWN_SEC,
+  INITIAL_KILL_COOLDOWN_SEC,
+  KILL_COOLDOWN_SEC,
+  REPORT_RANGE,
+  allLivingPlayersVoted,
+  applyDoorToggle,
+  assignRoles,
+  buildPublicSocialState,
+  canKillTarget,
+  createDeadBody,
+  createEmergencySabotage,
+  evaluateMatchWinner,
+  getClosedRoomSet,
+  resolveMeetingVotes,
+  startMeetingFromBody,
+  tickDoorLocks,
+} from './src/shared/socialDeduction';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
+  PLAYER_RADIUS,
   SUIT_COLORS,
   type ChatMessage,
   type ClientToServerMessage,
+  type DeadBody,
+  type DoorLockEntry,
+  type EjectionResult,
+  type EmergencySabotageState,
   type EmoteId,
+  type MatchEndState,
+  type MeetingState,
+  type PlayerRole,
   type PlayerState,
   type RepairRoundState,
+  type RoomId,
   type RtcSignalPayload,
   type ServerToClientMessage,
   type ShipHazardState,
+  type SocialState,
 } from './src/shared/types';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -78,6 +110,30 @@ interface ClientRecord {
   msgCount: number;
 }
 
+const VALID_ROOM_IDS = new Set<RoomId>([
+  'helm',
+  'turret',
+  'map_room',
+  'shields',
+  'dining',
+  'lounge',
+  'dorm',
+  'medbay',
+  'restroom',
+  'zen_oxygen',
+  'electrical',
+  'armory',
+  'aux_engine_1',
+  'aux_engine_2',
+  'aux_engine_3',
+  'main_engine',
+  'bio_lab',
+  'cargo_bay',
+  'hydroponics',
+  'gym',
+  'comms',
+]);
+
 interface RoomRecord {
   code: string;
   hostId: string;
@@ -90,6 +146,16 @@ interface RoomRecord {
   repairs: RepairRoundState;
   hazards: ShipHazardState;
   createdAt: number;
+  roles: Map<string, PlayerRole>;
+  killCooldowns: Map<string, number>;
+  deadBodies: DeadBody[];
+  doorLocks: Partial<Record<RoomId, DoorLockEntry>>;
+  emergency: EmergencySabotageState | null;
+  emergencyCooldownUntil: number;
+  meeting: MeetingState | null;
+  lastEjection: EjectionResult | null;
+  matchEnd: MatchEndState | null;
+  rolesAssigned: boolean;
 }
 
 const rooms = new Map<string, RoomRecord>();
@@ -147,42 +213,292 @@ function pickOpenSpawn(room: RoomRecord) {
   return SPAWN_POINTS[room.players.size % SPAWN_POINTS.length];
 }
 
-function emitBotChatInRoom(room: RoomRecord, bot: PlayerState, text: string, now: number): void {
+function getFellowImpostorIds(room: RoomRecord, playerId: string): string[] {
+  if ((room.roles.get(playerId) ?? 'crew') !== 'impostor') return [];
+  const list: string[] = [];
+  for (const [id, role] of room.roles) {
+    if (id !== playerId && role === 'impostor') list.push(id);
+  }
+  return list;
+}
+
+function buildSocialForRecipient(room: RoomRecord, recipientId: string): SocialState {
+  const role = room.roles.get(recipientId) ?? 'crew';
+  const recipientCooldowns: Record<string, number> = {};
+  if (role === 'impostor') {
+    const cd = room.killCooldowns.get(recipientId);
+    if (typeof cd === 'number') recipientCooldowns[recipientId] = cd;
+  }
+  const states = Array.from(room.players.values()).map((e) => e.state);
+  return buildPublicSocialState(
+    {
+      deadBodies: room.deadBodies,
+      doorLocks: room.doorLocks,
+      emergency: room.emergency,
+      emergencyCooldownUntil: room.emergencyCooldownUntil,
+      meeting: room.meeting,
+      lastEjection: room.lastEjection,
+      matchEnd: room.matchEnd,
+    },
+    states,
+    room.roles,
+    recipientCooldowns
+  );
+}
+
+function broadcastSocialState(room: RoomRecord): void {
+  for (const [id, entry] of room.players) {
+    if (entry.client && entry.client.ws.readyState === WebSocket.OPEN) {
+      send(entry.client.ws, {
+        type: 'social_state',
+        social: buildSocialForRecipient(room, id),
+      });
+    }
+  }
+}
+
+function sendRoleToEntry(room: RoomRecord, playerId: string): void {
+  const entry = room.players.get(playerId);
+  if (!entry || !entry.client) return;
+  const role = room.roles.get(playerId) ?? 'crew';
+  send(entry.client.ws, {
+    type: 'role_assigned',
+    role,
+    fellowImpostorIds: getFellowImpostorIds(room, playerId),
+    killCooldownUntil: role === 'impostor' ? room.killCooldowns.get(playerId) ?? 0 : 0,
+  });
+}
+
+function assignMatchRolesInRoom(room: RoomRecord, now: number): void {
+  const ids = Array.from(room.players.keys());
+  const humanIds = new Set<string>();
+  for (const [id, entry] of room.players) {
+    if (!entry.state.isBot) humanIds.add(id);
+  }
+  room.roles = assignRoles(ids, Math.random, humanIds);
+  room.rolesAssigned = true;
+  room.killCooldowns.clear();
+  for (const [id, role] of room.roles) {
+    if (role === 'impostor') {
+      room.killCooldowns.set(id, now + INITIAL_KILL_COOLDOWN_SEC * 1000);
+    }
+  }
+  room.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
+  for (const id of room.players.keys()) {
+    sendRoleToEntry(room, id);
+  }
+}
+
+function emitSystemChatInRoom(room: RoomRecord, text: string, now: number): void {
   const chatMsg: ChatMessage = {
     id: crypto.randomUUID(),
-    playerId: bot.id,
-    playerName: bot.name,
-    colorId: bot.colorId,
+    playerId: 'system',
+    playerName: 'Hệ thống K-8',
+    colorId: 'amber',
     text: sanitizeChatText(text),
     timestamp: now,
   };
   room.chat.push(chatMsg);
-  if (room.chat.length > MAX_CHAT_HISTORY) {
-    room.chat.shift();
-  }
+  if (room.chat.length > MAX_CHAT_HISTORY) room.chat.shift();
   broadcast(room, { type: 'chat_message', message: chatMsg });
+}
+
+function emitPlayerChatInRoom(room: RoomRecord, sender: PlayerState, text: string, now: number): void {
+  const isGhost = Boolean(sender.isDead);
+  const chatMsg: ChatMessage = {
+    id: crypto.randomUUID(),
+    playerId: sender.id,
+    playerName: sender.name,
+    colorId: sender.colorId,
+    text: sanitizeChatText(text),
+    timestamp: now,
+    ...(isGhost ? { isGhost: true } : {}),
+  };
+  if (isGhost) {
+    for (const entry of room.players.values()) {
+      if (entry.client && entry.state.isDead) {
+        send(entry.client.ws, { type: 'chat_message', message: chatMsg });
+      }
+    }
+    return;
+  }
+  room.chat.push(chatMsg);
+  if (room.chat.length > MAX_CHAT_HISTORY) room.chat.shift();
+  broadcast(room, { type: 'chat_message', message: chatMsg });
+}
+
+function emitBotChatInRoom(room: RoomRecord, bot: PlayerState, text: string, now: number): void {
+  emitPlayerChatInRoom(room, bot, text, now);
+}
+
+function checkAndHandleMatchEndInRoom(room: RoomRecord, now: number, emergencyExpired = false): boolean {
+  if (room.matchEnd) return true;
+  const states = Array.from(room.players.values()).map((e) => e.state);
+  const winner = evaluateMatchWinner(states, room.roles, emergencyExpired, now);
+  if (!winner) return false;
+  room.matchEnd = winner;
+  room.meeting = null;
+  room.emergency = null;
+  broadcastSocialState(room);
+  return true;
+}
+
+function finishMeetingInRoom(room: RoomRecord, now: number): void {
+  if (!room.meeting) return;
+  const meetingDurationMs = Math.max(0, now - room.meeting.startedAt);
+  const stateMap = new Map<string, PlayerState>();
+  for (const [id, entry] of room.players) stateMap.set(id, entry.state);
+  const result = resolveMeetingVotes(room.meeting, stateMap, room.roles, now);
+  room.meeting = null;
+  room.lastEjection = result;
+  room.deadBodies = [];
+
+  if (room.repairs.status === 'active') {
+    room.repairs = { ...room.repairs, endsAt: room.repairs.endsAt + meetingDurationMs };
+    broadcast(room, { type: 'repair_state', repairs: room.repairs });
+  }
+  if (room.emergency?.active) {
+    room.emergency = { ...room.emergency, endsAt: room.emergency.endsAt + meetingDurationMs };
+  }
+  for (const [id, cd] of room.killCooldowns) {
+    room.killCooldowns.set(id, Math.max(cd + meetingDurationMs, now + 8000));
+  }
+
+  if (result.ejectedId) {
+    const ejected = room.players.get(result.ejectedId);
+    if (ejected) {
+      ejected.state.isDead = true;
+      ejected.state.isMoving = false;
+      ejected.state.vx = 0;
+      ejected.state.vy = 0;
+    }
+    const roleNote = result.wasImpostor ? 'là SÁT NHÂN' : 'KHÔNG phải sát nhân';
+    emitSystemChatInRoom(
+      room,
+      `${result.ejectedName} đã bị ném ra ngoài không gian (${roleNote}). Còn ${result.remainingImpostors} sát nhân!`,
+      now
+    );
+  } else {
+    emitSystemChatInRoom(room, 'Không có phiếu bầu nào. Không ai bị ném ra ngoài không gian.', now);
+  }
+
+  let idx = 0;
+  for (const entry of room.players.values()) {
+    const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+    idx++;
+    entry.state.x = spawn.x;
+    entry.state.y = spawn.y;
+    entry.state.vx = 0;
+    entry.state.vy = 0;
+    entry.state.isMoving = false;
+    entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
+    resetBotBrainInRoom(room, entry.state.id, spawn.x, spawn.y, now);
+    send(entry.client?.ws, {
+      type: 'player_vitals',
+      playerId: entry.state.id,
+      vitals: entry.state.vitals ?? createInitialVitals(),
+      respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+    });
+    broadcast(
+      room,
+      {
+        type: 'player_moved',
+        playerId: entry.state.id,
+        x: spawn.x,
+        y: spawn.y,
+        vx: 0,
+        vy: 0,
+        facing: 0,
+        isMoving: false,
+        roomId: entry.state.roomId,
+      },
+      entry.state.id
+    );
+  }
+
+  if (!checkAndHandleMatchEndInRoom(room, now, false)) {
+    broadcastSocialState(room);
+  }
+}
+
+function performFullRestartInRoom(room: RoomRecord, now: number): void {
+  room.repairs = createRepairRound(now, { roundNumber: 1 });
+  room.hazards = createInitialHazards(now);
+  room.deadBodies = [];
+  room.doorLocks = {};
+  room.emergency = null;
+  room.meeting = null;
+  room.lastEjection = null;
+  room.matchEnd = null;
+  room.chat = [];
+
+  let idx = 0;
+  for (const entry of room.players.values()) {
+    const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
+    idx++;
+    entry.state.x = spawn.x;
+    entry.state.y = spawn.y;
+    entry.state.vx = 0;
+    entry.state.vy = 0;
+    entry.state.isMoving = false;
+    entry.state.isDead = false;
+    entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
+    entry.state.vitals = createInitialVitals();
+    resetBotBrainInRoom(room, entry.state.id, spawn.x, spawn.y, now);
+    send(entry.client?.ws, {
+      type: 'player_vitals',
+      playerId: entry.state.id,
+      vitals: entry.state.vitals,
+      respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+    });
+    broadcast(
+      room,
+      {
+        type: 'player_moved',
+        playerId: entry.state.id,
+        x: spawn.x,
+        y: spawn.y,
+        vx: 0,
+        vy: 0,
+        facing: 0,
+        isMoving: false,
+        roomId: entry.state.roomId,
+      },
+      entry.state.id
+    );
+  }
+
+  assignMatchRolesInRoom(room, now);
+  broadcast(room, { type: 'hazard_state', hazards: room.hazards });
+  broadcast(room, { type: 'repair_state', repairs: room.repairs });
+  broadcastSocialState(room);
 }
 
 function removeBotFromRoom(room: RoomRecord, botId: string): void {
   if (!room.players.delete(botId)) return;
   room.botBrains.delete(botId);
+  room.roles.delete(botId);
+  room.killCooldowns.delete(botId);
   broadcast(room, { type: 'player_left', playerId: botId });
 }
 
-function yieldBotsForHumanInRoom(room: RoomRecord, now: number): void {
+function yieldBotsForHumanInRoom(room: RoomRecord, now: number): PlayerRole {
   const { humans, bots } = getRoomCounts(room);
   const yieldCount = howManyBotsShouldYield(humans, bots);
-  if (yieldCount <= 0) return;
+  if (yieldCount <= 0) return 'crew';
 
+  let inheritedRole: PlayerRole = 'crew';
   const botIds = Array.from(room.botBrains.keys());
   for (let i = 0; i < yieldCount && i < botIds.length; i++) {
     const botId = botIds[botIds.length - 1 - i];
+    if ((room.roles.get(botId) ?? 'crew') === 'impostor') inheritedRole = 'impostor';
     const botEntry = room.players.get(botId);
-    if (botEntry) {
+    if (botEntry && !botEntry.state.isDead) {
       emitBotChatInRoom(room, botEntry.state, pickRandomYieldMessage(), now);
     }
     removeBotFromRoom(room, botId);
   }
+  return inheritedRole;
 }
 
 function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void {
@@ -206,10 +522,12 @@ function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void 
     emoteUntil: 0,
     isMoving: false,
     isBot: true,
+    isDead: false,
     vitals: createInitialVitals(),
   };
 
   room.players.set(botId, { state: botState, client: null });
+  room.roles.set(botId, 'crew');
   room.botBrains.set(botId, createBotBrain(botId, spawn.x, spawn.y, now));
   broadcast(room, { type: 'player_joined', player: botState });
   if (announce) {
@@ -229,6 +547,8 @@ function leaveCurrentRoom(client: ClientRecord): void {
   if (!room) return;
 
   room.players.delete(client.id);
+  room.roles.delete(client.id);
+  room.killCooldowns.delete(client.id);
   broadcast(room, { type: 'player_left', playerId: client.id });
 
   const { humans, bots } = getRoomCounts(room);
@@ -260,7 +580,7 @@ function joinRoomInternal(
   isHost: boolean
 ): void {
   const now = Date.now();
-  yieldBotsForHumanInRoom(room, now);
+  const inheritedRole = yieldBotsForHumanInRoom(room, now);
 
   const spawn = pickOpenSpawn(room);
   const name = sanitizePlayerName(typeof rawName === 'string' ? rawName : '');
@@ -280,10 +600,15 @@ function joinRoomInternal(
     emoteUntil: 0,
     isMoving: false,
     isBot: false,
+    isDead: false,
     vitals: createInitialVitals(),
   };
 
   room.players.set(client.id, { state: playerState, client });
+  room.roles.set(client.id, inheritedRole);
+  if (inheritedRole === 'impostor') {
+    room.killCooldowns.set(client.id, now + INITIAL_KILL_COOLDOWN_SEC * 1000);
+  }
   client.roomCode = room.code;
 
   // Populate smart AI crewmates immediately for newly created rooms
@@ -294,8 +619,12 @@ function joinRoomInternal(
       spawnBotInRoom(room, now, false);
     }
   }
+  if (!room.rolesAssigned && room.players.size >= 2) {
+    assignMatchRolesInRoom(room, now);
+  }
 
   room.repairs = resolveRoundStatus(room.repairs, now);
+  const myRole = room.roles.get(client.id) ?? 'crew';
   send(client.ws, {
     type: 'room_joined',
     roomCode: room.code,
@@ -304,10 +633,18 @@ function joinRoomInternal(
     chat: room.chat.slice(-MAX_CHAT_HISTORY),
     repairs: room.repairs,
     hazards: room.hazards,
+    social: buildSocialForRecipient(room, client.id),
+    role: myRole,
+    fellowImpostorIds: getFellowImpostorIds(room, client.id),
+    killCooldownUntil: myRole === 'impostor' ? room.killCooldowns.get(client.id) ?? 0 : 0,
     isHost,
   });
 
   broadcast(room, { type: 'player_joined', player: playerState }, client.id);
+  if (inheritedRole === 'impostor') {
+    for (const id of room.players.keys()) sendRoleToEntry(room, id);
+  }
+  broadcastSocialState(room);
 }
 
 function isValidRtcSignal(raw: unknown): raw is RtcSignalPayload {
@@ -358,6 +695,16 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         repairs: createRepairRound(now, { roundNumber: 1 }),
         hazards: createInitialHazards(now),
         createdAt: now,
+        roles: new Map(),
+        killCooldowns: new Map(),
+        deadBodies: [],
+        doorLocks: {},
+        emergency: null,
+        emergencyCooldownUntil: now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000,
+        meeting: null,
+        lastEjection: null,
+        matchEnd: null,
+        rolesAssigned: false,
       };
       rooms.set(code, room);
       joinRoomInternal(client, room, msg.name, msg.colorId, true);
@@ -402,8 +749,13 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       if (!room) return;
       const entry = room.players.get(client.id);
       if (!entry) return;
+      if (room.meeting?.active && !entry.state.isDead) return;
 
       const clamped = clampToWalkable(Number(msg.x), Number(msg.y), entry.state.x, entry.state.y);
+      const closedRooms = getClosedRoomSet(room.doorLocks, now);
+      if (!entry.state.isDead && isBlockedByClosedDoor(clamped.x, clamped.y, PLAYER_RADIUS, closedRooms)) {
+        return;
+      }
       const vx = Number.isFinite(msg.vx) ? Math.max(-500, Math.min(500, Number(msg.vx))) : 0;
       const vy = Number.isFinite(msg.vy) ? Math.max(-500, Math.min(500, Number(msg.vy))) : 0;
       const facing = Number.isFinite(msg.facing) ? Number(msg.facing) : entry.state.facing;
@@ -464,20 +816,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const entry = room!.players.get(client.id)!;
       const text = sanitizeChatText(typeof msg.text === 'string' ? msg.text : '');
       if (!text) return;
-
-      const chatMsg: ChatMessage = {
-        id: crypto.randomUUID(),
-        playerId: client.id,
-        playerName: entry.state.name,
-        colorId: entry.state.colorId,
-        text,
-        timestamp: now,
-      };
-      room!.chat.push(chatMsg);
-      if (room!.chat.length > MAX_CHAT_HISTORY) {
-        room!.chat.shift();
-      }
-      broadcast(room!, { type: 'chat_message', message: chatMsg });
+      emitPlayerChatInRoom(room!, entry.state, text, now);
       break;
     }
 
@@ -519,13 +858,19 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const room = rooms.get(client.roomCode);
       if (!room) return;
       const entry = room.players.get(client.id);
-      if (!entry) return;
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
       if (typeof msg.stationId !== 'string' || msg.stationId.length === 0 || msg.stationId.length > 40) return;
 
       const prevStatus = room.repairs.status;
       if (prevStatus === 'failed') return;
+      const wasEmergency = room.emergency?.active && room.emergency.stationId === msg.stationId;
       const res = markStationRepaired(room.repairs, msg.stationId, entry.state.name, now);
       room.repairs = res.round;
+      if (wasEmergency) {
+        room.emergency = null;
+        emitSystemChatInRoom(room, `${entry.state.name} đã khắc phục thành công lỗi khẩn cấp!`, now);
+        broadcastSocialState(room);
+      }
       if (res.changed) {
         broadcast(room, {
           type: 'repair_state',
@@ -544,48 +889,150 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       if (!room) return;
       if (!entryIsInRoom(room, client.id)) return;
       room.repairs = resolveRoundStatus(room.repairs, now);
-      // Only allow manual restart after defeat; completed rounds auto-start after 10s
       if (room.repairs.status !== 'failed') return;
+      performFullRestartInRoom(room, now);
+      break;
+    }
 
-      // Full match restart after defeat
-      room.repairs = createRepairRound(now, { roundNumber: 1 });
-      room.hazards = createInitialHazards(now);
-      let idx = 0;
-      for (const entry of room.players.values()) {
-        const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
-        idx++;
-        entry.state.x = spawn.x;
-        entry.state.y = spawn.y;
-        entry.state.vx = 0;
-        entry.state.vy = 0;
-        entry.state.isMoving = false;
-        entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
-        entry.state.vitals = createInitialVitals();
-        resetBotBrainInRoom(room, entry.state.id, spawn.x, spawn.y, now);
-        send(entry.client?.ws, {
-          type: 'player_vitals',
-          playerId: entry.state.id,
-          vitals: entry.state.vitals,
-          respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
-        });
-        broadcast(
-          room,
-          {
-            type: 'player_moved',
-            playerId: entry.state.id,
-            x: spawn.x,
-            y: spawn.y,
-            vx: 0,
-            vy: 0,
-            facing: 0,
-            isMoving: false,
-            roomId: entry.state.roomId,
-          },
-          entry.state.id
-        );
+    case 'restart_match': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room || !entryIsInRoom(room, client.id)) return;
+      if (!room.matchEnd && room.repairs.status !== 'failed') return;
+      performFullRestartInRoom(room, now);
+      break;
+    }
+
+    case 'impostor_kill': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const killer = room.players.get(client.id)?.state;
+      const target = typeof msg.targetId === 'string' ? room.players.get(msg.targetId)?.state : undefined;
+      if (!killer || !target) return;
+      const cd = room.killCooldowns.get(client.id) ?? 0;
+      if (!canKillTarget(killer, target, room.roles, cd, now, Boolean(room.meeting?.active), Boolean(room.matchEnd))) {
+        return;
       }
-      broadcast(room, { type: 'hazard_state', hazards: room.hazards });
-      broadcast(room, { type: 'repair_state', repairs: room.repairs });
+      target.isDead = true;
+      target.isMoving = false;
+      target.vx = 0;
+      target.vy = 0;
+      room.deadBodies.push(createDeadBody(target, now, crypto.randomBytes(2).toString('hex')));
+      room.killCooldowns.set(client.id, now + KILL_COOLDOWN_SEC * 1000);
+      if (!checkAndHandleMatchEndInRoom(room, now, false)) {
+        broadcastSocialState(room);
+      }
+      break;
+    }
+
+    case 'toggle_door': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const actor = room.players.get(client.id)?.state;
+      if (!actor || actor.isDead || room.matchEnd || room.meeting?.active) return;
+      if ((room.roles.get(client.id) ?? 'crew') !== 'impostor') return;
+      if (typeof msg.roomId !== 'string' || !VALID_ROOM_IDS.has(msg.roomId as RoomId)) return;
+      const res = applyDoorToggle(room.doorLocks, msg.roomId as RoomId, Boolean(msg.closed), now);
+      if (!res.ok) {
+        if (res.reason) send(client.ws, { type: 'error', message: res.reason });
+        return;
+      }
+      broadcastSocialState(room);
+      break;
+    }
+
+    case 'trigger_emergency': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const actor = room.players.get(client.id)?.state;
+      if (!actor || actor.isDead || room.matchEnd || room.meeting?.active) return;
+      if ((room.roles.get(client.id) ?? 'crew') !== 'impostor') return;
+      if (room.emergency?.active) {
+        send(client.ws, { type: 'error', message: 'Đang có lỗi khẩn cấp khác!' });
+        return;
+      }
+      if (now < room.emergencyCooldownUntil) {
+        const wait = Math.ceil((room.emergencyCooldownUntil - now) / 1000);
+        send(client.ws, { type: 'error', message: `Lỗi khẩn cấp đang hồi chiêu (${wait}s).` });
+        return;
+      }
+      const brokenIds = new Set(room.repairs.tasks.filter((t) => !t.fixed).map((t) => t.stationId));
+      const em = createEmergencySabotage(now, brokenIds);
+      room.emergency = em;
+      room.emergencyCooldownUntil = now + EMERGENCY_COOLDOWN_SEC * 1000;
+      const hasUnbroken = room.repairs.tasks.some((t) => t.stationId === em.stationId && !t.fixed);
+      if (!hasUnbroken) {
+        const st = REPAIR_STATION_MAP.get(em.stationId);
+        if (st) {
+          const kept = room.repairs.tasks.filter((t) => t.stationId !== em.stationId);
+          room.repairs = {
+            ...room.repairs,
+            status: 'active',
+            completedAt: undefined,
+            nextRoundAt: undefined,
+            savedRemainingMs: undefined,
+            tasks: [
+              ...kept,
+              {
+                stationId: st.id,
+                roomId: st.roomId,
+                type: st.defaultType,
+                title: `KHẨN CẤP · ${FAULT_TYPE_META[st.defaultType].name}`,
+                fixed: false,
+                seed: Math.floor(Math.random() * 999999) + 77,
+              },
+            ],
+          };
+          broadcast(room, { type: 'repair_state', repairs: room.repairs });
+        }
+      }
+      emitSystemChatInRoom(room, `CẢNH BÁO! ${em.label}. Phải sửa trong 60 giây!`, now);
+      broadcastSocialState(room);
+      break;
+    }
+
+    case 'report_body': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const reporter = room.players.get(client.id)?.state;
+      if (!reporter || reporter.isDead || room.matchEnd || room.meeting?.active) return;
+      const body = room.deadBodies.find((b) => b.id === msg.bodyId);
+      if (!body || Math.hypot(reporter.x - body.x, reporter.y - body.y) > REPORT_RANGE + 20) return;
+      room.meeting = startMeetingFromBody(reporter, body, now);
+      room.deadBodies = [];
+      for (const e of room.players.values()) {
+        e.state.isMoving = false;
+        e.state.vx = 0;
+        e.state.vy = 0;
+      }
+      emitSystemChatInRoom(
+        room,
+        `${reporter.name} đã báo cáo phát hiện xác của ${body.victimName}! Cả đội họp bỏ phiếu!`,
+        now
+      );
+      broadcastSocialState(room);
+      break;
+    }
+
+    case 'cast_vote': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room || !room.meeting?.active || room.matchEnd) return;
+      const voter = room.players.get(client.id)?.state;
+      const target = typeof msg.targetId === 'string' ? room.players.get(msg.targetId)?.state : undefined;
+      if (!voter || voter.isDead || !target || target.isDead) return;
+      if (room.meeting.votes[client.id]) return;
+      room.meeting = { ...room.meeting, votes: { ...room.meeting.votes, [client.id]: msg.targetId } };
+      const states = Array.from(room.players.values()).map((e) => e.state);
+      if (allLivingPlayersVoted(room.meeting, states)) {
+        finishMeetingInRoom(room, now);
+      } else {
+        broadcastSocialState(room);
+      }
       break;
     }
 
@@ -938,6 +1385,20 @@ async function startServer(): Promise<void> {
   const repairSweep = setInterval(() => {
     const now = Date.now();
     for (const room of rooms.values()) {
+      if (room.matchEnd) continue;
+      if (tickDoorLocks(room.doorLocks, now)) {
+        broadcastSocialState(room);
+      }
+      if (room.meeting?.active) {
+        if (now >= room.meeting.endsAt) {
+          finishMeetingInRoom(room, now);
+        }
+        continue;
+      }
+      if (room.emergency?.active && now >= room.emergency.endsAt) {
+        checkAndHandleMatchEndInRoom(room, now, true);
+        continue;
+      }
       if (room.repairs.status === 'active') {
         const nextRep = resolveRoundStatus(room.repairs, now);
         if (nextRep.status !== room.repairs.status) {
@@ -1141,7 +1602,7 @@ async function startServer(): Promise<void> {
   const botSweep = setInterval(() => {
     const now = Date.now();
     for (const room of rooms.values()) {
-      if (room.repairs.status === 'failed') continue;
+      if (room.repairs.status === 'failed' || room.matchEnd) continue;
       const dtSec = Math.max(0.05, Math.min(0.4, (now - room.lastBotTickAt) / 1000));
       room.lastBotTickAt = now;
 
@@ -1159,7 +1620,18 @@ async function startServer(): Promise<void> {
         stateMap.set(id, entry.state);
       }
 
-      const actions = tickCrewBots(room.botBrains, stateMap, room.repairs, room.hazards, now, dtSec);
+      const closedRooms = getClosedRoomSet(room.doorLocks, now);
+      const actions = tickCrewBots(room.botBrains, stateMap, room.repairs, room.hazards, now, dtSec, Math.random, {
+        roles: room.roles,
+        deadBodies: room.deadBodies,
+        doorLocks: room.doorLocks,
+        closedRooms,
+        emergency: room.emergency,
+        emergencyCooldownUntil: room.emergencyCooldownUntil,
+        killCooldowns: room.killCooldowns,
+        meeting: room.meeting,
+        matchEnded: Boolean(room.matchEnd),
+      });
       for (const action of actions) {
         const botEntry = room.players.get(action.botId);
         if (!botEntry) continue;
@@ -1299,6 +1771,86 @@ async function startServer(): Promise<void> {
               timestamp: now,
             },
           });
+        } else if (action.type === 'impostor_kill') {
+          const target = room.players.get(action.targetId)?.state;
+          if (!target) continue;
+          const cd = room.killCooldowns.get(action.botId) ?? 0;
+          if (!canKillTarget(botEntry.state, target, room.roles, cd, now, Boolean(room.meeting?.active), Boolean(room.matchEnd))) continue;
+          target.isDead = true;
+          target.isMoving = false;
+          target.vx = 0;
+          target.vy = 0;
+          room.deadBodies.push(createDeadBody(target, now, crypto.randomBytes(2).toString('hex')));
+          room.killCooldowns.set(action.botId, now + KILL_COOLDOWN_SEC * 1000);
+          if (!checkAndHandleMatchEndInRoom(room, now, false)) broadcastSocialState(room);
+        } else if (action.type === 'toggle_door') {
+          if ((room.roles.get(action.botId) ?? 'crew') !== 'impostor') continue;
+          if (applyDoorToggle(room.doorLocks, action.roomId, action.closed, now).ok) {
+            broadcastSocialState(room);
+          }
+        } else if (action.type === 'trigger_emergency') {
+          if ((room.roles.get(action.botId) ?? 'crew') !== 'impostor') continue;
+          if (room.emergency?.active || now < room.emergencyCooldownUntil) continue;
+          const brokenIds = new Set(room.repairs.tasks.filter((t) => !t.fixed).map((t) => t.stationId));
+          const em = createEmergencySabotage(now, brokenIds);
+          room.emergency = em;
+          room.emergencyCooldownUntil = now + EMERGENCY_COOLDOWN_SEC * 1000;
+          const hasUnbroken = room.repairs.tasks.some((t) => t.stationId === em.stationId && !t.fixed);
+          if (!hasUnbroken) {
+            const st = REPAIR_STATION_MAP.get(em.stationId);
+            if (st) {
+              const kept = room.repairs.tasks.filter((t) => t.stationId !== em.stationId);
+              room.repairs = {
+                ...room.repairs,
+                status: 'active',
+                completedAt: undefined,
+                nextRoundAt: undefined,
+                savedRemainingMs: undefined,
+                tasks: [
+                  ...kept,
+                  {
+                    stationId: st.id,
+                    roomId: st.roomId,
+                    type: st.defaultType,
+                    title: `KHẨN CẤP · ${FAULT_TYPE_META[st.defaultType].name}`,
+                    fixed: false,
+                    seed: Math.floor(Math.random() * 999999) + 77,
+                  },
+                ],
+              };
+              broadcast(room, { type: 'repair_state', repairs: room.repairs });
+            }
+          }
+          emitSystemChatInRoom(room, `CẢNH BÁO! ${em.label}. Phải sửa trong 60 giây!`, now);
+          broadcastSocialState(room);
+        } else if (action.type === 'report_body') {
+          if (botEntry.state.isDead || room.meeting?.active || room.matchEnd) continue;
+          const body = room.deadBodies.find((b) => b.id === action.bodyId);
+          if (!body) continue;
+          room.meeting = startMeetingFromBody(botEntry.state, body, now);
+          room.deadBodies = [];
+          for (const e of room.players.values()) {
+            e.state.isMoving = false;
+            e.state.vx = 0;
+            e.state.vy = 0;
+          }
+          emitSystemChatInRoom(
+            room,
+            `${botEntry.state.name} đã báo cáo phát hiện xác của ${body.victimName}! Cả đội họp bỏ phiếu!`,
+            now
+          );
+          broadcastSocialState(room);
+        } else if (action.type === 'cast_vote') {
+          if (botEntry.state.isDead || !room.meeting?.active || room.matchEnd) continue;
+          const target = room.players.get(action.targetId)?.state;
+          if (!target || target.isDead || room.meeting.votes[action.botId]) continue;
+          room.meeting = { ...room.meeting, votes: { ...room.meeting.votes, [action.botId]: action.targetId } };
+          const states = Array.from(room.players.values()).map((e) => e.state);
+          if (allLivingPlayersVoted(room.meeting, states)) {
+            finishMeetingInRoom(room, now);
+          } else {
+            broadcastSocialState(room);
+          }
         }
       }
     }

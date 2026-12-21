@@ -1,12 +1,17 @@
 import { useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Check,
   Copy,
+  DoorClosed,
+  Ghost,
   LogOut,
   Map as MapIcon,
+  Megaphone,
   MessageSquare,
   Send,
   Shield,
+  Skull,
   Smile,
   Sparkles,
   SprayCan,
@@ -26,13 +31,16 @@ import {
   SUIT_COLORS,
   type ActiveRepairTask,
   type ChatMessage,
+  type DeadBody,
   type EmoteId,
+  type PlayerRole,
   type PlayerState,
   type PlayerVitals,
   type RepairRoundState,
   type RoomId,
   type RoomMissionDef,
   type ShipHazardState,
+  type SocialState,
 } from '../shared/types';
 import { MinimapCanvas } from './MinimapCanvas';
 import { RepairAlertBoard } from './RepairAlertBoard';
@@ -43,6 +51,10 @@ interface GameHudProps {
   currentRoomRole: string;
   players: PlayerState[];
   selfId: string;
+  role: PlayerRole;
+  selfIsDead: boolean;
+  socialState: SocialState | null;
+  fellowImpostorIds: Set<string>;
   chatMessages: ChatMessage[];
   targetRoomId: RoomId | null;
   repairRound: RepairRoundState | null;
@@ -51,6 +63,9 @@ interface GameHudProps {
   nearestRepairTask: ActiveRepairTask | null;
   nearestMission: RoomMissionDef | null;
   nearestSprayTarget?: { kind: 'nest' | 'zombie'; id: string; label: string } | null;
+  nearestKillTargetId: string | null;
+  nearestKillTargetName: string | null;
+  nearestBodyToReport: DeadBody | null;
   selfVitals?: PlayerVitals | null;
   repairToast: string | null;
   toastTone?: 'emerald' | 'cyan' | 'rose' | 'sky';
@@ -66,6 +81,10 @@ interface GameHudProps {
   onOpenMission: (missionId: string) => void;
   onSprayAntivirus?: (targetKind: 'nest' | 'zombie', targetId: string) => void;
   onNavigateToRoom: (roomId: RoomId) => void;
+  onKill: (targetId: string) => void;
+  onOpenDoorPanel: () => void;
+  onTriggerEmergency: () => void;
+  onReportBody: (bodyId: string) => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -76,6 +95,10 @@ export function GameHud({
   currentRoomRole,
   players,
   selfId,
+  role,
+  selfIsDead,
+  socialState,
+  fellowImpostorIds,
   chatMessages,
   targetRoomId,
   repairRound,
@@ -84,6 +107,9 @@ export function GameHud({
   nearestRepairTask,
   nearestMission,
   nearestSprayTarget,
+  nearestKillTargetId,
+  nearestKillTargetName,
+  nearestBodyToReport,
   selfVitals,
   repairToast,
   toastTone = 'emerald',
@@ -99,11 +125,30 @@ export function GameHud({
   onOpenMission,
   onSprayAntivirus,
   onNavigateToRoom,
+  onKill,
+  onOpenDoorPanel,
+  onTriggerEmergency,
+  onReportBody,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
+
+  const isImpostor = role === 'impostor';
+  const killCooldownUntil = socialState?.killCooldowns[selfId] ?? 0;
+  const killCooldownSec = Math.max(0, Math.ceil((killCooldownUntil - nowMs) / 1000));
+  const emergencyCooldownUntil = socialState?.emergencyCooldownUntil ?? 0;
+  const emergencyCooldownSec = Math.max(0, Math.ceil((emergencyCooldownUntil - nowMs) / 1000));
+  const emergencyActive = Boolean(socialState?.emergency?.active);
+  const emergencyLeftSec =
+    socialState?.emergency?.active
+      ? Math.max(0, Math.ceil((socialState.emergency.endsAt - nowMs) / 1000))
+      : 0;
+  const ejection =
+    socialState?.lastEjection && nowMs < socialState.lastEjection.displayUntil
+      ? socialState.lastEjection
+      : null;
 
   const handleCopyInvite = async () => {
     const url = `${window.location.origin}${window.location.pathname}?room=${roomCode}`;
@@ -139,7 +184,7 @@ export function GameHud({
             </span>
           </div>
           <p className="hidden truncate text-[11px] text-slate-300 sm:block">{currentRoomRole}</p>
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
             <span className="hidden text-slate-400 sm:inline">Mã phòng</span>
             <span data-testid="room-code" className="font-mono-num font-bold tracking-wider text-[#7dd3fc]">
               {roomCode}
@@ -152,12 +197,68 @@ export function GameHud({
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
             </button>
+            <span
+              data-testid="role-badge"
+              className={`ml-auto flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                selfIsDead
+                  ? 'border-sky-400/50 bg-sky-950/75 text-sky-200'
+                  : isImpostor
+                  ? 'border-rose-400/60 bg-rose-950/80 text-rose-200'
+                  : 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200'
+              }`}
+            >
+              {selfIsDead ? (
+                <>
+                  <Ghost className="h-3 w-3" /> Linh hồn
+                </>
+              ) : isImpostor ? (
+                <>
+                  <Skull className="h-3 w-3" /> Sát nhân
+                </>
+              ) : (
+                'Phi hành đoàn'
+              )}
+            </span>
           </div>
         </div>
 
-        {/* Top-Center (single responsive stack: countdown timer + shield 2-hit layers strip) */}
-        {(repairRound || hazards) && (
+        {/* Top-Center (single responsive stack: emergency sabotage + ejection + repair countdown + shield strip) */}
+        {(repairRound || hazards || emergencyActive || ejection) && (
           <div className="pointer-events-none fixed top-[78px] left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:top-4">
+            {emergencyActive && socialState?.emergency && (
+              <button
+                type="button"
+                data-testid="emergency-alert-banner"
+                onClick={() => onNavigateToRoom(socialState.emergency!.roomId)}
+                className="pointer-events-auto flex items-center gap-2 rounded-lg border border-rose-400 bg-rose-950/95 px-3 py-1.5 text-xs font-extrabold text-rose-100 shadow-[0_0_24px_rgba(244,63,94,0.65)] transition-transform hover:scale-[1.02] animate-pulse"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
+                <span className="truncate max-w-[60vw] sm:max-w-md">{socialState.emergency.label}</span>
+                <span className="font-mono-num rounded bg-rose-500 px-1.5 py-0.5 text-[11px] text-white">
+                  {emergencyLeftSec}s
+                </span>
+              </button>
+            )}
+
+            {ejection && (
+              <div
+                data-testid="ejection-banner"
+                className={`pointer-events-auto rounded-lg border px-3.5 py-1.5 text-xs font-bold shadow-xl ${
+                  ejection.reason === 'no_votes'
+                    ? 'border-slate-500/70 bg-slate-900/95 text-slate-200'
+                    : ejection.wasImpostor
+                    ? 'border-emerald-400/80 bg-emerald-950/95 text-emerald-200'
+                    : 'border-amber-400/80 bg-amber-950/95 text-amber-200'
+                }`}
+              >
+                {ejection.reason === 'no_votes'
+                  ? `Không có phiếu bầu · Còn ${ejection.remainingImpostors} sát nhân.`
+                  : ejection.wasImpostor
+                  ? `${ejection.ejectedName} bị trục xuất — LÀ SÁT NHÂN! Còn ${ejection.remainingImpostors} sát nhân.`
+                  : `${ejection.ejectedName} bị trục xuất — KHÔNG phải sát nhân! Còn ${ejection.remainingImpostors} sát nhân.`}
+              </div>
+            )}
+
             {repairRound && (
               <RepairAlertBoard
                 round={repairRound}
@@ -354,7 +455,11 @@ export function GameHud({
         >
           <div className="flex items-center justify-between border-b border-slate-700/60 px-3.5 py-2.5">
             <h2 className="font-display text-sm font-bold text-white">
-              {panel === 'crew' ? `Phi hành đoàn (${players.length}/${MAX_PLAYERS_PER_ROOM})` : 'Trò chuyện nội bộ'}
+              {panel === 'crew'
+                ? `Phi hành đoàn (${players.length}/${MAX_PLAYERS_PER_ROOM})`
+                : selfIsDead
+                ? 'Kênh linh hồn (Ẩn)'
+                : 'Trò chuyện nội bộ'}
             </h2>
             <button
               type="button"
@@ -370,19 +475,27 @@ export function GameHud({
             <ul className="divide-y divide-slate-800/80 overflow-y-auto px-3 py-1">
               {players.map((p) => {
                 const rm = getRoomById(p.roomId);
+                const isFellow = fellowImpostorIds.has(p.id);
                 return (
-                  <li key={p.id} className="flex items-center gap-2.5 py-2.5">
+                  <li key={p.id} className={`flex items-center gap-2.5 py-2.5 ${p.isDead ? 'opacity-60' : ''}`}>
                     <span
                       className="h-3.5 w-3.5 shrink-0 rounded-full border border-slate-900"
                       style={{ backgroundColor: SUIT_MAP.get(p.colorId) ?? '#38bdf8' }}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-xs font-semibold text-white">
-                        {p.name}
-                        {p.id === selfId ? ' (Bạn)' : ''}
+                      <div
+                        className={`flex items-center gap-1 truncate text-xs font-semibold ${
+                          isFellow ? 'text-rose-300' : 'text-white'
+                        }`}
+                      >
+                        <span className="truncate">
+                          {p.name}
+                          {p.id === selfId ? ' (Bạn)' : ''}
+                        </span>
+                        {p.isDead && <Skull className="h-3 w-3 shrink-0 text-sky-300" />}
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
-                        {rm ? rm.name : 'Hành lang'}
+                        {p.isDead ? 'Linh hồn' : rm ? rm.name : 'Hành lang'}
                       </div>
                     </div>
                     <span className="font-mono-num text-[10px] text-slate-400">
@@ -394,17 +507,25 @@ export function GameHud({
             </ul>
           ) : (
             <>
+              {selfIsDead && (
+                <div className="border-b border-sky-500/30 bg-sky-950/60 px-3 py-1.5 text-[11px] text-sky-200">
+                  Bạn đang là linh hồn — chỉ các linh hồn khác thấy tin nhắn này.
+                </div>
+              )}
               <div className="flex-1 space-y-2 overflow-y-auto px-3 py-2.5 text-xs">
                 {chatMessages.length === 0 ? (
                   <p className="py-4 text-center text-slate-400">Chưa có tin nhắn nào.</p>
                 ) : (
                   chatMessages.map((m) => (
-                    <div key={m.id} className="leading-relaxed">
+                    <div
+                      key={m.id}
+                      className={`leading-relaxed ${m.isGhost ? 'rounded bg-sky-950/50 px-1.5 py-0.5 text-sky-200' : ''}`}
+                    >
                       <span
                         className="font-semibold"
-                        style={{ color: SUIT_MAP.get(m.colorId) ?? '#7dd3fc' }}
+                        style={{ color: m.isGhost ? '#7dd3fc' : SUIT_MAP.get(m.colorId) ?? '#7dd3fc' }}
                       >
-                        {m.playerName}:
+                        {m.isGhost ? `[Hồn] ${m.playerName}:` : `${m.playerName}:`}
                       </span>{' '}
                       <span className="text-slate-100">{m.text}</span>
                     </div>
@@ -424,7 +545,7 @@ export function GameHud({
                   maxLength={140}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Nhắn với đồng đội..."
+                  placeholder={selfIsDead ? 'Nhắn với các linh hồn...' : 'Nhắn với đồng đội...'}
                   className="min-h-[40px] flex-1 rounded-lg border border-slate-700 bg-[#0b1320] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
                 />
                 <button
@@ -494,9 +615,16 @@ export function GameHud({
           </div>
         )}
 
-        {/* Interactive Repair [E], Mission [F], and Spray [G] prompts */}
+        {/* Interactive Repair [E], Mission [F], Spray [G], Report [R], and Impostor [Q/C/X] prompts */}
         <div className="flex flex-1 flex-wrap items-center justify-center gap-2 pb-7 sm:pb-0">
-          {nearestRepairTask && (
+          {selfIsDead && (
+            <div className="hud-surface flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-950/80 px-3.5 py-2 text-xs font-semibold text-sky-100">
+              <Ghost className="h-4 w-4 text-sky-300" />
+              Bạn là linh hồn · Xuyên cửa & quan sát đến cuối ván
+            </div>
+          )}
+
+          {!selfIsDead && nearestRepairTask && (
             <button
               type="button"
               data-testid="open-repair-btn"
@@ -509,7 +637,7 @@ export function GameHud({
               </span>
             </button>
           )}
-          {nearestMission && (
+          {!selfIsDead && nearestMission && (
             <button
               type="button"
               data-testid="open-mission-btn"
@@ -522,7 +650,7 @@ export function GameHud({
               </span>
             </button>
           )}
-          {nearestSprayTarget && onSprayAntivirus && (
+          {!selfIsDead && nearestSprayTarget && onSprayAntivirus && (
             <button
               type="button"
               data-testid="spray-antivirus-btn"
@@ -540,6 +668,66 @@ export function GameHud({
                   : 'Hết thuốc! Tới Kháng virus'}
               </span>
             </button>
+          )}
+
+          {!selfIsDead && nearestBodyToReport && (
+            <button
+              type="button"
+              data-testid="report-body-btn"
+              onClick={() => onReportBody(nearestBodyToReport.id)}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.55)] transition-transform hover:bg-rose-500 active:scale-95 animate-pulse"
+            >
+              <Megaphone className="h-4 w-4 shrink-0" />
+              <span className="truncate">Báo cáo: {nearestBodyToReport.victimName} [R]</span>
+            </button>
+          )}
+
+          {!selfIsDead && isImpostor && (
+            <>
+              <button
+                type="button"
+                data-testid="impostor-kill-btn"
+                disabled={!nearestKillTargetId || killCooldownSec > 0}
+                onClick={() => nearestKillTargetId && onKill(nearestKillTargetId)}
+                className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-300 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.45)] transition-transform hover:bg-rose-500 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-600 disabled:bg-slate-800/90 disabled:text-slate-400 disabled:shadow-none"
+              >
+                <Skull className="h-4 w-4 shrink-0" />
+                <span className="font-mono-num truncate">
+                  {killCooldownSec > 0
+                    ? `Giết (${killCooldownSec}s)`
+                    : nearestKillTargetName
+                    ? `Giết: ${nearestKillTargetName} [Q]`
+                    : 'Giết [Q]'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="impostor-door-btn"
+                onClick={onOpenDoorPanel}
+                className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-400/80 bg-[#2a0f18]/95 px-3.5 py-2 text-sm font-bold text-rose-100 shadow-lg transition-transform hover:bg-rose-950 active:scale-95"
+              >
+                <DoorClosed className="h-4 w-4 shrink-0" />
+                <span>Cửa [C]</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="impostor-emergency-btn"
+                disabled={emergencyActive || emergencyCooldownSec > 0}
+                onClick={onTriggerEmergency}
+                className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-400/80 bg-amber-600 px-3.5 py-2 text-sm font-extrabold text-slate-950 shadow-lg transition-transform hover:bg-amber-500 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-600 disabled:bg-slate-800/90 disabled:text-slate-400 disabled:shadow-none"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span className="font-mono-num truncate">
+                  {emergencyActive
+                    ? `Đang lỗi (${emergencyLeftSec}s)`
+                    : emergencyCooldownSec > 0
+                    ? `Lỗi khẩn (${emergencyCooldownSec}s)`
+                    : 'Lỗi khẩn [X]'}
+                </span>
+              </button>
+            </>
           )}
         </div>
 

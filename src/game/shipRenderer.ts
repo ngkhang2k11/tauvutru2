@@ -6,12 +6,14 @@ import {
   SUIT_COLORS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type DeadBody,
   type PlayerState,
   type RepairRoundState,
   type RoomDef,
   type RoomId,
   type ShipHazardState,
   type ShipProp,
+  type SocialState,
 } from '../shared/types';
 
 interface Star {
@@ -226,7 +228,9 @@ export class ShipRenderer {
     shieldFlash = 0,
     impactShake = 0,
     nearestSprayTarget: { kind: 'nest' | 'zombie'; id: string } | null = null,
-    sprayFx: { x: number; y: number; alpha: number }[] = []
+    sprayFx: { x: number; y: number; alpha: number }[] = [],
+    socialState: SocialState | null = null,
+    fellowImpostorIds: ReadonlySet<string> | null = null
   ): void {
     // 1. Deep space base + subtle atmospheric tint bands
     ctx.fillStyle = '#050912';
@@ -339,10 +343,18 @@ export class ShipRenderer {
       ctx.restore();
     }
 
-    // 10. Depth-sorted crewmates
+    // 9.5 Locked room blast doors & reported dead bodies
+    this.drawLockedDoors(ctx, time, socialState);
+    this.drawDeadBodies(ctx, time, socialState);
+
+    // 10. Depth-sorted crewmates (living impostors look 100% identical to crewmates;
+    // ghosts are completely invisible to living players!)
+    const selfPlayer = selfId ? players.find((p) => p.id === selfId) : undefined;
+    const viewerIsDead = Boolean(selfPlayer?.isDead);
     const sortedPlayers = [...players].sort((a, b) => a.y - b.y);
     for (const p of sortedPlayers) {
-      this.drawPlayer(ctx, p, p.id === selfId, time);
+      const isFellow = Boolean(fellowImpostorIds && fellowImpostorIds.has(p.id));
+      this.drawPlayer(ctx, p, p.id === selfId, time, viewerIsDead, isFellow);
     }
 
     // 11. Orbiting navigation arrow around self toward selected room
@@ -2738,25 +2750,150 @@ export class ShipRenderer {
     ctx.restore();
   }
 
-  private drawPlayer(ctx: CanvasRenderingContext2D, p: PlayerState, isSelf: boolean, time: number): void {
+  private drawLockedDoors(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    social: SocialState | null
+  ): void {
+    if (!social?.doorLocks) return;
+    const now = Date.now();
+    const closedRooms = new Set<RoomId>();
+    for (const [rid, entry] of Object.entries(social.doorLocks) as [RoomId, { closed: boolean; closedUntil: number } | undefined][]) {
+      if (entry && entry.closed && now < entry.closedUntil) closedRooms.add(rid);
+    }
+    if (closedRooms.size === 0) return;
+
+    const pulse = 0.72 + 0.28 * Math.sin(time * 9);
+    ctx.save();
+    for (const d of DOORWAYS) {
+      if (!closedRooms.has(d.roomId)) continue;
+      ctx.fillStyle = `rgba(127, 29, 29, ${0.86 * pulse})`;
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+
+      // Diagonal hazard stripes
+      ctx.strokeStyle = 'rgba(248, 113, 113, 0.85)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(d.x + 2, d.y + 2, d.w - 4, d.h - 4);
+
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      ctx.fillStyle = '#090f1a';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.font = '700 13px "JetBrains Mono", monospace';
+      ctx.fillStyle = '#fecaca';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('🔒', cx, cy + 1);
+    }
+    ctx.restore();
+  }
+
+  private drawDeadBodies(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    social: SocialState | null
+  ): void {
+    const bodies: DeadBody[] = social?.deadBodies ?? [];
+    if (bodies.length === 0) return;
+    const pulse = (Math.sin(time * 5.2) + 1) * 0.5;
+    ctx.save();
+    for (const b of bodies) {
+      const suit = SUIT_MAP.get(b.colorId) ?? SUIT_COLORS[0];
+      ctx.save();
+      ctx.translate(b.x, b.y);
+
+      // Alert ring so players spot the body clearly
+      ctx.strokeStyle = `rgba(244, 63, 94, ${0.42 + pulse * 0.45})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 26 + pulse * 8, 16 + pulse * 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Ground shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, 9, 20, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Fallen suit lower half
+      ctx.fillStyle = suit.primary;
+      ctx.strokeStyle = '#090f1a';
+      ctx.lineWidth = 3;
+      this.roundRect(ctx, -18, -4, 30, 18, 9);
+      ctx.fill();
+      ctx.stroke();
+
+      // Cut inner bone highlight
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.ellipse(10, 4, 6, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#991b1b';
+      ctx.beginPath();
+      ctx.arc(10, 4, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Name label
+      ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
+      const label = `Xác: ${b.victimName}`;
+      const lw = ctx.measureText(label).width + 12;
+      ctx.fillStyle = 'rgba(136, 19, 55, 0.9)';
+      this.roundRect(ctx, -lw / 2, -30, lw, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = '#ffe4e6';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, -21);
+
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawPlayer(
+    ctx: CanvasRenderingContext2D,
+    p: PlayerState,
+    isSelf: boolean,
+    time: number,
+    viewerIsDead: boolean,
+    isFellowImpostor: boolean
+  ): void {
+    // Ghosts are COMPLETELY invisible to living players!
+    if (p.isDead && !viewerIsDead) return;
+
     const suit = SUIT_MAP.get(p.colorId) ?? SUIT_COLORS[0];
-    const bob = p.isMoving ? Math.sin(time * 14 + p.x * 0.05) * 3.5 : Math.sin(time * 2.5) * 1.1;
+    const bob = p.isDead
+      ? Math.sin(time * 3.4 + p.x * 0.04) * 6 - 6
+      : p.isMoving
+      ? Math.sin(time * 14 + p.x * 0.05) * 3.5
+      : Math.sin(time * 2.5) * 1.1;
 
     ctx.save();
     ctx.translate(p.x, p.y);
+    if (p.isDead) {
+      ctx.globalAlpha = isSelf ? 0.62 : 0.45;
+    }
 
     if (isSelf) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.strokeStyle = p.isDead ? 'rgba(125, 211, 252, 0.55)' : 'rgba(255, 255, 255, 0.45)';
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.ellipse(0, 14, 21, 10, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
-    ctx.beginPath();
-    ctx.ellipse(0, 14, 15, 8, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (!p.isDead) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+      ctx.beginPath();
+      ctx.ellipse(0, 14, 15, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.translate(0, bob);
 
@@ -2764,12 +2901,14 @@ export class ShipRenderer {
     const faceSin = Math.sin(p.facing);
     const flipX = faceCos < -0.15 ? -1 : 1;
 
-    const step = p.isMoving ? Math.sin(time * 14 + p.x * 0.05) * 5 : 0;
-    ctx.fillStyle = suit.shadow;
-    ctx.beginPath();
-    ctx.ellipse(-6, 12 + step * 0.5, 5, 4, 0, 0, Math.PI * 2);
-    ctx.ellipse(6, 12 - step * 0.5, 5, 4, 0, 0, Math.PI * 2);
-    ctx.fill();
+    if (!p.isDead) {
+      const step = p.isMoving ? Math.sin(time * 14 + p.x * 0.05) * 5 : 0;
+      ctx.fillStyle = suit.shadow;
+      ctx.beginPath();
+      ctx.ellipse(-6, 12 + step * 0.5, 5, 4, 0, 0, Math.PI * 2);
+      ctx.ellipse(6, 12 - step * 0.5, 5, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.fillStyle = suit.shadow;
     ctx.strokeStyle = '#090f1a';
@@ -2779,7 +2918,7 @@ export class ShipRenderer {
     ctx.stroke();
 
     ctx.fillStyle = suit.primary;
-    ctx.strokeStyle = '#090f1a';
+    ctx.strokeStyle = p.isDead ? '#bae6fd' : '#090f1a';
     ctx.lineWidth = 3;
     this.roundRect(ctx, -14, -18, 28, 30, 12);
     ctx.fill();
@@ -2804,17 +2943,25 @@ export class ShipRenderer {
     ctx.ellipse(vx - 2.5, vy - 2, 3, 1.5, -0.3, 0, Math.PI * 2);
     ctx.fill();
 
+    const labelText = p.isDead ? `${p.name} (Hồn)` : p.name;
     ctx.font = '600 13px "Be Vietnam Pro", sans-serif';
-    const textW = Math.max(40, ctx.measureText(p.name).width + 12);
+    const textW = Math.max(40, ctx.measureText(labelText).width + 12);
     ctx.fillStyle = isSelf ? 'rgba(15, 23, 42, 0.88)' : 'rgba(15, 23, 42, 0.72)';
     this.roundRect(ctx, -textW / 2, -44, textW, 20, 6);
     ctx.fill();
-    ctx.fillStyle = isSelf ? '#ffffff' : '#e2e8f0';
+    // Living impostors look identical to crewmates — only fellow impostors see a red name label!
+    ctx.fillStyle = p.isDead
+      ? '#bae6fd'
+      : isFellowImpostor
+      ? '#fb7185'
+      : isSelf
+      ? '#ffffff'
+      : '#e2e8f0';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(p.name, 0, -34);
+    ctx.fillText(labelText, 0, -34);
 
-    if (p.emote && p.emoteUntil > Date.now()) {
+    if (p.emote && p.emoteUntil > Date.now() && !p.isDead) {
       const em = EMOTE_MAP.get(p.emote);
       if (em) {
         const floatY = -74 - Math.sin(time * 5) * 4;

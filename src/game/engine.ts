@@ -3,15 +3,23 @@ import { getLocationLabel, getRoomAtPoint, moveWithCollision } from '../shared/p
 import { getNearestRepairableTask, REPAIR_STATION_MAP } from '../shared/repairs';
 import { ROOMS, SPAWN_POINTS } from '../shared/shipLayout';
 import {
+  findNearestKillTarget,
+  findNearestReportableBody,
+  getClosedRoomSet,
+} from '../shared/socialDeduction';
+import {
   PLAYER_SPEED,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type DeadBody,
   type EmoteId,
   type GamePhase,
+  type PlayerRole,
   type PlayerState,
   type RepairRoundState,
   type RoomId,
   type ShipHazardState,
+  type SocialState,
 } from '../shared/types';
 import { ShipRenderer } from './shipRenderer';
 import { sound } from './sound';
@@ -35,6 +43,10 @@ export interface HudSnapshot {
   nearestRepairStationId: string | null;
   nearestMissionId: string | null;
   nearestSprayTarget: SprayTargetInfo | null;
+  nearestKillTargetId: string | null;
+  nearestKillTargetName: string | null;
+  nearestBodyToReport: DeadBody | null;
+  selfIsDead: boolean;
 }
 
 export interface EngineCallbacks {
@@ -102,6 +114,12 @@ export class ShipGameEngine {
   private nearestRepairStationId: string | null = null;
   private nearestMissionId: string | null = null;
   private nearestSprayTarget: SprayTargetInfo | null = null;
+  private socialState: SocialState | null = null;
+  private selfRole: PlayerRole = 'crew';
+  private fellowImpostorIds = new Set<string>();
+  private nearestKillTargetId: string | null = null;
+  private nearestKillTargetName: string | null = null;
+  private nearestBodyToReport: DeadBody | null = null;
   private sprayFx: { x: number; y: number; alpha: number }[] = [];
   private shieldFlash = 0;
   private impactShake = 0;
@@ -216,44 +234,41 @@ export class ShipGameEngine {
     const wx = (sx - this.viewportW / 2) / this.zoom + this.camX;
     const wy = (sy - this.viewportH / 2) / this.zoom + this.camY;
 
-    // Allow tapping directly on a nearby broken repair station to open it
-    if (this.repairRound && this.repairRound.status === 'active') {
-      const self = this.players.get(this.selfId);
-      if (self) {
+    const selfPlayer = this.players.get(this.selfId);
+    if (selfPlayer && !selfPlayer.isDead) {
+      // Allow tapping directly on a nearby broken repair station to open it
+      if (this.repairRound && this.repairRound.status === 'active') {
         for (const task of this.repairRound.tasks) {
           if (task.fixed) continue;
           const st = REPAIR_STATION_MAP.get(task.stationId);
           if (!st) continue;
-          if (Math.hypot(wx - st.x, wy - st.y) <= 44 && Math.hypot(self.x - st.x, self.y - st.y) <= 135) {
+          if (Math.hypot(wx - st.x, wy - st.y) <= 44 && Math.hypot(selfPlayer.x - st.x, selfPlayer.y - st.y) <= 135) {
             this.moveTarget = null;
             this.cb.onRepairStationTap?.(task.stationId);
             return;
           }
         }
       }
-    }
 
-    // Allow tapping directly on a nearby zombie or virus nest to spray antivirus
-    const selfPlayer = this.players.get(this.selfId);
-    if (selfPlayer && this.hazards?.outbreak?.active) {
-      for (const z of this.hazards.outbreak.zombies) {
-        if (Math.hypot(wx - z.x, wy - z.y) <= 44 && Math.hypot(selfPlayer.x - z.x, selfPlayer.y - z.y) <= 135) {
-          this.moveTarget = null;
-          this.cb.onSprayTargetTap?.('zombie', z.id);
-          return;
+      // Allow tapping directly on a nearby zombie or virus nest to spray antivirus
+      if (this.hazards?.outbreak?.active) {
+        for (const z of this.hazards.outbreak.zombies) {
+          if (Math.hypot(wx - z.x, wy - z.y) <= 44 && Math.hypot(selfPlayer.x - z.x, selfPlayer.y - z.y) <= 135) {
+            this.moveTarget = null;
+            this.cb.onSprayTargetTap?.('zombie', z.id);
+            return;
+          }
+        }
+        for (const n of this.hazards.outbreak.nests) {
+          if (Math.hypot(wx - n.x, wy - n.y) <= 48 && Math.hypot(selfPlayer.x - n.x, selfPlayer.y - n.y) <= 135) {
+            this.moveTarget = null;
+            this.cb.onSprayTargetTap?.('nest', n.id);
+            return;
+          }
         }
       }
-      for (const n of this.hazards.outbreak.nests) {
-        if (Math.hypot(wx - n.x, wy - n.y) <= 48 && Math.hypot(selfPlayer.x - n.x, selfPlayer.y - n.y) <= 135) {
-          this.moveTarget = null;
-          this.cb.onSprayTargetTap?.('nest', n.id);
-          return;
-        }
-      }
-    }
 
-    // Allow tapping directly on a nearby mission station to open it
-    if (selfPlayer) {
+      // Allow tapping directly on a nearby mission station to open it
       const now = Date.now();
       for (const mission of ROOM_MISSIONS) {
         const readyAt = this.hazards?.missionCooldowns?.[mission.id] ?? 0;
@@ -347,6 +362,23 @@ export class ShipGameEngine {
 
   setHazards(hazards: ShipHazardState | null): void {
     this.hazards = hazards;
+    this.hudDirty = true;
+  }
+
+  setSocialState(social: SocialState | null): void {
+    this.socialState = social;
+    if (social?.deadIds) {
+      const deadSet = new Set(social.deadIds);
+      for (const p of this.players.values()) {
+        p.isDead = deadSet.has(p.id);
+      }
+    }
+    this.hudDirty = true;
+  }
+
+  setRoleInfo(role: PlayerRole, fellowIds: string[]): void {
+    this.selfRole = role;
+    this.fellowImpostorIds = new Set(fellowIds);
     this.hudDirty = true;
   }
 
@@ -541,6 +573,37 @@ export class ShipGameEngine {
       this.hudDirty = true;
     }
 
+    const killTarget =
+      this.phase === 'playing' &&
+      self &&
+      !self.isDead &&
+      this.selfRole === 'impostor' &&
+      !this.socialState?.meeting?.active &&
+      !this.socialState?.matchEnd
+        ? findNearestKillTarget(self, playerList, this.fellowImpostorIds)
+        : null;
+    const nextKillId = killTarget?.id ?? null;
+    if (nextKillId !== this.nearestKillTargetId) {
+      this.nearestKillTargetId = nextKillId;
+      this.nearestKillTargetName = killTarget?.name ?? null;
+      this.hudDirty = true;
+    }
+
+    const reportBody =
+      this.phase === 'playing' &&
+      self &&
+      !self.isDead &&
+      this.socialState &&
+      !this.socialState.meeting?.active &&
+      !this.socialState.matchEnd
+        ? findNearestReportableBody(self, this.socialState.deadBodies)
+        : null;
+    const nextBodyId = reportBody?.id ?? null;
+    if (nextBodyId !== (this.nearestBodyToReport?.id ?? null)) {
+      this.nearestBodyToReport = reportBody;
+      this.hudDirty = true;
+    }
+
     // Decay shield flash, impact shake & spray mist bursts smoothly
     if (this.shieldFlash > 0) this.shieldFlash = Math.max(0, this.shieldFlash - dt * 2.2);
     if (this.impactShake > 0) this.impactShake = Math.max(0, this.impactShake - dt * 1.8);
@@ -568,7 +631,9 @@ export class ShipGameEngine {
       this.shieldFlash,
       this.impactShake,
       this.nearestSprayTarget,
-      this.sprayFx
+      this.sprayFx,
+      this.socialState,
+      this.fellowImpostorIds
     );
 
     // Push discrete HUD updates ONLY when state or quantized position actually changed
@@ -591,6 +656,10 @@ export class ShipGameEngine {
           nearestRepairStationId: this.nearestRepairStationId,
           nearestMissionId: this.nearestMissionId,
           nearestSprayTarget: this.nearestSprayTarget,
+          nearestKillTargetId: this.nearestKillTargetId,
+          nearestKillTargetName: this.nearestKillTargetName,
+          nearestBodyToReport: this.nearestBodyToReport,
+          selfIsDead: Boolean(self?.isDead),
         });
       }
     }
@@ -627,12 +696,14 @@ export class ShipGameEngine {
       this.nearestRepairStationId ?? '',
       this.nearestMissionId ?? '',
       this.nearestSprayTarget ? `${this.nearestSprayTarget.kind}:${this.nearestSprayTarget.id}:${this.nearestSprayTarget.label}` : '',
+      this.nearestKillTargetId ?? '',
+      this.nearestBodyToReport?.id ?? '',
       String(list.length),
     ];
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       parts.push(
-        `${p.id}:${p.name}:${p.colorId}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
+        `${p.id}:${p.name}:${p.colorId}:${p.isDead ? 'D' : 'A'}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
       );
     }
     return parts.join('|');
@@ -688,7 +759,10 @@ export class ShipGameEngine {
 
     const prevX = self.x;
     const prevY = self.y;
-    const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt);
+    const closedRooms = self.isDead
+      ? null
+      : getClosedRoomSet(this.socialState?.doorLocks, Date.now());
+    const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt, undefined, closedRooms);
     self.x = next.x;
     self.y = next.y;
     self.vx = vx;

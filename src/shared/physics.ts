@@ -50,11 +50,39 @@ export function isCellWalkable(col: number, row: number): boolean {
 }
 
 /**
+ * Returns true if a circle at (x, y) overlaps any doorway belonging to a closed room.
+ */
+export function isBlockedByClosedDoor(
+  x: number,
+  y: number,
+  radius: number,
+  closedRooms?: ReadonlySet<RoomId> | null
+): boolean {
+  if (!closedRooms || closedRooms.size === 0) return false;
+  for (const d of DOORWAYS) {
+    if (!closedRooms.has(d.roomId)) continue;
+    const closestX = Math.max(d.x, Math.min(x, d.x + d.w));
+    const closestY = Math.max(d.y, Math.min(y, d.y + d.h));
+    const dx = x - closestX;
+    const dy = y - closestY;
+    if (dx * dx + dy * dy < radius * radius) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Returns true if a circle of `radius` centered at (x, y) lies entirely
  * inside the walkable union of rooms, corridors, and doorways, AND does
- * not collide with any solid prop.
+ * not collide with any solid prop or closed door.
  */
-export function isPositionClear(x: number, y: number, radius = PLAYER_RADIUS): boolean {
+export function isPositionClear(
+  x: number,
+  y: number,
+  radius = PLAYER_RADIUS,
+  closedRooms?: ReadonlySet<RoomId> | null
+): boolean {
   if (x < radius || y < radius || x > WORLD_WIDTH - radius || y > WORLD_HEIGHT - radius) {
     return false;
   }
@@ -75,6 +103,11 @@ export function isPositionClear(x: number, y: number, radius = PLAYER_RADIUS): b
     const col = Math.floor((x + dx) / CELL_SIZE);
     const row = Math.floor((y + dy) / CELL_SIZE);
     if (!isCellWalkable(col, row)) return false;
+  }
+
+  // Closed door check (only applied when actor is alive / not ghost)
+  if (isBlockedByClosedDoor(x, y, radius, closedRooms)) {
+    return false;
   }
 
   // Circle vs solid props AABB check
@@ -100,7 +133,8 @@ export function moveWithCollision(
   y: number,
   dx: number,
   dy: number,
-  radius = PLAYER_RADIUS
+  radius = PLAYER_RADIUS,
+  closedRooms?: ReadonlySet<RoomId> | null
 ): { x: number; y: number } {
   const dist = Math.hypot(dx, dy);
   if (dist === 0) return { x, y };
@@ -115,11 +149,11 @@ export function moveWithCollision(
 
   for (let i = 0; i < steps; i++) {
     const tryX = curX + stepX;
-    if (isPositionClear(tryX, curY, radius)) {
+    if (isPositionClear(tryX, curY, radius, closedRooms)) {
       curX = tryX;
     }
     const tryY = curY + stepY;
-    if (isPositionClear(curX, tryY, radius)) {
+    if (isPositionClear(curX, tryY, radius, closedRooms)) {
       curY = tryY;
     }
   }

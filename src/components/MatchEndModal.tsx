@@ -1,0 +1,94 @@
+import { LogOut, RotateCcw, ShieldCheck, Skull } from 'lucide-react';
+import type { MatchEndState } from '../shared/types';
+
+interface MatchEndModalProps {
+  matchEnd: MatchEndState;
+  onRestart: () => void;
+  onLeave: () => void;
+}
+
+export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalProps) {
+  const crewWon = matchEnd.winner === 'crew';
+
+  const reasonText =
+    matchEnd.reason === 'impostors_eliminated'
+      ? 'Toàn bộ kẻ sát nhân đã bị loại bỏ khỏi tàu K-8!'
+      : matchEnd.reason === 'emergency_expired'
+      ? 'Không kịp sửa lỗi khẩn cấp trong 60 giây!'
+      : 'Kẻ sát nhân đã tiêu diệt toàn bộ phi hành đoàn!';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/84 p-4 backdrop-blur-sm"
+    >
+      <div
+        className={`w-full max-w-md overflow-hidden rounded-2xl border bg-[#0d1220]/96 shadow-2xl ${
+          crewWon ? 'border-emerald-500/70 shadow-emerald-950/60' : 'border-rose-500/70 shadow-rose-950/60'
+        }`}
+      >
+        <div
+          className={`h-1.5 w-full ${
+            crewWon
+              ? 'bg-gradient-to-r from-emerald-500 via-cyan-400 to-emerald-500'
+              : 'bg-gradient-to-r from-rose-600 via-red-500 to-rose-600'
+          }`}
+        />
+
+        <div className="p-6 text-center">
+          <div
+            className={`mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border ${
+              crewWon
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                : 'border-rose-500/60 bg-rose-500/15 text-rose-400'
+            }`}
+          >
+            {crewWon ? <ShieldCheck className="h-9 w-9" /> : <Skull className="h-9 w-9" />}
+          </div>
+
+          <h2
+            className={`font-display text-2xl font-extrabold tracking-wide sm:text-3xl ${
+              crewWon ? 'text-emerald-300' : 'text-rose-300'
+            }`}
+          >
+            {crewWon ? 'PHI HÀNH ĐOÀN THẮNG' : 'SÁT NHÂN THẮNG'}
+          </h2>
+          <p className="mt-2 text-sm text-slate-300">{reasonText}</p>
+
+          <div className="mt-5 rounded-xl border border-slate-700/70 bg-slate-900/75 p-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Kẻ sát nhân trong ván này
+            </span>
+            <p className="mt-1 text-base font-bold text-rose-300">
+              {matchEnd.impostorNames.length > 0
+                ? matchEnd.impostorNames.join(' · ')
+                : 'Không có'}
+            </p>
+          </div>
+
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+            <button
+              type="button"
+              onClick={onRestart}
+              className={`flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold text-white transition-colors ${
+                crewWon ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-500 hover:bg-rose-400'
+              }`}
+            >
+              <RotateCcw className="h-4 w-4" />
+              Chơi ván mới
+            </button>
+            <button
+              type="button"
+              onClick={onLeave}
+              className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl border border-slate-600/80 bg-slate-800/90 px-4 text-sm font-semibold text-slate-100 transition-colors hover:bg-slate-700 sm:min-w-[132px]"
+            >
+              <LogOut className="h-4 w-4" />
+              Rời phòng
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

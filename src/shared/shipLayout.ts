@@ -598,6 +598,14 @@ export const SPAWN_POINTS: { x: number; y: number }[] = [
   { x: 1990, y: 1450 },
   { x: 2310, y: 1450 },
   { x: 2150, y: 1410 },
+  { x: 2150, y: 1490 },
+  { x: 1990, y: 1415 },
+  { x: 2310, y: 1415 },
+  { x: 1990, y: 1485 },
+  { x: 2310, y: 1485 },
+  { x: 1910, y: 1450 },
+  { x: 2390, y: 1450 },
+  { x: 2150, y: 1455 },
 ];
 
 export const ROOM_MAP = new Map<RoomId, RoomDef>(ROOMS.map((r) => [r.id, r]));

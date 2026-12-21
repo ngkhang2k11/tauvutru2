@@ -142,19 +142,19 @@ test('markStationRepaired is idempotent and completes round when all tasks fixed
   const next = createNextRepairRound(r3.round, now + 20000, { count: 3, rng: createSeededRng(10) });
   assert.equal(next.roundNumber, 2);
   assert.equal(next.status, 'active');
-  assert.equal(next.endsAt, now + 20000 + 120000);
-  assert.equal(next.durationSec, 120);
+  assert.equal(next.endsAt, now + 20000 + 230000);
+  assert.equal(next.durationSec, 230);
 
   // Verify very low leftover time (<45s) and large accumulated time (>600s) carry over without clamping
   const shortCompleted = { ...r3.round, savedRemainingMs: 5000 };
   const shortNext = createNextRepairRound(shortCompleted, now + 30000, { count: 3, rng: createSeededRng(11) });
-  assert.equal(shortNext.endsAt, now + 30000 + 15000);
-  assert.equal(shortNext.durationSec, 15);
+  assert.equal(shortNext.endsAt, now + 30000 + 125000);
+  assert.equal(shortNext.durationSec, 125);
 
   const longCompleted = { ...r3.round, savedRemainingMs: 700000 };
   const longNext = createNextRepairRound(longCompleted, now + 40000, { count: 3, rng: createSeededRng(12) });
-  assert.equal(longNext.endsAt, now + 40000 + 710000);
-  assert.equal(longNext.durationSec, 710);
+  assert.equal(longNext.endsAt, now + 40000 + 820000);
+  assert.equal(longNext.durationSec, 820);
 });
 
 test('resolveRoundStatus fails active round after deadline expires', () => {

@@ -5,6 +5,7 @@ import {
   GRID_ROWS,
   clampToWalkable,
   getRoomAtPoint,
+  isBlockedByClosedDoor,
   isPositionClear,
   moveWithCollision,
   normalizeRoomCode,
@@ -12,7 +13,7 @@ import {
   sanitizePlayerName,
 } from './physics';
 import { DOORWAYS, ROOMS, SPAWN_POINTS } from './shipLayout';
-import { CELL_SIZE, PLAYER_RADIUS } from './types';
+import { CELL_SIZE, PLAYER_RADIUS, type RoomId } from './types';
 
 test('ship contains all 21 requested unique rooms', () => {
   assert.equal(ROOMS.length, 21);
@@ -84,8 +85,8 @@ test('no rooms overlap each other', () => {
   }
 });
 
-test('all 8 spawn points are clear and walkable', () => {
-  assert.equal(SPAWN_POINTS.length, 8);
+test('all 16 spawn points are clear and walkable', () => {
+  assert.equal(SPAWN_POINTS.length, 16);
   for (let i = 0; i < SPAWN_POINTS.length; i++) {
     const sp = SPAWN_POINTS[i];
     assert.equal(isPositionClear(sp.x, sp.y, PLAYER_RADIUS), true, `Spawn ${i} (${sp.x},${sp.y}) is blocked`);
@@ -167,4 +168,15 @@ test('sanitizers clean names, chat text, and room codes', () => {
   assert.equal(sanitizePlayerName('   '), 'Phi hành gia');
   assert.equal(sanitizeChatText('Xin chào\x00 thế giới!'), 'Xin chào thế giới!');
   assert.equal(normalizeRoomCode('ab-12!cdef'), 'AB12CD');
+});
+
+test('closed room doors block doorway passage while open doors remain clear', () => {
+  const medDoor = DOORWAYS.find((d) => d.roomId === 'medbay')!;
+  const cx = medDoor.x + medDoor.w / 2;
+  const cy = medDoor.y + medDoor.h / 2;
+  const closed = new Set<RoomId>(['medbay']);
+
+  assert.equal(isBlockedByClosedDoor(cx, cy, PLAYER_RADIUS, closed), true);
+  assert.equal(isPositionClear(cx, cy, PLAYER_RADIUS, closed), false);
+  assert.equal(isPositionClear(cx, cy, PLAYER_RADIUS, null), true);
 });

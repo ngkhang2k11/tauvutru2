@@ -125,6 +125,14 @@ export const SUIT_COLORS: SuitColor[] = [
   { id: 'tangerine', name: 'Cam rực', primary: '#fb923c', shadow: '#c2410c', visor: '#ffedd5' },
   { id: 'ivory', name: 'Trắng ngà', primary: '#e2e8f0', shadow: '#64748b', visor: '#38bdf8' },
   { id: 'rose', name: 'Hồng phấn', primary: '#f472b6', shadow: '#be185d', visor: '#fce7f3' },
+  { id: 'cyan', name: 'Xanh lơ', primary: '#22d3ee', shadow: '#0e7490', visor: '#cffafe' },
+  { id: 'lime', name: 'Xanh cốm', primary: '#a3e635', shadow: '#4d7c0f', visor: '#ecfccb' },
+  { id: 'indigo', name: 'Chàm sâu', primary: '#818cf8', shadow: '#4338ca', visor: '#e0e7ff' },
+  { id: 'teal', name: 'Xanh mòng két', primary: '#2dd4bf', shadow: '#0f766e', visor: '#ccfbf1' },
+  { id: 'crimson', name: 'Đỏ đô', primary: '#e11d48', shadow: '#881337', visor: '#ffe4e6' },
+  { id: 'gold', name: 'Vàng đồng', primary: '#eab308', shadow: '#854d0e', visor: '#fef9c3' },
+  { id: 'slate', name: 'Xám thép', primary: '#94a3b8', shadow: '#334155', visor: '#f1f5f9' },
+  { id: 'fuchsia', name: 'Tím hồng', primary: '#e879f9', shadow: '#a21caf', visor: '#fae8ff' },
 ];
 
 export type EmoteId = 'wave' | 'ok' | 'alert' | 'heart' | 'o2' | 'wrench';
@@ -145,9 +153,10 @@ export interface ChatMessage {
   colorId: string;
   text: string;
   timestamp: number;
+  isGhost?: boolean;
 }
 
-export const MAX_PLAYERS_PER_ROOM = 8;
+export const MAX_PLAYERS_PER_ROOM = 16;
 export const PLAYER_RADIUS = 18;
 export const PLAYER_SPEED = 270;
 export const WORLD_WIDTH = 4440;
@@ -180,7 +189,89 @@ export interface PlayerState {
   isMoving: boolean;
   linkMode?: 'local' | 'p2p' | 'relay';
   isBot?: boolean;
+  isDead?: boolean;
   vitals?: PlayerVitals;
+}
+
+// --- Social Deduction (Impostors, Ghosts, Doors, Emergency Sabotage, Meetings) ---
+export type PlayerRole = 'crew' | 'impostor';
+
+export interface DeadBody {
+  id: string;
+  victimId: string;
+  victimName: string;
+  colorId: string;
+  x: number;
+  y: number;
+  roomId: RoomId | null;
+  killedAt: number;
+}
+
+export interface DoorLockEntry {
+  roomId: RoomId;
+  closed: boolean;
+  /** Timestamp when a closed door automatically reopens */
+  closedUntil: number;
+  /** Timestamp when this room's door can be closed again (20s cooldown) */
+  cooldownUntil: number;
+}
+
+export interface EmergencySabotageState {
+  active: boolean;
+  stationId: string;
+  roomId: RoomId;
+  startedAt: number;
+  endsAt: number;
+  label: string;
+}
+
+export interface MeetingState {
+  active: boolean;
+  reporterId: string;
+  reporterName: string;
+  victimName: string;
+  bodyRoomId: RoomId | null;
+  startedAt: number;
+  endsAt: number;
+  /** Map of voterId -> targetPlayerId */
+  votes: Record<string, string>;
+}
+
+export interface EjectionResult {
+  ejectedId: string | null;
+  ejectedName: string | null;
+  wasImpostor: boolean;
+  remainingImpostors: number;
+  reason: 'voted' | 'no_votes';
+  timestamp: number;
+  displayUntil: number;
+}
+
+export type MatchWinner = 'crew' | 'impostors';
+
+export interface MatchEndState {
+  winner: MatchWinner;
+  reason: 'impostors_eliminated' | 'crew_eliminated' | 'emergency_expired';
+  impostorIds: string[];
+  impostorNames: string[];
+  endedAt: number;
+}
+
+export interface SocialState {
+  deadIds: string[];
+  deadBodies: DeadBody[];
+  doorLocks: Partial<Record<RoomId, DoorLockEntry>>;
+  emergency: EmergencySabotageState | null;
+  emergencyCooldownUntil: number;
+  meeting: MeetingState | null;
+  lastEjection: EjectionResult | null;
+  matchEnd: MatchEndState | null;
+  /** Secret total impostor count in the room (not their identities!) */
+  totalImpostors: number;
+  livingImpostorCount: number;
+  livingCrewCount: number;
+  /** Per-player kill cooldown timestamps (only sent privately via role_assigned or sanitized) */
+  killCooldowns: Record<string, number>;
 }
 
 export type RepairTaskType =
@@ -369,7 +460,13 @@ export type ClientToServerMessage =
   | { type: 'repair_start_round'; durationSec?: number; count?: number }
   | { type: 'mission_complete'; missionId: string }
   | { type: 'trigger_asteroid' }
-  | { type: 'spray_antivirus'; targetKind: 'nest' | 'zombie'; targetId: string };
+  | { type: 'spray_antivirus'; targetKind: 'nest' | 'zombie'; targetId: string }
+  | { type: 'impostor_kill'; targetId: string }
+  | { type: 'toggle_door'; roomId: RoomId; closed: boolean }
+  | { type: 'trigger_emergency' }
+  | { type: 'report_body'; bodyId: string }
+  | { type: 'cast_vote'; targetId: string }
+  | { type: 'restart_match' };
 
 export type RtcSignalPayload =
   | { kind: 'offer'; sdp: string }
@@ -386,6 +483,10 @@ export type ServerToClientMessage =
       chat: ChatMessage[];
       repairs: RepairRoundState;
       hazards: ShipHazardState;
+      social?: SocialState;
+      role?: PlayerRole;
+      fellowImpostorIds?: string[];
+      killCooldownUntil?: number;
       isHost: boolean;
     }
   | { type: 'player_joined'; player: PlayerState }
@@ -396,6 +497,8 @@ export type ServerToClientMessage =
   | { type: 'chat_message'; message: ChatMessage }
   | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }
   | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
+  | { type: 'social_state'; social: SocialState }
+  | { type: 'role_assigned'; role: PlayerRole; fellowImpostorIds: string[]; killCooldownUntil: number }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean } }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 

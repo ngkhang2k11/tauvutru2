@@ -63,7 +63,7 @@ export function TitleScreen({
               Đại Hải Trình
             </h1>
             <p className="text-xs font-medium tracking-wide text-slate-300 sm:text-sm">
-              Tàu vũ trụ K-8 · 21 phòng · P2P tối đa 8 người
+              Tàu vũ trụ K-8 · 21 phòng · P2P tối đa 16 người
             </p>
           </div>
         </div>
@@ -87,7 +87,7 @@ export function TitleScreen({
 
             <div>
               <span className="block text-xs font-medium text-slate-300">Màu bộ đồ</span>
-              <div className="mt-2 grid grid-cols-4 gap-2 sm:grid-cols-8">
+              <div className="mt-2 grid grid-cols-8 gap-1.5">
                 {SUIT_COLORS.map((c) => {
                   const selected = c.id === colorId;
                   return (

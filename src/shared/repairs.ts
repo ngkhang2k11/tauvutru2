@@ -9,7 +9,7 @@ import type {
 export const DEFAULT_ROUND_DURATION_SEC = 180;
 export const DEFAULT_FAULT_COUNT = 8;
 export const NEXT_ROUND_DELAY_SEC = 10;
-export const ROUND_CLEAR_BONUS_SEC = 10;
+export const ROUND_CLEAR_BONUS_SEC = 120;
 export const INTERACT_RADIUS = 105;
 
 export const ALL_FAULT_TYPES: RepairTaskType[] = [
@@ -314,7 +314,7 @@ export function createRepairRound(
 
 /**
  * Starts the next repair round by carrying over the previous round's remaining
- * time plus ROUND_CLEAR_BONUS_SEC (10s) instead of resetting to the default duration.
+ * time plus ROUND_CLEAR_BONUS_SEC (120s / +2 minutes) instead of resetting to the default duration.
  */
 export function createNextRepairRound(
   prevRound: RepairRoundState,
