@@ -5,6 +5,8 @@ import {
   ALL_FAULT_TYPES,
   NEXT_ROUND_DELAY_SEC,
   REPAIR_STATIONS,
+  ROUND_CLEAR_BONUS_SEC,
+  createNextRepairRound,
   createRepairRound,
   createSeededRng,
   formatCountdown,
@@ -19,6 +21,7 @@ import {
   generateWireColors,
   getNearestRepairableTask,
   getNextRoundCountdownMs,
+  getNextRoundTotalMs,
   markStationRepaired,
   resolveRoundStatus,
   shouldAutoStartNextRound,
@@ -130,9 +133,28 @@ test('markStationRepaired is idempotent and completes round when all tasks fixed
   assert.equal(r3.round.status, 'completed');
   assert.equal(r3.round.completedAt, now + 10000);
   assert.equal(r3.round.nextRoundAt, now + 10000 + NEXT_ROUND_DELAY_SEC * 1000);
+  assert.equal(r3.round.savedRemainingMs, 110000);
+  assert.equal(getNextRoundTotalMs(r3.round), 110000 + ROUND_CLEAR_BONUS_SEC * 1000);
   assert.equal(getNextRoundCountdownMs(r3.round, now + 14000), 6000);
   assert.equal(shouldAutoStartNextRound(r3.round, now + 19999), false);
   assert.equal(shouldAutoStartNextRound(r3.round, now + 20000), true);
+
+  const next = createNextRepairRound(r3.round, now + 20000, { count: 3, rng: createSeededRng(10) });
+  assert.equal(next.roundNumber, 2);
+  assert.equal(next.status, 'active');
+  assert.equal(next.endsAt, now + 20000 + 120000);
+  assert.equal(next.durationSec, 120);
+
+  // Verify very low leftover time (<45s) and large accumulated time (>600s) carry over without clamping
+  const shortCompleted = { ...r3.round, savedRemainingMs: 5000 };
+  const shortNext = createNextRepairRound(shortCompleted, now + 30000, { count: 3, rng: createSeededRng(11) });
+  assert.equal(shortNext.endsAt, now + 30000 + 15000);
+  assert.equal(shortNext.durationSec, 15);
+
+  const longCompleted = { ...r3.round, savedRemainingMs: 700000 };
+  const longNext = createNextRepairRound(longCompleted, now + 40000, { count: 3, rng: createSeededRng(12) });
+  assert.equal(longNext.endsAt, now + 40000 + 710000);
+  assert.equal(longNext.durationSec, 710);
 });
 
 test('resolveRoundStatus fails active round after deadline expires', () => {

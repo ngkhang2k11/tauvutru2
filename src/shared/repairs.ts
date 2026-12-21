@@ -9,6 +9,7 @@ import type {
 export const DEFAULT_ROUND_DURATION_SEC = 180;
 export const DEFAULT_FAULT_COUNT = 8;
 export const NEXT_ROUND_DELAY_SEC = 10;
+export const ROUND_CLEAR_BONUS_SEC = 10;
 export const INTERACT_RADIUS = 105;
 
 export const ALL_FAULT_TYPES: RepairTaskType[] = [
@@ -312,6 +313,33 @@ export function createRepairRound(
 }
 
 /**
+ * Starts the next repair round by carrying over the previous round's remaining
+ * time plus ROUND_CLEAR_BONUS_SEC (10s) instead of resetting to the default duration.
+ */
+export function createNextRepairRound(
+  prevRound: RepairRoundState,
+  now: number,
+  options?: {
+    count?: number;
+    rng?: () => number;
+  }
+): RepairRoundState {
+  const next = createRepairRound(now, {
+    roundNumber: prevRound.roundNumber + 1,
+    count: options?.count,
+    rng: options?.rng,
+  });
+  const totalMs = getNextRoundTotalMs(prevRound);
+  const durationSec = Math.max(1, Math.ceil(totalMs / 1000));
+  return {
+    ...next,
+    startedAt: now,
+    endsAt: now + totalMs,
+    durationSec,
+  };
+}
+
+/**
  * Called whenever an unshielded asteroid hits Tàu K-8:
  * Spawns 5–6 NEW repair faults on currently unbroken stations!
  */
@@ -359,15 +387,29 @@ export function spawnImpactFaults(
     };
   });
 
-  // Give the crew at least 45 extra seconds if hull impact happens when time is low
+  // Give the crew at least 75 extra seconds if hull impact happens when time is low
   const minEnd = now + 75000;
-  const endsAt = round.status === 'active' ? Math.max(round.endsAt, minEnd) : now + round.durationSec * 1000;
+  const resumeBaseMs =
+    round.status === 'active'
+      ? Math.max(0, round.endsAt - now)
+      : round.status === 'completed' && typeof round.savedRemainingMs === 'number'
+      ? Math.max(0, round.savedRemainingMs)
+      : round.durationSec * 1000;
+  const endsAt = Math.max(now + resumeBaseMs, minEnd);
+  const durationSec =
+    round.status === 'active'
+      ? Math.max(round.durationSec, Math.ceil((endsAt - round.startedAt) / 1000))
+      : Math.max(1, Math.ceil((endsAt - now) / 1000));
 
   return {
     round: {
       ...round,
       status: 'active',
       endsAt,
+      durationSec,
+      completedAt: undefined,
+      nextRoundAt: undefined,
+      savedRemainingMs: undefined,
       tasks: [...kept, ...added],
     },
     added,
@@ -391,6 +433,7 @@ export function resolveRoundStatus(round: RepairRoundState, now: number): Repair
       status: 'completed',
       completedAt: now,
       nextRoundAt: now + NEXT_ROUND_DELAY_SEC * 1000,
+      savedRemainingMs: Math.max(0, round.endsAt - now),
     };
   }
   if (now >= round.endsAt) {
@@ -425,11 +468,20 @@ export function markStationRepaired(
         ? {
             completedAt: now,
             nextRoundAt: now + NEXT_ROUND_DELAY_SEC * 1000,
+            savedRemainingMs: Math.max(0, checked.endsAt - now),
           }
         : {}),
     },
     changed: true,
   };
+}
+
+export function getNextRoundTotalMs(round: RepairRoundState): number {
+  const savedMs =
+    typeof round.savedRemainingMs === 'number'
+      ? Math.max(0, round.savedRemainingMs)
+      : 0;
+  return savedMs + ROUND_CLEAR_BONUS_SEC * 1000;
 }
 
 export function getNextRoundCountdownMs(round: RepairRoundState, now: number): number {

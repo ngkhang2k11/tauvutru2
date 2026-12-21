@@ -386,7 +386,7 @@ export function GameHud({
                       </div>
                     </div>
                     <span className="font-mono-num text-[10px] text-slate-400">
-                      {p.id === selfId ? 'Máy' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
+                      {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
                     </span>
                   </li>
                 );

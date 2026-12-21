@@ -11,8 +11,10 @@ import {
 import {
   FAULT_TYPE_META,
   NEXT_ROUND_DELAY_SEC,
+  ROUND_CLEAR_BONUS_SEC,
   formatCountdown,
   getNextRoundCountdownMs,
+  getNextRoundTotalMs,
   getRemainingMs,
 } from '../shared/repairs';
 import { getRoomById } from '../shared/shipLayout';
@@ -41,6 +43,7 @@ export function RepairAlertBoard({
   const isFailed = round.status === 'failed';
   const nextRoundMs = isDone ? getNextRoundCountdownMs(round, nowMs) : 0;
   const nextRoundSec = isDone ? Math.ceil(nextRoundMs / 1000) : 0;
+  const nextRoundTotalMs = isDone ? getNextRoundTotalMs(round) : 0;
   const progressPct = isDone
     ? Math.max(0, Math.min(100, (nextRoundMs / (NEXT_ROUND_DELAY_SEC * 1000)) * 100))
     : Math.max(0, Math.min(100, (remainingMs / (round.durationSec * 1000)) * 100));
@@ -140,7 +143,7 @@ export function RepairAlertBoard({
               </h3>
               <p className="text-[11px] text-slate-400">
                 {isDone
-                  ? `Đợt lỗi tiếp theo sẽ tự xuất hiện sau ${nextRoundSec}s.`
+                  ? `Đợt sau sau ${nextRoundSec}s · Giữ thời gian dư +${ROUND_CLEAR_BONUS_SEC}s (${formatCountdown(nextRoundTotalMs)}).`
                   : isFailed
                   ? `Chỉ kịp sửa ${fixedCount}/${total} vị trí trước khi hết giờ.`
                   : 'Chọn một phòng lỗi để bật mũi tên dẫn đường.'}
@@ -226,8 +229,9 @@ export function RepairAlertBoard({
               Hoàn tất sửa chữa toàn tàu!
             </div>
             <div className="text-[11px] text-slate-300">
-              Đã xử lý {fixedCount}/{total} lỗi · Đợt lỗi mới sau{' '}
-              <span className="font-mono-num font-bold text-emerald-300">{nextRoundSec}s</span>
+              Sau <span className="font-mono-num font-bold text-emerald-300">{nextRoundSec}s</span> · Đợt mới có{' '}
+              <span className="font-mono-num font-bold text-[#7dd3fc]">{formatCountdown(nextRoundTotalMs)}</span>{' '}
+              (+{ROUND_CLEAR_BONUS_SEC}s thưởng)
             </div>
           </div>
         </div>

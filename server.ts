@@ -7,6 +7,17 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
+  BOT_REFILL_DELAY_MS,
+  createBotBrain,
+  howManyBotsShouldYield,
+  howManyBotsToAdd,
+  pickBotIdentity,
+  pickRandomGreeting,
+  pickRandomYieldMessage,
+  tickCrewBots,
+  type BotBrainState,
+} from './src/shared/crewAi';
+import {
   clampToWalkable,
   getRoomAtPoint,
   normalizeRoomCode,
@@ -17,6 +28,7 @@ import { SPAWN_POINTS, getRoomById } from './src/shared/shipLayout';
 import { getMissionById } from './src/shared/missions';
 import {
   addBonusTime,
+  createNextRepairRound,
   createRepairRound,
   markStationRepaired,
   resolveRoundStatus,
@@ -69,7 +81,11 @@ interface ClientRecord {
 interface RoomRecord {
   code: string;
   hostId: string;
-  players: Map<string, { state: PlayerState; client: ClientRecord }>;
+  players: Map<string, { state: PlayerState; client: ClientRecord | null }>;
+  botBrains: Map<string, BotBrainState>;
+  nextBotSpawnAt: number;
+  lastBotTickAt: number;
+  botSeq: number;
   chat: ChatMessage[];
   repairs: RepairRoundState;
   hazards: ShipHazardState;
@@ -94,8 +110,8 @@ function safeColor(raw: unknown): string {
   return SUIT_COLORS[0].id;
 }
 
-function send(ws: WebSocket, msg: ServerToClientMessage): void {
-  if (ws.readyState === WebSocket.OPEN) {
+function send(ws: WebSocket | null | undefined, msg: ServerToClientMessage): void {
+  if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
   }
 }
@@ -104,10 +120,106 @@ function broadcast(room: RoomRecord, msg: ServerToClientMessage, excludeId?: str
   const payload = JSON.stringify(msg);
   for (const [id, entry] of room.players) {
     if (excludeId && id === excludeId) continue;
-    if (entry.client.ws.readyState === WebSocket.OPEN) {
+    if (entry.client && entry.client.ws.readyState === WebSocket.OPEN) {
       entry.client.ws.send(payload);
     }
   }
+}
+
+function getRoomCounts(room: RoomRecord): { humans: number; bots: number } {
+  let humans = 0;
+  let bots = 0;
+  for (const entry of room.players.values()) {
+    if (entry.state.isBot) bots++;
+    else humans++;
+  }
+  return { humans, bots };
+}
+
+function pickOpenSpawn(room: RoomRecord) {
+  const used = new Set<string>();
+  for (const entry of room.players.values()) {
+    used.add(`${Math.round(entry.state.x / 30)}:${Math.round(entry.state.y / 30)}`);
+  }
+  for (const sp of SPAWN_POINTS) {
+    if (!used.has(`${Math.round(sp.x / 30)}:${Math.round(sp.y / 30)}`)) return sp;
+  }
+  return SPAWN_POINTS[room.players.size % SPAWN_POINTS.length];
+}
+
+function emitBotChatInRoom(room: RoomRecord, bot: PlayerState, text: string, now: number): void {
+  const chatMsg: ChatMessage = {
+    id: crypto.randomUUID(),
+    playerId: bot.id,
+    playerName: bot.name,
+    colorId: bot.colorId,
+    text: sanitizeChatText(text),
+    timestamp: now,
+  };
+  room.chat.push(chatMsg);
+  if (room.chat.length > MAX_CHAT_HISTORY) {
+    room.chat.shift();
+  }
+  broadcast(room, { type: 'chat_message', message: chatMsg });
+}
+
+function removeBotFromRoom(room: RoomRecord, botId: string): void {
+  if (!room.players.delete(botId)) return;
+  room.botBrains.delete(botId);
+  broadcast(room, { type: 'player_left', playerId: botId });
+}
+
+function yieldBotsForHumanInRoom(room: RoomRecord, now: number): void {
+  const { humans, bots } = getRoomCounts(room);
+  const yieldCount = howManyBotsShouldYield(humans, bots);
+  if (yieldCount <= 0) return;
+
+  const botIds = Array.from(room.botBrains.keys());
+  for (let i = 0; i < yieldCount && i < botIds.length; i++) {
+    const botId = botIds[botIds.length - 1 - i];
+    const botEntry = room.players.get(botId);
+    if (botEntry) {
+      emitBotChatInRoom(room, botEntry.state, pickRandomYieldMessage(), now);
+    }
+    removeBotFromRoom(room, botId);
+  }
+}
+
+function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void {
+  if (room.players.size >= MAX_PLAYERS_PER_ROOM) return;
+  const states = Array.from(room.players.values()).map((e) => e.state);
+  const identity = pickBotIdentity(states);
+  const spawn = pickOpenSpawn(room);
+  const botId = `bot_${++room.botSeq}_${crypto.randomBytes(2).toString('hex')}`;
+
+  const botState: PlayerState = {
+    id: botId,
+    name: identity.name,
+    colorId: identity.colorId,
+    x: spawn.x,
+    y: spawn.y,
+    vx: 0,
+    vy: 0,
+    facing: 0,
+    roomId: getRoomAtPoint(spawn.x, spawn.y),
+    emote: null,
+    emoteUntil: 0,
+    isMoving: false,
+    isBot: true,
+    vitals: createInitialVitals(),
+  };
+
+  room.players.set(botId, { state: botState, client: null });
+  room.botBrains.set(botId, createBotBrain(botId, spawn.x, spawn.y, now));
+  broadcast(room, { type: 'player_joined', player: botState });
+  if (announce) {
+    emitBotChatInRoom(room, botState, pickRandomGreeting(), now);
+  }
+}
+
+function resetBotBrainInRoom(room: RoomRecord, playerId: string, x: number, y: number, now: number): void {
+  if (!room.botBrains.has(playerId)) return;
+  room.botBrains.set(playerId, createBotBrain(playerId, x, y, now));
 }
 
 function leaveCurrentRoom(client: ClientRecord): void {
@@ -119,11 +231,24 @@ function leaveCurrentRoom(client: ClientRecord): void {
   room.players.delete(client.id);
   broadcast(room, { type: 'player_left', playerId: client.id });
 
-  if (room.players.size === 0) {
+  const { humans, bots } = getRoomCounts(room);
+  if (humans === 0) {
+    room.botBrains.clear();
     rooms.delete(room.code);
-  } else if (room.hostId === client.id) {
-    const nextHost = room.players.keys().next().value;
-    if (nextHost) room.hostId = nextHost;
+    return;
+  }
+
+  if (room.hostId === client.id) {
+    for (const [id, entry] of room.players) {
+      if (!entry.state.isBot) {
+        room.hostId = id;
+        break;
+      }
+    }
+  }
+
+  if (howManyBotsToAdd(humans, bots) > 0) {
+    room.nextBotSpawnAt = Date.now() + BOT_REFILL_DELAY_MS;
   }
 }
 
@@ -134,8 +259,10 @@ function joinRoomInternal(
   rawColor: unknown,
   isHost: boolean
 ): void {
-  const spawnIdx = room.players.size % SPAWN_POINTS.length;
-  const spawn = SPAWN_POINTS[spawnIdx];
+  const now = Date.now();
+  yieldBotsForHumanInRoom(room, now);
+
+  const spawn = pickOpenSpawn(room);
   const name = sanitizePlayerName(typeof rawName === 'string' ? rawName : '');
   const colorId = safeColor(rawColor);
 
@@ -152,13 +279,23 @@ function joinRoomInternal(
     emote: null,
     emoteUntil: 0,
     isMoving: false,
+    isBot: false,
     vitals: createInitialVitals(),
   };
 
   room.players.set(client.id, { state: playerState, client });
   client.roomCode = room.code;
 
-  room.repairs = resolveRoundStatus(room.repairs, Date.now());
+  // Populate smart AI crewmates immediately for newly created rooms
+  if (isHost && room.botBrains.size === 0) {
+    const counts = getRoomCounts(room);
+    const needed = howManyBotsToAdd(counts.humans, counts.bots);
+    for (let i = 0; i < needed; i++) {
+      spawnBotInRoom(room, now, false);
+    }
+  }
+
+  room.repairs = resolveRoundStatus(room.repairs, now);
   send(client.ws, {
     type: 'room_joined',
     roomCode: room.code,
@@ -213,6 +350,10 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         code,
         hostId: client.id,
         players: new Map(),
+        botBrains: new Map(),
+        nextBotSpawnAt: 0,
+        lastBotTickAt: now,
+        botSeq: 0,
         chat: [],
         repairs: createRepairRound(now, { roundNumber: 1 }),
         hazards: createInitialHazards(now),
@@ -237,7 +378,8 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         });
         return;
       }
-      if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+      // Allow real humans to join when only AI bots fill remaining seats
+      if (getRoomCounts(room).humans >= MAX_PLAYERS_PER_ROOM) {
         send(client.ws, {
           type: 'error',
           message: `Phòng ${code} đã đủ ${MAX_PLAYERS_PER_ROOM} người chơi.`,
@@ -363,7 +505,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       if (typeof msg.targetId !== 'string' || !isValidRtcSignal(msg.signal)) return;
       // Room isolation: only signal peers in the same room!
       const target = room.players.get(msg.targetId);
-      if (!target) return;
+      if (!target || !target.client) return;
       send(target.client.ws, {
         type: 'rtc_signal',
         fromId: client.id,
@@ -419,7 +561,8 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         entry.state.isMoving = false;
         entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
         entry.state.vitals = createInitialVitals();
-        send(entry.client.ws, {
+        resetBotBrainInRoom(room, entry.state.id, spawn.x, spawn.y, now);
+        send(entry.client?.ws, {
           type: 'player_vitals',
           playerId: entry.state.id,
           vitals: entry.state.vitals,
@@ -472,7 +615,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const currentVitals = entry.state.vitals ?? createInitialVitals();
       const updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
       entry.state.vitals = updatedVitals;
-      send(entry.client.ws, {
+      send(entry.client?.ws, {
         type: 'player_vitals',
         playerId: entry.state.id,
         vitals: updatedVitals,
@@ -647,7 +790,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
 
       const vitals = entry.state.vitals ?? createInitialVitals();
       if (vitals.antivirusCharges <= 0) {
-        send(entry.client.ws, {
+        send(entry.client?.ws, {
           type: 'error',
           message: 'Đã hết thuốc kháng virus! Hãy tới phòng Kháng virus hoặc Phòng khám để nạp thêm.',
         });
@@ -660,7 +803,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       room.hazards = res.state;
       const nextVitals = { ...vitals, antivirusCharges: Math.max(0, vitals.antivirusCharges - 1) };
       entry.state.vitals = nextVitals;
-      send(entry.client.ws, {
+      send(entry.client?.ws, {
         type: 'player_vitals',
         playerId: entry.state.id,
         vitals: nextVitals,
@@ -736,7 +879,7 @@ async function startServer(): Promise<void> {
       code: room.code,
       playerCount: room.players.size,
       maxPlayers: MAX_PLAYERS_PER_ROOM,
-      full: room.players.size >= MAX_PLAYERS_PER_ROOM,
+      full: getRoomCounts(room).humans >= MAX_PLAYERS_PER_ROOM,
     });
   });
 
@@ -802,7 +945,7 @@ async function startServer(): Promise<void> {
           broadcast(room, { type: 'repair_state', repairs: room.repairs });
         }
       } else if (shouldAutoStartNextRound(room.repairs, now)) {
-        room.repairs = createRepairRound(now, { roundNumber: room.repairs.roundNumber + 1 });
+        room.repairs = createNextRepairRound(room.repairs, now);
         broadcast(room, { type: 'repair_state', repairs: room.repairs });
       }
 
@@ -893,13 +1036,14 @@ async function startServer(): Promise<void> {
           entry.state.x = MEDBAY_RESPAWN_POINT.x;
           entry.state.y = MEDBAY_RESPAWN_POINT.y;
           entry.state.roomId = 'medbay';
+          resetBotBrainInRoom(room, entry.state.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
           entry.state.vitals = {
             hp: 75,
             hunger: 65,
             stamina: 75,
             antivirusCharges: Math.max(curV.antivirusCharges, 1),
           };
-          send(entry.client.ws, {
+          send(entry.client?.ws, {
             type: 'player_vitals',
             playerId: entry.state.id,
             vitals: entry.state.vitals,
@@ -929,12 +1073,12 @@ async function startServer(): Promise<void> {
           hzChanged = false;
         } else {
           entry.state.vitals = { ...curV, hp: nextHp };
-          send(entry.client.ws, {
+          send(entry.client?.ws, {
             type: 'player_vitals',
             playerId: entry.state.id,
             vitals: entry.state.vitals,
           });
-          send(entry.client.ws, {
+          send(entry.client?.ws, {
             type: 'hazard_state',
             hazards: room.hazards,
             event: {
@@ -956,7 +1100,8 @@ async function startServer(): Promise<void> {
           entry.state.x = MEDBAY_RESPAWN_POINT.x;
           entry.state.y = MEDBAY_RESPAWN_POINT.y;
           entry.state.roomId = 'medbay';
-          send(entry.client.ws, {
+          resetBotBrainInRoom(room, entry.state.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
+          send(entry.client?.ws, {
             type: 'player_vitals',
             playerId: entry.state.id,
             vitals: dr.vitals,
@@ -978,7 +1123,7 @@ async function startServer(): Promise<void> {
           Math.floor(curV.hunger) !== Math.floor(dr.vitals.hunger) ||
           Math.floor(curV.stamina) !== Math.floor(dr.vitals.stamina)
         ) {
-          send(entry.client.ws, {
+          send(entry.client?.ws, {
             type: 'player_vitals',
             playerId: entry.state.id,
             vitals: dr.vitals,
@@ -992,9 +1137,177 @@ async function startServer(): Promise<void> {
     }
   }, 1000);
 
+  // Smooth AI crewmate simulation tick for WS fallback rooms (200ms / 5 Hz)
+  const botSweep = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (room.repairs.status === 'failed') continue;
+      const dtSec = Math.max(0.05, Math.min(0.4, (now - room.lastBotTickAt) / 1000));
+      room.lastBotTickAt = now;
+
+      const { humans, bots } = getRoomCounts(room);
+      if (humans === 0) continue;
+
+      if (howManyBotsToAdd(humans, bots) > 0 && now >= room.nextBotSpawnAt) {
+        spawnBotInRoom(room, now, true);
+        room.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
+      }
+
+      if (room.botBrains.size === 0) continue;
+      const stateMap = new Map<string, PlayerState>();
+      for (const [id, entry] of room.players) {
+        stateMap.set(id, entry.state);
+      }
+
+      const actions = tickCrewBots(room.botBrains, stateMap, room.repairs, room.hazards, now, dtSec);
+      for (const action of actions) {
+        const botEntry = room.players.get(action.botId);
+        if (!botEntry) continue;
+
+        if (action.type === 'move') {
+          const clamped = clampToWalkable(action.x, action.y, botEntry.state.x, botEntry.state.y);
+          const roomId = getRoomAtPoint(clamped.x, clamped.y);
+          botEntry.state.x = clamped.x;
+          botEntry.state.y = clamped.y;
+          botEntry.state.vx = action.vx;
+          botEntry.state.vy = action.vy;
+          botEntry.state.facing = action.facing;
+          botEntry.state.isMoving = action.isMoving;
+          botEntry.state.roomId = roomId;
+          broadcast(room, {
+            type: 'player_moved',
+            playerId: action.botId,
+            x: clamped.x,
+            y: clamped.y,
+            vx: action.vx,
+            vy: action.vy,
+            facing: action.facing,
+            isMoving: action.isMoving,
+            roomId,
+          });
+        } else if (action.type === 'emote') {
+          const emoteUntil = now + 2600;
+          botEntry.state.emote = action.emote;
+          botEntry.state.emoteUntil = emoteUntil;
+          broadcast(room, {
+            type: 'player_emote',
+            playerId: action.botId,
+            emote: action.emote,
+            emoteUntil,
+          });
+        } else if (action.type === 'chat') {
+          emitBotChatInRoom(room, botEntry.state, action.text, now);
+        } else if (action.type === 'repair_complete') {
+          const prevStatus = room.repairs.status;
+          const res = markStationRepaired(room.repairs, action.stationId, botEntry.state.name, now);
+          room.repairs = res.round;
+          if (res.changed) {
+            broadcast(room, {
+              type: 'repair_state',
+              repairs: room.repairs,
+              lastFixed: { stationId: action.stationId, playerName: botEntry.state.name },
+            });
+          } else if (prevStatus !== room.repairs.status) {
+            broadcast(room, { type: 'repair_state', repairs: room.repairs });
+          }
+        } else if (action.type === 'mission_complete') {
+          const mission = getMissionById(action.missionId);
+          if (!mission) continue;
+          botEntry.state.vitals = applyMissionRewardsToVitals(
+            botEntry.state.vitals ?? createInitialVitals(),
+            mission.type
+          );
+          let hz: ShipHazardState = { ...room.hazards };
+          let repairsChanged = false;
+          let eventMessage = `${botEntry.state.name} hoàn thành: ${mission.shortName}!`;
+          let eventKind: 'shield_recharged' | 'asteroid_defeated' | 'mission_done' = 'mission_done';
+          switch (mission.type) {
+            case 'recharge_shield':
+              hz = rechargeShieldLayer({ ...hz, crewScore: hz.crewScore + 70 });
+              eventKind = 'shield_recharged';
+              eventMessage = `${botEntry.state.name} nạp thêm khiên (${hz.shieldHitsLeft}/${hz.maxShieldLayers * hz.hitsPerLayer} lần chắn)!`;
+              break;
+            case 'shoot_asteroids': {
+              const def = defeatNearestAsteroid({ ...hz, ammoCount: Math.max(0, hz.ammoCount - 1) });
+              hz = def.defeated ? def.state : { ...hz, ammoCount: Math.max(0, hz.ammoCount - 1), crewScore: hz.crewScore + 65 };
+              if (def.defeated) {
+                eventKind = 'asteroid_defeated';
+                eventMessage = `${botEntry.state.name} đã bắn tan ${def.defeated.label}!`;
+              }
+              break;
+            }
+            case 'dodge_asteroids': {
+              const def = defeatNearestAsteroid(hz);
+              hz = def.defeated ? def.state : { ...hz, crewScore: hz.crewScore + 80 };
+              if (def.defeated) {
+                eventKind = 'asteroid_defeated';
+                eventMessage = `${botEntry.state.name} đã né gọn ${def.defeated.label}!`;
+              }
+              break;
+            }
+            case 'oxygen_garden':
+              hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 16) };
+              eventMessage = `${botEntry.state.name} tạo thêm ô xi (+16% O₂)!`;
+              break;
+            case 'hydro_harvest':
+              hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
+              break;
+            case 'ammo_reload':
+              hz = { ...hz, ammoCount: Math.min(99, hz.ammoCount + 12), crewScore: hz.crewScore + 60 };
+              break;
+            case 'map_scan':
+            case 'comms_decode':
+            case 'craft_antivirus': {
+              const rev = revealAllNests({ ...hz, crewScore: hz.crewScore + 85 });
+              hz = rev.state;
+              if (mission.type === 'comms_decode') {
+                room.repairs = addBonusTime(room.repairs, 10);
+                repairsChanged = true;
+              }
+              break;
+            }
+            case 'reactor_boost':
+              hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
+              room.repairs = addBonusTime(room.repairs, 10);
+              repairsChanged = true;
+              break;
+            default:
+              hz = { ...hz, crewScore: hz.crewScore + 70 };
+              break;
+          }
+          room.hazards = hz;
+          if (repairsChanged) broadcast(room, { type: 'repair_state', repairs: room.repairs });
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: room.hazards,
+            event: { id: crypto.randomUUID(), kind: eventKind, message: eventMessage, timestamp: now },
+          });
+        } else if (action.type === 'spray_antivirus') {
+          const curV = botEntry.state.vitals ?? createInitialVitals();
+          if (curV.antivirusCharges <= 0) continue;
+          const res = applyAntivirusSpray(room.hazards, botEntry.state.x, botEntry.state.y, action.targetKind, action.targetId);
+          if (!res.ok) continue;
+          room.hazards = res.state;
+          botEntry.state.vitals = { ...curV, antivirusCharges: Math.max(0, curV.antivirusCharges - 1) };
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: room.hazards,
+            event: {
+              id: crypto.randomUUID(),
+              kind: res.outbreakCleared ? 'outbreak_cleared' : res.outcome === 'nest_destroyed' ? 'nest_destroyed' : 'mission_done',
+              message: `${botEntry.state.name} đã xịt kháng virus!`,
+              timestamp: now,
+            },
+          });
+        }
+      }
+    }
+  }, 200);
+
   server.on('close', () => {
     clearInterval(heartbeat);
     clearInterval(repairSweep);
+    clearInterval(botSweep);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

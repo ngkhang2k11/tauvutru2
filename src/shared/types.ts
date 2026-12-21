@@ -179,6 +179,7 @@ export interface PlayerState {
   emoteUntil: number;
   isMoving: boolean;
   linkMode?: 'local' | 'p2p' | 'relay';
+  isBot?: boolean;
   vitals?: PlayerVitals;
 }
 
@@ -262,6 +263,7 @@ export interface RepairRoundState {
   tasks: ActiveRepairTask[];
   completedAt?: number;
   nextRoundAt?: number;
+  savedRemainingMs?: number;
 }
 
 export interface IncomingAsteroid {

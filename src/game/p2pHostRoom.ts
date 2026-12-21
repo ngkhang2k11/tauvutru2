@@ -1,3 +1,15 @@
+import {
+  BOT_REFILL_DELAY_MS,
+  BOT_TICK_INTERVAL_MS,
+  createBotBrain,
+  howManyBotsShouldYield,
+  howManyBotsToAdd,
+  pickBotIdentity,
+  pickRandomGreeting,
+  pickRandomYieldMessage,
+  tickCrewBots,
+  type BotBrainState,
+} from '../shared/crewAi';
 import { getMissionById } from '../shared/missions';
 import {
   clampToWalkable,
@@ -7,6 +19,7 @@ import {
 } from '../shared/physics';
 import {
   addBonusTime,
+  createNextRepairRound,
   createRepairRound,
   markStationRepaired,
   resolveRoundStatus,
@@ -79,11 +92,16 @@ export class P2PHostRoom {
   readonly hostId: string;
   private players = new Map<string, PlayerState>();
   private rates = new Map<string, RateRecord>();
+  private botBrains = new Map<string, BotBrainState>();
   private chat: ChatMessage[] = [];
   private repairs: RepairRoundState;
   private hazards: ShipHazardState;
   private transport: HostRoomTransport;
   private sweepTimer: number | null = null;
+  private botTimer: number | null = null;
+  private lastBotTickAt = 0;
+  private nextBotSpawnAt = 0;
+  private botSeq = 0;
 
   constructor(code: string, hostId: string, transport: HostRoomTransport, now = Date.now()) {
     this.code = code;
@@ -94,8 +112,13 @@ export class P2PHostRoom {
   }
 
   start(): void {
-    if (this.sweepTimer !== null) return;
-    this.sweepTimer = window.setInterval(() => this.tick(Date.now()), 1000);
+    if (this.sweepTimer === null) {
+      this.sweepTimer = window.setInterval(() => this.tick(Date.now()), 1000);
+    }
+    if (this.botTimer === null) {
+      this.lastBotTickAt = Date.now();
+      this.botTimer = window.setInterval(() => this.tickBots(Date.now()), BOT_TICK_INTERVAL_MS);
+    }
   }
 
   destroy(): void {
@@ -103,6 +126,11 @@ export class P2PHostRoom {
       window.clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
+    if (this.botTimer !== null) {
+      window.clearInterval(this.botTimer);
+      this.botTimer = null;
+    }
+    this.botBrains.clear();
     this.players.clear();
     this.rates.clear();
   }
@@ -113,6 +141,107 @@ export class P2PHostRoom {
 
   hasPlayer(id: string): boolean {
     return this.players.has(id);
+  }
+
+  private getCounts(): { humans: number; bots: number } {
+    let humans = 0;
+    let bots = 0;
+    for (const p of this.players.values()) {
+      if (p.isBot) bots++;
+      else humans++;
+    }
+    return { humans, bots };
+  }
+
+  private pickOpenSpawnIndex(): number {
+    const used = new Set<string>();
+    for (const p of this.players.values()) {
+      used.add(`${Math.round(p.x / 30)}:${Math.round(p.y / 30)}`);
+    }
+    for (let i = 0; i < SPAWN_POINTS.length; i++) {
+      const sp = SPAWN_POINTS[i];
+      if (!used.has(`${Math.round(sp.x / 30)}:${Math.round(sp.y / 30)}`)) return i;
+    }
+    return this.players.size % SPAWN_POINTS.length;
+  }
+
+  private spawnBot(now: number, announce: boolean): PlayerState | null {
+    if (this.players.size >= MAX_PLAYERS_PER_ROOM) return null;
+    const identity = pickBotIdentity(this.players.values());
+    const spawn = SPAWN_POINTS[this.pickOpenSpawnIndex()];
+    const botId = `bot_${++this.botSeq}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const botState: PlayerState = {
+      id: botId,
+      name: identity.name,
+      colorId: identity.colorId,
+      x: spawn.x,
+      y: spawn.y,
+      vx: 0,
+      vy: 0,
+      facing: 0,
+      roomId: getRoomAtPoint(spawn.x, spawn.y),
+      emote: null,
+      emoteUntil: 0,
+      isMoving: false,
+      linkMode: 'local',
+      isBot: true,
+      vitals: createInitialVitals(),
+    };
+
+    this.players.set(botId, botState);
+    this.botBrains.set(botId, createBotBrain(botId, spawn.x, spawn.y, now));
+    this.transport.broadcast({ type: 'player_joined', player: botState });
+
+    if (announce) {
+      this.emitBotChat(botState, pickRandomGreeting(), now);
+    }
+    return botState;
+  }
+
+  private emitBotChat(bot: PlayerState, text: string, now: number): void {
+    const chatMsg: ChatMessage = {
+      id: makeId(),
+      playerId: bot.id,
+      playerName: bot.name,
+      colorId: bot.colorId,
+      text: sanitizeChatText(text),
+      timestamp: now,
+    };
+    this.chat.push(chatMsg);
+    if (this.chat.length > MAX_CHAT_HISTORY) {
+      this.chat.shift();
+    }
+    this.transport.broadcast({ type: 'chat_message', message: chatMsg });
+  }
+
+  private yieldBotsForIncomingHuman(now: number): void {
+    const { humans, bots } = this.getCounts();
+    const yieldCount = howManyBotsShouldYield(humans, bots);
+    if (yieldCount <= 0) return;
+
+    const botIds = Array.from(this.botBrains.keys());
+    for (let i = 0; i < yieldCount && i < botIds.length; i++) {
+      const botId = botIds[botIds.length - 1 - i];
+      const bot = this.players.get(botId);
+      if (bot) {
+        this.emitBotChat(bot, pickRandomYieldMessage(), now);
+      }
+      this.removePlayer(botId);
+    }
+  }
+
+  private ensureInitialBots(now: number): void {
+    const { humans, bots } = this.getCounts();
+    const needed = howManyBotsToAdd(humans, bots);
+    for (let i = 0; i < needed; i++) {
+      this.spawnBot(now, false);
+    }
+  }
+
+  private resetBotBrain(botId: string, x: number, y: number, now: number): void {
+    if (!this.botBrains.has(botId)) return;
+    this.botBrains.set(botId, createBotBrain(botId, x, y, now));
   }
 
   addPlayer(playerId: string, rawName: unknown, rawColor: unknown, isHost: boolean): boolean {
@@ -133,6 +262,10 @@ export class P2PHostRoom {
       return true;
     }
 
+    const now = Date.now();
+    // Make room immediately by asking AI bots to leave when a real player joins
+    this.yieldBotsForIncomingHuman(now);
+
     if (this.players.size >= MAX_PLAYERS_PER_ROOM) {
       this.transport.sendTo(playerId, {
         type: 'error',
@@ -141,8 +274,7 @@ export class P2PHostRoom {
       return false;
     }
 
-    const spawnIdx = this.players.size % SPAWN_POINTS.length;
-    const spawn = SPAWN_POINTS[spawnIdx];
+    const spawn = SPAWN_POINTS[this.pickOpenSpawnIndex()];
     const name = sanitizePlayerName(typeof rawName === 'string' ? rawName : '');
     const colorId = safeColor(rawColor);
 
@@ -160,12 +292,18 @@ export class P2PHostRoom {
       emoteUntil: 0,
       isMoving: false,
       linkMode: isHost ? 'local' : 'p2p',
+      isBot: false,
       vitals: createInitialVitals(),
     };
 
     this.players.set(playerId, playerState);
-    this.rates.set(playerId, { lastMsgTime: Date.now(), msgCount: 0 });
-    this.repairs = resolveRoundStatus(this.repairs, Date.now());
+    this.rates.set(playerId, { lastMsgTime: now, msgCount: 0 });
+    this.repairs = resolveRoundStatus(this.repairs, now);
+
+    // If the host just opened a room with few real players, populate smart AI crewmates right away
+    if (isHost && this.botBrains.size === 0) {
+      this.ensureInitialBots(now);
+    }
 
     this.transport.sendTo(playerId, {
       type: 'room_joined',
@@ -183,23 +321,40 @@ export class P2PHostRoom {
   }
 
   removePlayer(playerId: string): void {
-    if (!this.players.delete(playerId)) return;
+    const removed = this.players.get(playerId);
+    if (!removed) return;
+    this.players.delete(playerId);
     this.rates.delete(playerId);
+    this.botBrains.delete(playerId);
     this.transport.broadcast({ type: 'player_left', playerId });
+
+    if (!removed.isBot) {
+      const { humans, bots } = this.getCounts();
+      if (humans === 0) {
+        for (const botId of Array.from(this.botBrains.keys())) {
+          this.players.delete(botId);
+          this.botBrains.delete(botId);
+        }
+      } else if (howManyBotsToAdd(humans, bots) > 0) {
+        this.nextBotSpawnAt = Date.now() + BOT_REFILL_DELAY_MS;
+      }
+    }
   }
 
   handleMessage(senderId: string, msg: ClientToServerMessage, now = Date.now()): void {
     if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
 
-    // Rate limit per peer (max 90 msgs/sec)
-    const rate = this.rates.get(senderId) ?? { lastMsgTime: now, msgCount: 0 };
-    if (now - rate.lastMsgTime > 1000) {
-      rate.lastMsgTime = now;
-      rate.msgCount = 0;
+    // Rate limit per human peer (max 90 msgs/sec)
+    if (!this.botBrains.has(senderId)) {
+      const rate = this.rates.get(senderId) ?? { lastMsgTime: now, msgCount: 0 };
+      if (now - rate.lastMsgTime > 1000) {
+        rate.lastMsgTime = now;
+        rate.msgCount = 0;
+      }
+      rate.msgCount++;
+      this.rates.set(senderId, rate);
+      if (rate.msgCount > 90) return;
     }
-    rate.msgCount++;
-    this.rates.set(senderId, rate);
-    if (rate.msgCount > 90) return;
 
     switch (msg.type) {
       case 'join_room': {
@@ -344,6 +499,7 @@ export class P2PHostRoom {
           player.isMoving = false;
           player.roomId = getRoomAtPoint(spawn.x, spawn.y);
           player.vitals = createInitialVitals();
+          this.resetBotBrain(player.id, spawn.x, spawn.y, now);
           this.transport.sendTo(player.id, {
             type: 'player_vitals',
             playerId: player.id,
@@ -625,6 +781,74 @@ export class P2PHostRoom {
     }
   }
 
+  private tickBots(now: number): void {
+    const dtSec = Math.max(0.05, Math.min(0.4, (now - this.lastBotTickAt) / 1000));
+    this.lastBotTickAt = now;
+    if (this.repairs.status === 'failed') return;
+
+    const { humans, bots } = this.getCounts();
+    if (humans === 0) return;
+
+    if (howManyBotsToAdd(humans, bots) > 0 && now >= this.nextBotSpawnAt) {
+      this.spawnBot(now, true);
+      this.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
+    }
+
+    if (this.botBrains.size === 0) return;
+
+    const actions = tickCrewBots(
+      this.botBrains,
+      this.players,
+      this.repairs,
+      this.hazards,
+      now,
+      dtSec
+    );
+    for (const action of actions) {
+      if (action.type === 'move') {
+        this.handleMessage(
+          action.botId,
+          {
+            type: 'move',
+            x: action.x,
+            y: action.y,
+            vx: action.vx,
+            vy: action.vy,
+            facing: action.facing,
+            isMoving: action.isMoving,
+          },
+          now
+        );
+      } else if (action.type === 'emote') {
+        this.handleMessage(action.botId, { type: 'emote', emote: action.emote }, now);
+      } else if (action.type === 'chat') {
+        this.handleMessage(action.botId, { type: 'chat', text: action.text }, now);
+      } else if (action.type === 'repair_complete') {
+        this.handleMessage(
+          action.botId,
+          { type: 'repair_complete', stationId: action.stationId },
+          now
+        );
+      } else if (action.type === 'mission_complete') {
+        this.handleMessage(
+          action.botId,
+          { type: 'mission_complete', missionId: action.missionId },
+          now
+        );
+      } else if (action.type === 'spray_antivirus') {
+        this.handleMessage(
+          action.botId,
+          {
+            type: 'spray_antivirus',
+            targetKind: action.targetKind,
+            targetId: action.targetId,
+          },
+          now
+        );
+      }
+    }
+  }
+
   private tick(now: number): void {
     if (this.players.size === 0) return;
 
@@ -635,7 +859,7 @@ export class P2PHostRoom {
         this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
       }
     } else if (shouldAutoStartNextRound(this.repairs, now)) {
-      this.repairs = createRepairRound(now, { roundNumber: this.repairs.roundNumber + 1 });
+      this.repairs = createNextRepairRound(this.repairs, now);
       this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
     }
 
@@ -722,6 +946,7 @@ export class P2PHostRoom {
         player.x = MEDBAY_RESPAWN_POINT.x;
         player.y = MEDBAY_RESPAWN_POINT.y;
         player.roomId = 'medbay';
+        this.resetBotBrain(player.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
         player.vitals = {
           hp: 75,
           hunger: 65,
@@ -787,6 +1012,7 @@ export class P2PHostRoom {
         player.x = MEDBAY_RESPAWN_POINT.x;
         player.y = MEDBAY_RESPAWN_POINT.y;
         player.roomId = 'medbay';
+        this.resetBotBrain(player.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
         this.transport.sendTo(player.id, {
           type: 'player_vitals',
           playerId: player.id,

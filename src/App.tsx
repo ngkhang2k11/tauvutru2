@@ -11,7 +11,7 @@ import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
 import { getMissionById } from './shared/missions';
 import { normalizeRoomCode } from './shared/physics';
-import { resolveRoundStatus } from './shared/repairs';
+import { ROUND_CLEAR_BONUS_SEC, formatCountdown, resolveRoundStatus } from './shared/repairs';
 import { getRoomById } from './shared/shipLayout';
 import { createInitialVitals } from './shared/shipHazards';
 import type {
@@ -177,7 +177,10 @@ export default function App() {
         } else if (prevStatus === 'active' && repairs.status === 'failed') {
           sound.playRoundFailed();
         } else if (prevStatus === 'completed' && repairs.status === 'active') {
-          showRepairToast(`Đợt lỗi mới (#${repairs.roundNumber}) đã xuất hiện!`, 'cyan');
+          showRepairToast(
+            `Đợt lỗi mới (#${repairs.roundNumber}) · Thời gian ${formatCountdown(repairs.durationSec * 1000)} (+${ROUND_CLEAR_BONUS_SEC}s thưởng)!`,
+            'cyan'
+          );
         }
       },
       onHazardState: (nextHazards, event) => {
