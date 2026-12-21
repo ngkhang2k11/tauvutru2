@@ -15,9 +15,11 @@ import {
   clampToWalkable,
   getRoomAtPoint,
   isBlockedByClosedDoor,
+  isPositionClear,
   sanitizeChatText,
   sanitizePlayerName,
 } from '../shared/physics';
+import { canUseVentTravel } from '../shared/vents';
 import {
   FAULT_TYPE_META,
   REPAIR_STATION_MAP,
@@ -33,7 +35,9 @@ import {
   MEDBAY_RESPAWN_POINT,
   advanceShipHazards,
   applyAntivirusSpray,
+  applyMissionResourceDelta,
   applyMissionRewardsToVitals,
+  checkMissionResourceCost,
   createInitialHazards,
   createInitialVitals,
   defeatNearestAsteroid,
@@ -51,6 +55,7 @@ import {
   INITIAL_KILL_COOLDOWN_SEC,
   KILL_COOLDOWN_SEC,
   REPORT_RANGE,
+  ROSTER_LOCK_DURATION_MS,
   allLivingPlayersVoted,
   applyDoorToggle,
   assignRoles,
@@ -111,6 +116,9 @@ const VALID_ROOM_IDS = new Set<RoomId>([
   'hydroponics',
   'gym',
   'comms',
+  'supply_dock',
+  'asteroid_collector',
+  'ore_refinery',
 ]);
 const MAX_CHAT_HISTORY = 40;
 
@@ -157,10 +165,13 @@ export class P2PHostRoom {
   private lastBotTickAt = 0;
   private nextBotSpawnAt = 0;
   private botSeq = 0;
+  private matchStartedAt: number;
+  private pendingBotRefills = 0;
 
   // Social deduction authoritative state (roles stay strictly secret!)
   private roles = new Map<string, PlayerRole>();
   private killCooldowns = new Map<string, number>();
+  private lastVentAt = new Map<string, number>();
   private deadBodies: DeadBody[] = [];
   private doorLocks: Partial<Record<RoomId, DoorLockEntry>> = {};
   private emergency: EmergencySabotageState | null = null;
@@ -174,9 +185,30 @@ export class P2PHostRoom {
     this.code = code;
     this.hostId = hostId;
     this.transport = transport;
+    this.matchStartedAt = now;
     this.repairs = createRepairRound(now, { roundNumber: 1 });
     this.hazards = createInitialHazards(now);
     this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
+  }
+
+  private isRosterLocked(now: number): boolean {
+    return !this.matchEnd && now - this.matchStartedAt >= ROSTER_LOCK_DURATION_MS;
+  }
+
+  /**
+   * Removes a dead AI bot from the active room roster so only its corpse (DeadBody)
+   * remains on the ship floor. Never triggers a replacement bot spawn.
+   */
+  private removeDeadBotIfBot(playerId: string): void {
+    const p = this.players.get(playerId);
+    if (!p || !p.isBot || !p.isDead) return;
+    this.players.delete(playerId);
+    this.rates.delete(playerId);
+    this.botBrains.delete(playerId);
+    this.roles.delete(playerId);
+    this.killCooldowns.delete(playerId);
+    this.lastVentAt.delete(playerId);
+    this.transport.broadcast({ type: 'player_left', playerId });
   }
 
   start(): void {
@@ -203,6 +235,7 @@ export class P2PHostRoom {
     this.rates.clear();
     this.roles.clear();
     this.killCooldowns.clear();
+    this.lastVentAt.clear();
   }
 
   getPlayerCount(): number {
@@ -239,6 +272,7 @@ export class P2PHostRoom {
       const cd = this.killCooldowns.get(recipientId);
       if (typeof cd === 'number') recipientCooldowns[recipientId] = cd;
     }
+    const now = Date.now();
     return buildPublicSocialState(
       {
         deadBodies: this.deadBodies,
@@ -248,6 +282,8 @@ export class P2PHostRoom {
         meeting: this.meeting,
         lastEjection: this.lastEjection,
         matchEnd: this.matchEnd,
+        rosterLocked: this.isRosterLocked(now),
+        rosterLockAt: this.matchStartedAt + ROSTER_LOCK_DURATION_MS,
       },
       this.players.values(),
       this.roles,
@@ -399,35 +435,52 @@ export class P2PHostRoom {
       this.emitSystemChat('Không có phiếu bầu nào. Không ai bị ném ra ngoài không gian.', now);
     }
 
-    // Reset living players cleanly around central spine
+    // Reopen all locked doors when voting ends so nobody gets trapped in a doorway
+    this.doorLocks = {};
+
+    // Reposition ONLY living players; scatter bots slightly with random facing so they don't stand in a row
     let idx = 0;
     for (const player of this.players.values()) {
+      if (player.isDead) continue;
       const spawn = SPAWN_POINTS[idx % SPAWN_POINTS.length];
       idx++;
-      player.x = spawn.x;
-      player.y = spawn.y;
+      let tx = spawn.x;
+      let ty = spawn.y;
+      let facing = 0;
+      if (player.isBot) {
+        const jx = Math.round(spawn.x + (Math.random() - 0.5) * 140);
+        const jy = Math.round(spawn.y + (Math.random() - 0.5) * 90);
+        if (isPositionClear(jx, jy, PLAYER_RADIUS)) {
+          tx = jx;
+          ty = jy;
+        }
+        facing = Math.random() * Math.PI * 2;
+      }
+      player.x = tx;
+      player.y = ty;
       player.vx = 0;
       player.vy = 0;
+      player.facing = facing;
       player.isMoving = false;
-      player.roomId = getRoomAtPoint(spawn.x, spawn.y);
-      this.resetBotBrain(player.id, spawn.x, spawn.y, now);
+      player.roomId = getRoomAtPoint(tx, ty);
+      this.resetBotBrain(player.id, tx, ty, now, true);
       if (!player.isBot) {
         this.transport.sendTo(player.id, {
           type: 'player_vitals',
           playerId: player.id,
           vitals: player.vitals ?? createInitialVitals(),
-          respawned: { x: spawn.x, y: spawn.y, toSpawn: true },
+          respawned: { x: tx, y: ty, toSpawn: true, afterMeeting: true },
         });
       }
       this.transport.broadcast(
         {
           type: 'player_moved',
           playerId: player.id,
-          x: spawn.x,
-          y: spawn.y,
+          x: tx,
+          y: ty,
           vx: 0,
           vy: 0,
-          facing: 0,
+          facing,
           isMoving: false,
           roomId: player.roomId,
         },
@@ -435,16 +488,26 @@ export class P2PHostRoom {
       );
     }
 
-    if (!this.checkAndHandleMatchEnd(now, false)) {
+    const ended = this.checkAndHandleMatchEnd(now, false);
+    if (result.ejectedId) {
+      this.removeDeadBotIfBot(result.ejectedId);
+    }
+    if (!ended) {
       this.broadcastSocialState();
+      if (this.repairs.status !== 'failed') {
+        this.tickBots(now);
+      }
     }
   }
 
   private performFullRestart(now: number): void {
+    this.matchStartedAt = now;
+    this.pendingBotRefills = 0;
     this.repairs = createRepairRound(now, { roundNumber: 1 });
     this.hazards = createInitialHazards(now);
     this.deadBodies = [];
     this.doorLocks = {};
+    this.lastVentAt.clear();
     this.emergency = null;
     this.meeting = null;
     this.lastEjection = null;
@@ -575,9 +638,9 @@ export class P2PHostRoom {
     }
   }
 
-  private resetBotBrain(botId: string, x: number, y: number, now: number): void {
+  private resetBotBrain(botId: string, x: number, y: number, now: number, immediate = false): void {
     if (!this.botBrains.has(botId)) return;
-    this.botBrains.set(botId, createBotBrain(botId, x, y, now));
+    this.botBrains.set(botId, createBotBrain(botId, x, y, now, Math.random, immediate));
   }
 
   addPlayer(playerId: string, rawName: unknown, rawColor: unknown, isHost: boolean): boolean {
@@ -603,6 +666,14 @@ export class P2PHostRoom {
     }
 
     const now = Date.now();
+    if (this.isRosterLocked(now)) {
+      this.transport.sendTo(playerId, {
+        type: 'error',
+        message: 'Phòng đã bắt đầu hơn 5 phút — tạm khóa nhận người mới cho đến khi 1 trong 2 phe thắng.',
+      });
+      return false;
+    }
+
     const inheritedRole = this.yieldBotsForIncomingHuman(now);
 
     if (this.players.size >= MAX_PLAYERS_PER_ROOM) {
@@ -686,18 +757,22 @@ export class P2PHostRoom {
     this.botBrains.delete(playerId);
     this.roles.delete(playerId);
     this.killCooldowns.delete(playerId);
+    this.lastVentAt.delete(playerId);
     this.transport.broadcast({ type: 'player_left', playerId });
 
     if (!removed.isBot) {
-      const { humans, bots } = this.getCounts();
+      const now = Date.now();
+      const { humans } = this.getCounts();
       if (humans === 0) {
         for (const botId of Array.from(this.botBrains.keys())) {
           this.players.delete(botId);
           this.botBrains.delete(botId);
           this.roles.delete(botId);
         }
-      } else if (howManyBotsToAdd(humans, bots) > 0) {
-        this.nextBotSpawnAt = Date.now() + BOT_REFILL_DELAY_MS;
+        this.pendingBotRefills = 0;
+      } else if (!this.isRosterLocked(now)) {
+        this.pendingBotRefills++;
+        this.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
       }
     }
 
@@ -879,7 +954,9 @@ export class P2PHostRoom {
         this.deadBodies.push(createDeadBody(target, now, Math.random().toString(36).slice(2, 6)));
         this.killCooldowns.set(senderId, now + KILL_COOLDOWN_SEC * 1000);
 
-        if (!this.checkAndHandleMatchEnd(now, false)) {
+        const ended = this.checkAndHandleMatchEnd(now, false);
+        this.removeDeadBotIfBot(target.id);
+        if (!ended) {
           this.broadcastSocialState();
         }
         break;
@@ -899,6 +976,65 @@ export class P2PHostRoom {
           return;
         }
         this.broadcastSocialState();
+        break;
+      }
+
+      case 'vent_travel': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const fromVentId = typeof msg.fromVentId === 'string' ? msg.fromVentId : '';
+        const toVentId = typeof msg.toVentId === 'string' ? msg.toVentId : '';
+        const lastUsed = this.lastVentAt.get(senderId) ?? 0;
+        const check = canUseVentTravel(
+          player,
+          this.roles.get(senderId),
+          fromVentId,
+          toVentId,
+          Boolean(this.meeting?.active),
+          Boolean(this.matchEnd),
+          lastUsed,
+          now
+        );
+        if (!check.ok || !check.to) {
+          if (!player.isBot && check.reason) {
+            this.transport.sendTo(senderId, { type: 'error', message: check.reason });
+          }
+          return;
+        }
+        const dest = check.to;
+        this.lastVentAt.set(senderId, now);
+        player.x = dest.x;
+        player.y = dest.y;
+        player.vx = 0;
+        player.vy = 0;
+        player.isMoving = false;
+        player.roomId = dest.roomId;
+        if (player.isBot) {
+          this.resetBotBrain(player.id, dest.x, dest.y, now, true);
+        } else {
+          this.transport.sendTo(player.id, {
+            type: 'vent_teleported',
+            playerId: player.id,
+            x: dest.x,
+            y: dest.y,
+            roomId: dest.roomId,
+            toVentId: dest.id,
+          });
+        }
+        this.transport.broadcast(
+          {
+            type: 'player_moved',
+            playerId: player.id,
+            x: dest.x,
+            y: dest.y,
+            vx: 0,
+            vy: 0,
+            facing: player.facing,
+            isMoving: false,
+            roomId: dest.roomId,
+          },
+          player.id
+        );
         break;
       }
 
@@ -1015,7 +1151,15 @@ export class P2PHostRoom {
           if (now < readyAt) return;
         }
 
-        let hz: ShipHazardState = { ...this.hazards };
+        const costCheck = checkMissionResourceCost(this.hazards, mission.type, now);
+        if (!costCheck.ok) {
+          if (!player.isBot && costCheck.reason) {
+            this.transport.sendTo(player.id, { type: 'error', message: costCheck.reason });
+          }
+          return;
+        }
+
+        let hz: ShipHazardState = applyMissionResourceDelta({ ...this.hazards }, mission.type, now);
         let repairsChanged = false;
         let eventKind: 'shield_recharged' | 'asteroid_defeated' | 'mission_done' = 'mission_done';
         let eventMessage = `${player.name} hoàn thành: ${mission.shortName}!`;
@@ -1035,17 +1179,16 @@ export class P2PHostRoom {
           case 'recharge_shield':
             hz = rechargeShieldLayer({ ...hz, crewScore: hz.crewScore + 70 });
             eventKind = 'shield_recharged';
-            eventMessage = `${player.name} nạp thêm khiên (${hz.shieldHitsLeft}/${hz.maxShieldLayers * hz.hitsPerLayer} lần chắn)!`;
+            eventMessage = `${player.name} dùng 1 Tinh thể nạp khiên (${hz.shieldHitsLeft}/${hz.maxShieldLayers * hz.hitsPerLayer} lần chắn)!`;
             break;
           case 'shoot_asteroids': {
-            const spentAmmo = Math.max(0, hz.ammoCount - 1);
-            const def = defeatNearestAsteroid({ ...hz, ammoCount: spentAmmo });
+            const def = defeatNearestAsteroid(hz);
             if (def.defeated) {
               hz = def.state;
               eventKind = 'asteroid_defeated';
               eventMessage = `${player.name} đã bắn tan ${def.defeated.label}!`;
             } else {
-              hz = { ...hz, ammoCount: spentAmmo, crewScore: hz.crewScore + 65 };
+              hz = { ...hz, crewScore: hz.crewScore + 65 };
               eventMessage = `${player.name} bắn tập thiên thạch (+65 điểm)!`;
             }
             break;
@@ -1064,25 +1207,25 @@ export class P2PHostRoom {
           }
           case 'cook':
             hz = { ...hz, crewScore: hz.crewScore + 100 };
-            eventMessage = `${player.name} nấu xong bữa nóng (hồi độ no, máu, thể lực)!`;
+            eventMessage = `${player.name} dùng 1 Lương thực nấu bữa nóng!`;
             break;
           case 'heal':
             hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 6) };
-            eventMessage = `${player.name} sơ cứu & nhận thuốc kháng virus (+6% O₂)!`;
+            eventMessage = `${player.name} dùng 1 Bộ y tế sơ cứu (+6% O₂)!`;
             break;
           case 'oxygen_garden':
             hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 16) };
             eventMessage = `${player.name} tạo thêm ô xi từ Phòng thiên (+16% O₂)!`;
             break;
           case 'ammo_reload':
-            hz = { ...hz, ammoCount: Math.min(99, hz.ammoCount + 12), crewScore: hz.crewScore + 60 };
-            eventMessage = `${player.name} nạp thêm 12 đạn cho ụ pháo!`;
+            hz = { ...hz, crewScore: hz.crewScore + 60 };
+            eventMessage = `${player.name} chế tạo thêm 12 đạn cho ụ pháo!`;
             break;
           case 'reactor_boost':
             hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
             this.repairs = addBonusTime(this.repairs, 10);
             repairsChanged = true;
-            eventMessage = `${player.name} tăng áp lò phản ứng (+10s, +8% O₂)!`;
+            eventMessage = `${player.name} dùng 1 Dầu tăng áp lò phản ứng (+10s, +8% O₂)!`;
             break;
           case 'power_balance':
             hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 8) };
@@ -1111,20 +1254,21 @@ export class P2PHostRoom {
             break;
           case 'turbine_tune':
             hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 6) };
+            eventMessage = `${player.name} dùng 1 Dầu chỉnh tuabin phụ (+6% O₂)!`;
             break;
           case 'craft_antivirus': {
             const rev = revealAllNests({ ...hz, crewScore: hz.crewScore + 85 });
             hz = rev.state;
-            eventMessage = `${player.name} pha chế xong 3 bình xịt kháng virus${rev.revealedCount > 0 ? ' & định vị ổ dịch!' : '!'}`;
+            eventMessage = `${player.name} dùng 1 Tinh thể pha 3 bình thuốc kháng virus${rev.revealedCount > 0 ? ' & lộ ổ dịch!' : '!'}`;
             break;
           }
           case 'sort_cargo':
-            hz = { ...hz, ammoCount: Math.min(99, hz.ammoCount + 8), crewScore: hz.crewScore + 80 };
-            eventMessage = `${player.name} phân loại hàng tiếp tế (+8 đạn, +1 thuốc, +20 độ no)!`;
+            hz = { ...hz, crewScore: hz.crewScore + 80 };
+            eventMessage = `${player.name} mở kiện tiếp tế (+8 đạn, +1 Lương, +1 Y tế, +1 Thuốc)!`;
             break;
           case 'hydro_harvest':
             hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
-            eventMessage = `${player.name} thu hoạch rau thủy canh (+32 độ no, +14% O₂)!`;
+            eventMessage = `${player.name} thu hoạch rau thủy canh (+1 Lương thực, +14% O₂)!`;
             break;
           case 'gym_workout':
             hz = { ...hz, crewScore: hz.crewScore + 75 };
@@ -1141,6 +1285,18 @@ export class P2PHostRoom {
                 : `${player.name} giải mã tín hiệu liên lạc (+85 điểm, +10s)!`;
             break;
           }
+          case 'collect_asteroid':
+            hz = { ...hz, crewScore: hz.crewScore + 55 };
+            eventMessage = `${player.name} thu thập +3 Quặng thiên thạch thô!`;
+            break;
+          case 'receive_supply':
+            hz = { ...hz, crewScore: hz.crewScore + 60 };
+            eventMessage = `${player.name} nhận hàng tàu tiếp tế (+2 Kiện, +2 Lương, +2 Y tế)!`;
+            break;
+          case 'refine_ore':
+            hz = { ...hz, crewScore: hz.crewScore + 70 };
+            eventMessage = `${player.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
+            break;
         }
 
         this.hazards = hz;
@@ -1231,7 +1387,13 @@ export class P2PHostRoom {
     const { humans, bots } = this.getCounts();
     if (humans === 0) return;
 
-    if (howManyBotsToAdd(humans, bots) > 0 && now >= this.nextBotSpawnAt) {
+    if (
+      !this.isRosterLocked(now) &&
+      this.pendingBotRefills > 0 &&
+      howManyBotsToAdd(humans, bots) > 0 &&
+      now >= this.nextBotSpawnAt
+    ) {
+      this.pendingBotRefills = Math.max(0, this.pendingBotRefills - 1);
       this.spawnBot(now, true);
       this.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
     }
@@ -1254,6 +1416,7 @@ export class P2PHostRoom {
         emergency: this.emergency,
         emergencyCooldownUntil: this.emergencyCooldownUntil,
         killCooldowns: this.killCooldowns,
+        lastVentAt: this.lastVentAt,
         meeting: this.meeting,
         matchEnded: Boolean(this.matchEnd),
       }
@@ -1298,6 +1461,12 @@ export class P2PHostRoom {
         this.handleMessage(action.botId, { type: 'report_body', bodyId: action.bodyId }, now);
       } else if (action.type === 'cast_vote') {
         this.handleMessage(action.botId, { type: 'cast_vote', targetId: action.targetId }, now);
+      } else if (action.type === 'vent_travel') {
+        this.handleMessage(
+          action.botId,
+          { type: 'vent_travel', fromVentId: action.fromVentId, toVentId: action.toVentId },
+          now
+        );
       }
     }
   }

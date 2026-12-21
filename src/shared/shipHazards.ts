@@ -8,15 +8,19 @@ import type {
   RoomId,
   RoomMissionType,
   ShipHazardState,
+  ShipResources,
   VirusNest,
   ZombieState,
 } from './types';
 
 export const HITS_PER_SHIELD_LAYER = 2;
 export const MAX_SHIELD_LAYERS = 3;
-export const INITIAL_SHIELD_LAYERS = 2; // 2 layers = 4 blocks initially
-export const ASTEROID_INTERVAL_SEC = 26;
+export const INITIAL_SHIELD_LAYERS = 0; // Start with 0 — must refine crystals from asteroid ore first
+export const ASTEROID_INTERVAL_SEC = 28;
 export const ASTEROID_TRAVEL_SEC = 18;
+export const INITIAL_ASTEROID_DELAY_MS = 55000; // Give players & AI time to gather & refine materials
+export const SUPPLY_SHIP_COOLDOWN_MS = 20000;
+export const MAX_RESOURCE_STACK = 99;
 
 // --- Virus Outbreak & Survival Vitals constants ---
 export const OUTBREAK_CHANCE_ON_IMPACT = 0.65; // 65% chance when an unshielded asteroid hits hull
@@ -32,8 +36,19 @@ export const ZOMBIE_ATTACK_DAMAGE = 12;
 export const ZOMBIE_ATTACK_COOLDOWN_MS = 1400;
 export const SPRAY_RANGE = 125;
 export const MAX_ANTIVIRUS_CHARGES = 6;
-export const INITIAL_ANTIVIRUS_CHARGES = 2;
+export const INITIAL_ANTIVIRUS_CHARGES = 0;
 export const MEDBAY_RESPAWN_POINT = { x: 1470, y: 2430 };
+
+export function createInitialResources(): ShipResources {
+  return {
+    rawOre: 0,
+    crystals: 0,
+    engineOil: 0,
+    supplyCrates: 0,
+    rations: 0,
+    medkits: 0,
+  };
+}
 
 export function createInitialVitals(): PlayerVitals {
   return {
@@ -64,12 +79,203 @@ export function createInitialHazards(now: number): ShipHazardState {
     impactCount: 0,
     defeatedCount: 0,
     asteroids: [],
-    nextAsteroidAt: now + 18000,
+    nextAsteroidAt: now + INITIAL_ASTEROID_DELAY_MS,
     crewScore: 0,
     oxygenLevel: 92,
-    ammoCount: 24,
+    ammoCount: 0,
+    resources: createInitialResources(),
+    supplyShipReadyAt: now,
     missionCooldowns: {},
     outbreak: createInitialOutbreak(),
+  };
+}
+
+/** Ensures resources object always exists even when upgrading older snapshots. */
+export function getShipResources(state: ShipHazardState): ShipResources {
+  return state.resources ?? createInitialResources();
+}
+
+/**
+ * Checks whether the ship has the required gathered/refined materials (or supply ship readiness)
+ * to execute a mission. Returns clear Vietnamese guidance telling players where to get missing items.
+ */
+export function checkMissionResourceCost(
+  state: ShipHazardState,
+  missionType: RoomMissionType,
+  now: number
+): { ok: boolean; reason?: string; costLabel?: string } {
+  const res = getShipResources(state);
+  switch (missionType) {
+    case 'receive_supply':
+      if (now < (state.supplyShipReadyAt ?? 0)) {
+        const waitSec = Math.ceil((state.supplyShipReadyAt - now) / 1000);
+        return {
+          ok: false,
+          reason: `Tàu tiếp tế kế tiếp sẽ tới sau ${waitSec} giây.`,
+          costLabel: `Đợi ${waitSec}s`,
+        };
+      }
+      return { ok: true };
+    case 'refine_ore':
+      if (res.rawOre < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Quặng thô! Hãy tới Phòng thu thập thiên thạch khoan quặng trước.',
+          costLabel: 'Cần 1 Quặng thô',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Quặng thô' };
+    case 'recharge_shield':
+      if (res.crystals < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Tinh thể! Hãy thu thập thiên thạch rồi điều chế tại Phòng điều chế.',
+          costLabel: 'Cần 1 Tinh thể',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Tinh thể' };
+    case 'craft_antivirus':
+      if (res.crystals < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Tinh thể! Hãy thu thập thiên thạch rồi điều chế tại Phòng điều chế.',
+          costLabel: 'Cần 1 Tinh thể',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Tinh thể' };
+    case 'reactor_boost':
+    case 'turbine_tune':
+      if (res.engineOil < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Dầu động cơ! Hãy điều chế quặng thiên thạch tại Phòng điều chế.',
+          costLabel: 'Cần 1 Dầu động cơ',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Dầu động cơ' };
+    case 'ammo_reload':
+      if (res.supplyCrates < 1 && res.rawOre < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Kiện tiếp tế hoặc Quặng thô! Hãy nhận hàng tiếp tế hoặc khoan thiên thạch.',
+          costLabel: 'Cần 1 Tiếp tế / Quặng',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Tiếp tế / Quặng' };
+    case 'sort_cargo':
+      if (res.supplyCrates < 1) {
+        return {
+          ok: false,
+          reason: 'Chưa có Kiện tiếp tế! Hãy tới Phòng nhận hàng tàu tiếp tế để nhận hàng trước.',
+          costLabel: 'Cần 1 Kiện tiếp tế',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Kiện tiếp tế' };
+    case 'cook':
+      if (res.rations < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Lương thực! Hãy nhận tại Phòng tiếp tế hoặc thu hoạch Nhà kính.',
+          costLabel: 'Cần 1 Lương thực',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Lương thực' };
+    case 'heal':
+      if (res.medkits < 1) {
+        return {
+          ok: false,
+          reason: 'Thiếu Bộ y tế! Hãy nhận hàng tại Phòng nhận hàng tàu tiếp tế trước.',
+          costLabel: 'Cần 1 Bộ y tế',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Bộ y tế' };
+    case 'shoot_asteroids':
+      if (state.ammoCount < 1) {
+        return {
+          ok: false,
+          reason: 'Hết Đạn phòng thủ! Hãy điều chế quặng hoặc nạp đạn từ Tiếp tế/Quặng tại Phòng vũ khí.',
+          costLabel: 'Cần 1 Đạn',
+        };
+      }
+      return { ok: true, costLabel: 'Cần 1 Đạn' };
+    default:
+      return { ok: true };
+  }
+}
+
+/**
+ * Applies material consumption/production to ShipHazardState for a completed mission.
+ * Assumes checkMissionResourceCost(state, missionType, now).ok is true.
+ */
+export function applyMissionResourceDelta(
+  state: ShipHazardState,
+  missionType: RoomMissionType,
+  now: number
+): ShipHazardState {
+  const clampR = (v: number) => Math.max(0, Math.min(MAX_RESOURCE_STACK, v));
+  const res: ShipResources = { ...getShipResources(state) };
+  let ammoCount = state.ammoCount;
+  let supplyShipReadyAt = state.supplyShipReadyAt ?? now;
+
+  switch (missionType) {
+    case 'collect_asteroid':
+      res.rawOre = clampR(res.rawOre + 3);
+      break;
+    case 'refine_ore':
+      res.rawOre = clampR(res.rawOre - 1);
+      res.crystals = clampR(res.crystals + 2);
+      res.engineOil = clampR(res.engineOil + 2);
+      ammoCount = clampR(ammoCount + 6);
+      break;
+    case 'receive_supply':
+      res.supplyCrates = clampR(res.supplyCrates + 2);
+      res.rations = clampR(res.rations + 2);
+      res.medkits = clampR(res.medkits + 2);
+      supplyShipReadyAt = now + SUPPLY_SHIP_COOLDOWN_MS;
+      break;
+    case 'hydro_harvest':
+      res.rations = clampR(res.rations + 1);
+      break;
+    case 'recharge_shield':
+    case 'craft_antivirus':
+      res.crystals = clampR(res.crystals - 1);
+      break;
+    case 'reactor_boost':
+    case 'turbine_tune':
+      res.engineOil = clampR(res.engineOil - 1);
+      break;
+    case 'ammo_reload':
+      if (res.supplyCrates >= 1) {
+        res.supplyCrates = clampR(res.supplyCrates - 1);
+      } else {
+        res.rawOre = clampR(res.rawOre - 1);
+      }
+      ammoCount = clampR(ammoCount + 12);
+      break;
+    case 'sort_cargo':
+      res.supplyCrates = clampR(res.supplyCrates - 1);
+      res.rations = clampR(res.rations + 1);
+      res.medkits = clampR(res.medkits + 1);
+      ammoCount = clampR(ammoCount + 8);
+      break;
+    case 'cook':
+      res.rations = clampR(res.rations - 1);
+      break;
+    case 'heal':
+      res.medkits = clampR(res.medkits - 1);
+      break;
+    case 'shoot_asteroids':
+      ammoCount = clampR(ammoCount - 1);
+      break;
+    default:
+      break;
+  }
+
+  return {
+    ...state,
+    ammoCount,
+    resources: res,
+    supplyShipReadyAt,
   };
 }
 
@@ -560,7 +766,7 @@ export function tickPlayerVitals(
         hp: 75,
         hunger: 65,
         stamina: 75,
-        antivirusCharges: Math.max(vitals.antivirusCharges, 1),
+        antivirusCharges: vitals.antivirusCharges,
       },
     };
   }

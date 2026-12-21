@@ -9,6 +9,7 @@ import { MobileControls } from './components/MobileControls';
 import { RepairMinigameModal } from './components/RepairMinigameModal';
 import { ShipMapModal } from './components/ShipMapModal';
 import { TitleScreen } from './components/TitleScreen';
+import { VentTravelModal } from './components/VentTravelModal';
 import { ShipGameEngine, type HudSnapshot } from './game/engine';
 import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
@@ -17,6 +18,7 @@ import { normalizeRoomCode } from './shared/physics';
 import { ROUND_CLEAR_BONUS_SEC, formatCountdown, resolveRoundStatus } from './shared/repairs';
 import { getRoomById } from './shared/shipLayout';
 import { createInitialVitals } from './shared/shipHazards';
+import { getVentById } from './shared/vents';
 import type {
   ChatMessage,
   EmoteId,
@@ -50,6 +52,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
+  const [ventPanelOpen, setVentPanelOpen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [repairRound, setRepairRound] = useState<RepairRoundState | null>(null);
@@ -81,6 +84,8 @@ export default function App() {
     nearestKillTargetId: null,
     nearestKillTargetName: null,
     nearestBodyToReport: null,
+    nearestVentId: null,
+    nearestVentTargets: [],
     selfIsDead: false,
   });
 
@@ -114,6 +119,7 @@ export default function App() {
       onError: (msg) => {
         setConnecting(false);
         setErrorMessage(msg);
+        showRepairToast(msg, 'rose');
       },
       onHostClosed: (msg) => {
         setConnecting(false);
@@ -127,6 +133,7 @@ export default function App() {
         setPhase('title');
         setMapOpen(false);
         setDoorPanelOpen(false);
+        setVentPanelOpen(false);
         setActiveRepairStationId(null);
         setActiveMissionId(null);
         setRepairRound(null);
@@ -164,6 +171,7 @@ export default function App() {
         setActiveRepairStationId(null);
         setActiveMissionId(null);
         setDoorPanelOpen(false);
+        setVentPanelOpen(false);
         engineRef.current?.setPlayersFromRoom(myId, players);
         engineRef.current?.setRepairRound(repairs);
         engineRef.current?.setHazards(nextHazards);
@@ -267,7 +275,7 @@ export default function App() {
         setFellowImpostorIds(fellowIds);
         engineRef.current?.setRoleInfo(role, fellowIds);
         if (role === 'impostor') {
-          showRepairToast('Vai trò bí mật: BẠN LÀ KẺ SÁT NHÂN! [Q] Giết · [C] Đóng cửa · [X] Lỗi khẩn.', 'rose');
+          showRepairToast('Vai trò bí mật: BẠN LÀ KẺ SÁT NHÂN! [Q] Giết · [C] Cửa · [V] Cống · [X] Lỗi khẩn.', 'rose');
         } else {
           showRepairToast('Vai trò bí mật: PHI HÀNH ĐOÀN. Hoàn thành sửa chữa và tìm sát nhân!', 'emerald');
         }
@@ -276,12 +284,19 @@ export default function App() {
         setSelfVitals(vitals);
         if (respawned) {
           engineRef.current?.applyRespawn(respawned.x, respawned.y);
-          if (respawned.toSpawn) {
+          if (respawned.afterMeeting) {
+            showRepairToast('Kết thúc bỏ phiếu! Tiếp tục nhiệm vụ.', 'sky');
+          } else if (respawned.toSpawn) {
             showRepairToast('Bắt đầu ván mới! Toàn tàu đã sẵn sàng.', 'emerald');
           } else {
             showRepairToast('Bạn đã được đưa về Phòng khám để hồi sức!', 'sky');
           }
         }
+      },
+      onVentTeleported: ({ x, y }) => {
+        sound.playVent();
+        engineRef.current?.applyVentTeleport(x, y);
+        setVentPanelOpen(false);
       },
     });
     netRef.current = net;
@@ -306,6 +321,12 @@ export default function App() {
         sound.unlock();
         sound.playSpray();
         net.sendSprayAntivirus(kind, id);
+      },
+      onVentTap: () => {
+        if (selfIsDeadRef.current) return;
+        sound.unlock();
+        sound.playClick();
+        setVentPanelOpen(true);
       },
     });
     engineRef.current = engine;
@@ -335,18 +356,19 @@ export default function App() {
   const matchEnd = socialState?.matchEnd ?? null;
   const isDefeated = repairRound?.status === 'failed' && !matchEnd;
 
-  // Lock walking input while map, door panel, repair, mission, meeting, defeat, or match-end modal is open
+  // Lock walking input while map, door panel, vent panel, repair, mission, meeting, defeat, or match-end modal is open
   useEffect(() => {
     engineRef.current?.setInteractionLocked(
       Boolean(activeRepairStationId) ||
         Boolean(activeMissionId) ||
         mapOpen ||
         doorPanelOpen ||
+        ventPanelOpen ||
         meetingActive ||
         Boolean(matchEnd) ||
         isDefeated
     );
-  }, [activeRepairStationId, activeMissionId, mapOpen, doorPanelOpen, meetingActive, matchEnd, isDefeated]);
+  }, [activeRepairStationId, activeMissionId, mapOpen, doorPanelOpen, ventPanelOpen, meetingActive, matchEnd, isDefeated]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -355,6 +377,7 @@ export default function App() {
       setActiveMissionId(null);
       setMapOpen(false);
       setDoorPanelOpen(false);
+      setVentPanelOpen(false);
     }
   }, [isDefeated, meetingActive, matchEnd]);
 
@@ -401,9 +424,9 @@ export default function App() {
       if (phase === 'playing') {
         if (isDefeated || meetingActive || matchEnd) return;
         const key = ev.key.toLowerCase();
-        const noOverlay = !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen;
+        const noOverlay = !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !ventPanelOpen;
 
-        if (key === 'm' && !activeRepairStationId && !activeMissionId && !doorPanelOpen) {
+        if (key === 'm' && !activeRepairStationId && !activeMissionId && !doorPanelOpen && !ventPanelOpen) {
           ev.preventDefault();
           setMapOpen((open) => !open);
         } else if (key === 'e' && noOverlay && !hud.selfIsDead) {
@@ -441,9 +464,15 @@ export default function App() {
               netRef.current?.sendKill(hud.nearestKillTargetId);
             }
           }
-        } else if (key === 'c' && !activeRepairStationId && !activeMissionId && !mapOpen && !hud.selfIsDead && selfRole === 'impostor') {
+        } else if (key === 'c' && !activeRepairStationId && !activeMissionId && !mapOpen && !ventPanelOpen && !hud.selfIsDead && selfRole === 'impostor') {
           ev.preventDefault();
           setDoorPanelOpen((open) => !open);
+        } else if (key === 'v' && !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !hud.selfIsDead && selfRole === 'impostor') {
+          if (hud.nearestVentId || ventPanelOpen) {
+            ev.preventDefault();
+            sound.playClick();
+            setVentPanelOpen((open) => !open);
+          }
         } else if (key === 'x' && noOverlay && !hud.selfIsDead && selfRole === 'impostor') {
           if (!socialState?.emergency?.active && Date.now() >= (socialState?.emergencyCooldownUntil ?? 0)) {
             ev.preventDefault();
@@ -453,6 +482,7 @@ export default function App() {
         } else if (ev.key === 'Escape') {
           setMapOpen(false);
           setDoorPanelOpen(false);
+          setVentPanelOpen(false);
           setActiveRepairStationId(null);
           setActiveMissionId(null);
         }
@@ -469,6 +499,7 @@ export default function App() {
     activeMissionId,
     mapOpen,
     doorPanelOpen,
+    ventPanelOpen,
     selfRole,
     selfId,
     socialState,
@@ -478,6 +509,7 @@ export default function App() {
     hud.nearestSprayTarget,
     hud.nearestBodyToReport,
     hud.nearestKillTargetId,
+    hud.nearestVentId,
   ]);
 
   const handleCreateRoom = (name: string, colorId: string) => {
@@ -512,6 +544,7 @@ export default function App() {
     setPhase('title');
     setMapOpen(false);
     setDoorPanelOpen(false);
+    setVentPanelOpen(false);
     setActiveRepairStationId(null);
     setActiveMissionId(null);
     setRepairRound(null);
@@ -596,6 +629,12 @@ export default function App() {
     sound.unlock();
     sound.playClick();
     netRef.current?.sendToggleDoor(roomId, closed);
+  }, []);
+
+  const handleVentTravel = useCallback((fromVentId: string, toVentId: string) => {
+    sound.unlock();
+    netRef.current?.sendVentTravel(fromVentId, toVentId);
+    setVentPanelOpen(false);
   }, []);
 
   const handleTriggerEmergency = useCallback(() => {
@@ -704,6 +743,12 @@ export default function App() {
             onOpenDoorPanel={() => setDoorPanelOpen(true)}
             onTriggerEmergency={handleTriggerEmergency}
             onReportBody={handleReportBody}
+            nearestVentId={hud.nearestVentId}
+            onOpenVentPanel={() => {
+              sound.unlock();
+              sound.playClick();
+              setVentPanelOpen(true);
+            }}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
@@ -716,17 +761,30 @@ export default function App() {
             targetRoomId={hud.targetRoomId}
             repairRound={repairRound}
             hazards={hazards}
+            isImpostor={selfRole === 'impostor' && !hud.selfIsDead}
             onSelectRoom={handleSelectRoom}
           />
 
           {selfRole === 'impostor' && !hud.selfIsDead && (
-            <DoorControlModal
-              open={doorPanelOpen}
-              doorLocks={socialState?.doorLocks ?? {}}
-              nowMs={nowMs}
-              onToggleDoor={handleToggleDoor}
-              onClose={() => setDoorPanelOpen(false)}
-            />
+            <>
+              <DoorControlModal
+                open={doorPanelOpen}
+                doorLocks={socialState?.doorLocks ?? {}}
+                nowMs={nowMs}
+                onToggleDoor={handleToggleDoor}
+                onClose={() => setDoorPanelOpen(false)}
+              />
+              <VentTravelModal
+                open={ventPanelOpen && Boolean(hud.nearestVentId)}
+                fromVentId={hud.nearestVentId}
+                fromRoomId={getVentById(hud.nearestVentId)?.roomId ?? null}
+                targets={hud.nearestVentTargets}
+                doorLocks={socialState?.doorLocks ?? {}}
+                nowMs={nowMs}
+                onSelectTarget={handleVentTravel}
+                onClose={() => setVentPanelOpen(false)}
+              />
+            </>
           )}
 
           {repairRound && activeRepairTask && (
@@ -744,6 +802,8 @@ export default function App() {
               mission={activeMission}
               shieldHitsLeft={hazards?.shieldHitsLeft ?? 0}
               maxShieldHits={(hazards?.maxShieldLayers ?? 3) * (hazards?.hitsPerLayer ?? 2)}
+              hazards={hazards}
+              nowMs={nowMs}
               onClose={handleCloseMission}
               onComplete={handleMissionComplete}
             />

@@ -8,13 +8,24 @@ import {
   moveWithCollision,
 } from './physics';
 import { REPAIR_STATION_MAP } from './repairs';
-import { SPRAY_RANGE } from './shipHazards';
+import {
+  SPRAY_RANGE,
+  checkMissionResourceCost,
+  getShipResources,
+} from './shipHazards';
 import { ROOMS, getRoomById } from './shipLayout';
 import {
   KILL_RANGE,
   REPORT_RANGE,
   findNearestReportableBody,
 } from './socialDeduction';
+import {
+  VENT_COOLDOWN_MS,
+  VENT_INTERACT_RANGE,
+  findNearestVent,
+  getConnectedVents,
+  getVentByRoom,
+} from './vents';
 import {
   CELL_SIZE,
   MAX_PLAYERS_PER_ROOM,
@@ -153,7 +164,8 @@ export type BotAction =
   | { type: 'toggle_door'; botId: string; roomId: RoomId; closed: boolean }
   | { type: 'trigger_emergency'; botId: string }
   | { type: 'report_body'; botId: string; bodyId: string }
-  | { type: 'cast_vote'; botId: string; targetId: string };
+  | { type: 'cast_vote'; botId: string; targetId: string }
+  | { type: 'vent_travel'; botId: string; fromVentId: string; toVentId: string };
 
 export interface BotSocialContext {
   roles: Map<string, PlayerRole>;
@@ -163,6 +175,7 @@ export interface BotSocialContext {
   emergency: EmergencySabotageState | null;
   emergencyCooldownUntil: number;
   killCooldowns: Map<string, number>;
+  lastVentAt?: Map<string, number>;
   meeting: MeetingState | null;
   matchEnded: boolean;
 }
@@ -379,7 +392,8 @@ export function createBotBrain(
   x: number,
   y: number,
   now: number,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  immediateThink = false
 ): BotBrainState {
   return {
     id,
@@ -390,7 +404,7 @@ export function createBotBrain(
     path: [],
     pathIndex: 0,
     workingUntil: 0,
-    nextThinkAt: now + 350 + Math.round(rng() * 900),
+    nextThinkAt: immediateThink ? now : now + 350 + Math.round(rng() * 900),
     nextEmoteAt: now + 7000 + Math.round(rng() * 9000),
     lastChatAt: now - 15000,
     lastProgressX: x,
@@ -602,6 +616,7 @@ function pickBestGoal(
   }
 
   const vitals = self.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 0 };
+  const resources = getShipResources(hazards);
 
   const claimedMissions = new Set<string>();
   const claimedNests = new Set<string>();
@@ -613,18 +628,61 @@ function pickBestGoal(
     if (other.goalKind === 'spray_nest' && other.targetId) claimedNests.add(other.targetId);
   }
 
+  const canRunMission = (roomId: RoomId) => {
+    const m = getMissionByRoom(roomId);
+    if (!m) return null;
+    if (!checkMissionResourceCost(hazards, m.type, now).ok) return null;
+    return m;
+  };
+
+  const tryGoalRoom = (roomId: RoomId, allowClaimed = true): boolean => {
+    const m = canRunMission(roomId);
+    if (!m) return false;
+    if (!allowClaimed && claimedMissions.has(m.id)) return false;
+    return setBotGoal(bot, self.x, self.y, 'mission', m.id, m.roomId, m.x, m.y);
+  };
+
+  /**
+   * Resolves a desired mission room, routing upstream to asteroid_collector,
+   * ore_refinery, supply_dock, or hydroponics if required materials are missing.
+   */
+  const tryMissionOrUpstream = (roomId: RoomId, allowClaimed = true): boolean => {
+    if (tryGoalRoom(roomId, allowClaimed)) return true;
+    const m = getMissionByRoom(roomId);
+    if (!m) return false;
+    switch (m.type) {
+      case 'recharge_shield':
+      case 'craft_antivirus':
+      case 'reactor_boost':
+      case 'turbine_tune':
+        return tryGoalRoom('ore_refinery', allowClaimed) || tryGoalRoom('asteroid_collector', true);
+      case 'cook':
+        return tryGoalRoom('supply_dock', allowClaimed) || tryGoalRoom('hydroponics', allowClaimed);
+      case 'heal':
+      case 'sort_cargo':
+        return tryGoalRoom('supply_dock', allowClaimed);
+      case 'ammo_reload':
+      case 'shoot_asteroids':
+        return (
+          tryGoalRoom('ore_refinery', allowClaimed) ||
+          tryGoalRoom('supply_dock', allowClaimed) ||
+          tryGoalRoom('asteroid_collector', true)
+        );
+      default:
+        return false;
+    }
+  };
+
   // 1. Personal survival priorities
   if (vitals.hp < 45) {
-    const med = getMissionByRoom('medbay');
-    if (med && setBotGoal(bot, self.x, self.y, 'mission', med.id, med.roomId, med.x, med.y)) return;
+    if (tryMissionOrUpstream('medbay')) return;
   }
   if (vitals.hunger < 38) {
-    const food = rng() < 0.7 ? getMissionByRoom('dining') : getMissionByRoom('hydroponics');
-    if (food && setBotGoal(bot, self.x, self.y, 'mission', food.id, food.roomId, food.x, food.y)) return;
+    if (rng() < 0.65 ? tryMissionOrUpstream('dining') : tryGoalRoom('hydroponics')) return;
   }
   if (vitals.stamina < 26) {
-    const rest = rng() < 0.55 ? getMissionByRoom('dorm') : getMissionByRoom('lounge');
-    if (rest && setBotGoal(bot, self.x, self.y, 'mission', rest.id, rest.roomId, rest.x, rest.y)) return;
+    const restRoom: RoomId = rng() < 0.55 ? 'dorm' : 'lounge';
+    if (tryGoalRoom(restRoom)) return;
   }
 
   // 2. Active viral outbreak response (split scanning, crafting spray, clearing nests)
@@ -633,8 +691,7 @@ function pickBestGoal(
     const revealedNests = hazards.outbreak.nests.filter((n) => n.revealed);
 
     if (vitals.antivirusCharges <= 0 && (bot.specialty === 'medical' || rng() < 0.65)) {
-      const bio = getMissionByRoom('bio_lab');
-      if (bio && setBotGoal(bot, self.x, self.y, 'mission', bio.id, bio.roomId, bio.x, bio.y)) {
+      if (tryMissionOrUpstream('bio_lab')) {
         if (canBotChat() && rng() < 0.3) {
           markBotChat();
           actions.push({ type: 'chat', botId: bot.id, text: BOT_OUTBREAK_CHAT[1] });
@@ -664,7 +721,7 @@ function pickBestGoal(
     if (unrevealed) {
       const scanRooms: RoomId[] = ['map_room', 'comms', 'bio_lab'];
       const scanMis = scanRooms
-        .map((r) => getMissionByRoom(r))
+        .map((r) => canRunMission(r))
         .find((m) => m && !claimedMissions.has(m.id));
       if (
         scanMis &&
@@ -696,31 +753,20 @@ function pickBestGoal(
 
   // 3. Urgent oxygen refill
   if (hazards.oxygenLevel < 52) {
-    const o2 = rng() < 0.7 ? getMissionByRoom('zen_oxygen') : getMissionByRoom('hydroponics');
-    if (o2 && !claimedMissions.has(o2.id)) {
-      if (setBotGoal(bot, self.x, self.y, 'mission', o2.id, o2.roomId, o2.x, o2.y)) return;
-    }
+    const o2Room: RoomId = rng() < 0.7 ? 'zen_oxygen' : 'hydroponics';
+    if (tryGoalRoom(o2Room, false)) return;
   }
 
   // 4. Incoming asteroid defense (defense-specialty bots prioritize turret/shields/helm)
   if (hazards.asteroids.length > 0 && (bot.specialty === 'defense' || rng() < 0.55)) {
     const maxHits = hazards.maxShieldLayers * hazards.hitsPerLayer;
     if (hazards.shieldHitsLeft <= 2) {
-      const sh = getMissionByRoom('shields');
-      if (sh && !claimedMissions.has(sh.id)) {
-        if (setBotGoal(bot, self.x, self.y, 'mission', sh.id, sh.roomId, sh.x, sh.y)) return;
-      }
+      if (tryMissionOrUpstream('shields', false)) return;
     }
     if (hazards.ammoCount > 0 && rng() < 0.65) {
-      const turret = getMissionByRoom('turret');
-      if (turret && !claimedMissions.has(turret.id)) {
-        if (setBotGoal(bot, self.x, self.y, 'mission', turret.id, turret.roomId, turret.x, turret.y)) return;
-      }
+      if (tryGoalRoom('turret', false)) return;
     } else if (hazards.shieldHitsLeft < maxHits) {
-      const helm = getMissionByRoom('helm');
-      if (helm && !claimedMissions.has(helm.id)) {
-        if (setBotGoal(bot, self.x, self.y, 'mission', helm.id, helm.roomId, helm.x, helm.y)) return;
-      }
+      if (tryGoalRoom('helm', false)) return;
     }
   }
 
@@ -741,29 +787,42 @@ function pickBestGoal(
     }
   }
 
-  // 6. Specialty-driven ship maintenance so crew bots cover distinct stations
+  // 5.5 Supply chain bootstrap: unassigned bots keep rawOre, crystals, engineOil, ammo & supply shipments flowing
+  if (now >= (hazards.supplyShipReadyAt ?? 0) && (resources.supplyCrates < 2 || resources.rations < 2 || resources.medkits < 2)) {
+    if (tryGoalRoom('supply_dock', false)) return;
+  }
+  if (resources.rawOre >= 1 && (resources.crystals < 2 || resources.engineOil < 2 || hazards.ammoCount < 6)) {
+    if (tryGoalRoom('ore_refinery', false)) return;
+  }
+  if (resources.rawOre < 2 && (resources.crystals < 2 || resources.engineOil < 2 || hazards.ammoCount < 6)) {
+    if (tryGoalRoom('asteroid_collector', false)) return;
+  }
+
+  // 6. Specialty-driven ship maintenance so crew bots cover distinct stations & full supply chain
   const maintenanceQueue: RoomId[] = [];
   if (hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer) {
     maintenanceQueue.push('shields');
   }
+  if (resources.rawOre < 3) maintenanceQueue.push('asteroid_collector');
+  if (resources.rawOre >= 1 && (resources.crystals < 3 || resources.engineOil < 3)) {
+    maintenanceQueue.push('ore_refinery');
+  }
+  if (now >= (hazards.supplyShipReadyAt ?? 0)) maintenanceQueue.push('supply_dock');
   if (hazards.oxygenLevel < 85) maintenanceQueue.push('zen_oxygen', 'hydroponics');
   if (hazards.ammoCount < 18) maintenanceQueue.push('armory');
   if (vitals.antivirusCharges < 2) maintenanceQueue.push('bio_lab');
   if (bot.specialty === 'support') {
-    maintenanceQueue.push('map_room', 'comms', 'cargo_bay', 'main_engine');
+    maintenanceQueue.push('supply_dock', 'cargo_bay', 'map_room', 'comms');
   } else if (bot.specialty === 'medical') {
-    maintenanceQueue.push('medbay', 'bio_lab', 'restroom', 'dining');
+    maintenanceQueue.push('medbay', 'bio_lab', 'supply_dock', 'dining');
   } else if (bot.specialty === 'defense') {
-    maintenanceQueue.push('turret', 'armory', 'shields', 'helm');
+    maintenanceQueue.push('asteroid_collector', 'ore_refinery', 'shields', 'turret', 'armory', 'helm');
   } else {
-    maintenanceQueue.push('main_engine', 'electrical', 'aux_engine_1', 'aux_engine_2');
+    maintenanceQueue.push('asteroid_collector', 'ore_refinery', 'main_engine', 'electrical', 'aux_engine_1', 'aux_engine_2');
   }
 
   for (const rid of maintenanceQueue) {
-    const m = getMissionByRoom(rid);
-    if (m && !claimedMissions.has(m.id)) {
-      if (setBotGoal(bot, self.x, self.y, 'mission', m.id, m.roomId, m.x, m.y)) return;
-    }
+    if (tryMissionOrUpstream(rid, false)) return;
   }
 
   // 7. Gentle human-like patrol across rooms
@@ -904,7 +963,52 @@ export function tickCrewBots(
                 actions.push({ type: 'toggle_door', botId: bot.id, roomId: self.roomId, closed: true });
               }
             }
+            // If standing near a vent after a kill, immediately slip through the vent to flee
+            const lastVent = social.lastVentAt?.get(bot.id) ?? 0;
+            if (now - lastVent >= VENT_COOLDOWN_MS) {
+              const nearVent = findNearestVent(self.x, self.y, VENT_INTERACT_RANGE);
+              if (nearVent && rng() < 0.75) {
+                const targets = getConnectedVents(nearVent.id);
+                const openTargets = targets.filter((t) => !social.closedRooms.has(t.roomId));
+                const pool = openTargets.length > 0 ? openTargets : targets;
+                if (pool.length > 0) {
+                  const dest = pool[Math.floor(rng() * pool.length)];
+                  actions.push({
+                    type: 'vent_travel',
+                    botId: bot.id,
+                    fromVentId: nearVent.id,
+                    toVentId: dest.id,
+                  });
+                }
+              }
+            }
             continue;
+          }
+        }
+      }
+
+      // If trapped inside a locked room, navigate to the room's vent and escape!
+      const lastVentAt = social.lastVentAt?.get(bot.id) ?? 0;
+      if (self.roomId && social.closedRooms.has(self.roomId) && now - lastVentAt >= VENT_COOLDOWN_MS) {
+        const roomVent = getVentByRoom(self.roomId);
+        if (roomVent) {
+          const distToVent = Math.hypot(self.x - roomVent.x, self.y - roomVent.y);
+          if (distToVent <= VENT_INTERACT_RANGE) {
+            const targets = getConnectedVents(roomVent.id);
+            const openTargets = targets.filter((t) => !social.closedRooms.has(t.roomId));
+            const pool = openTargets.length > 0 ? openTargets : targets;
+            if (pool.length > 0) {
+              const dest = pool[Math.floor(rng() * pool.length)];
+              actions.push({
+                type: 'vent_travel',
+                botId: bot.id,
+                fromVentId: roomVent.id,
+                toVentId: dest.id,
+              });
+              continue;
+            }
+          } else if (bot.targetRoomId !== self.roomId || bot.path.length === 0) {
+            setBotGoal(bot, self.x, self.y, 'patrol', null, self.roomId, roomVent.x, roomVent.y);
           }
         }
       }

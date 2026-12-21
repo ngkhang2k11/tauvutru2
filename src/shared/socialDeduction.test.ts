@@ -5,6 +5,7 @@ import {
   DOOR_AUTO_OPEN_SEC,
   DOOR_COOLDOWN_SEC,
   EMERGENCY_DURATION_SEC,
+  ROSTER_LOCK_DURATION_MS,
   applyDoorToggle,
   assignRoles,
   buildPublicSocialState,
@@ -227,3 +228,28 @@ test('buildPublicSocialState tracks deadIds without exposing secret roles', () =
   assert.equal(pub.livingCrewCount, 0);
   assert.equal('roles' in pub, false);
 });
+
+test('roster lock constant is 5 minutes and public social state exposes rosterLocked fields', () => {
+  assert.equal(ROSTER_LOCK_DURATION_MS, 5 * 60 * 1000);
+  const p1 = makePlayer('i1', 'Minh', 0, 0, false);
+  const roles = new Map<string, PlayerRole>([['i1', 'impostor']]);
+  const pub = buildPublicSocialState(
+    {
+      deadBodies: [],
+      doorLocks: {},
+      emergency: null,
+      emergencyCooldownUntil: 0,
+      meeting: null,
+      lastEjection: null,
+      matchEnd: null,
+      rosterLocked: true,
+      rosterLockAt: 123456,
+    },
+    [p1],
+    roles,
+    {}
+  );
+  assert.equal(pub.rosterLocked, true);
+  assert.equal(pub.rosterLockAt, 123456);
+});
+

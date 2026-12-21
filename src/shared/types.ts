@@ -21,7 +21,10 @@ export type RoomId =
   | 'cargo_bay'
   | 'hydroponics'
   | 'gym'
-  | 'comms';
+  | 'comms'
+  | 'supply_dock'
+  | 'asteroid_collector'
+  | 'ore_refinery';
 
 export interface Rect {
   x: number;
@@ -66,7 +69,10 @@ export type PropKind =
   | 'cargo_crate'
   | 'hydro_bed'
   | 'gym_rack'
-  | 'comms_dish';
+  | 'comms_dish'
+  | 'supply_beacon'
+  | 'mining_rig'
+  | 'refinery_furnace';
 
 export interface ShipProp {
   id: string;
@@ -272,6 +278,10 @@ export interface SocialState {
   livingCrewCount: number;
   /** Per-player kill cooldown timestamps (only sent privately via role_assigned or sanitized) */
   killCooldowns: Record<string, number>;
+  /** True once 5 minutes have elapsed since match start (no new bots/players until match ends) */
+  rosterLocked?: boolean;
+  /** Timestamp when roster locks (matchStartedAt + 5 minutes) */
+  rosterLockAt?: number;
 }
 
 export type RepairTaskType =
@@ -305,7 +315,10 @@ export type RoomMissionType =
   | 'sort_cargo'
   | 'hydro_harvest'
   | 'gym_workout'
-  | 'comms_decode';
+  | 'comms_decode'
+  | 'receive_supply'
+  | 'collect_asteroid'
+  | 'refine_ore';
 
 export interface RepairStationDef {
   id: string;
@@ -399,6 +412,21 @@ export interface OutbreakState {
   zombiesDefeated: number;
 }
 
+export interface ShipResources {
+  /** Thiên thạch thô (thu thập tại Phòng thu thập thiên thạch) */
+  rawOre: number;
+  /** Tinh thể (điều chế từ quặng thiên thạch tại Phòng điều chế) */
+  crystals: number;
+  /** Dầu động cơ (điều chế từ quặng thiên thạch tại Phòng điều chế) */
+  engineOil: number;
+  /** Kiện hàng tiếp tế (nhận từ tàu tiếp tế tại Phòng nhận hàng) */
+  supplyCrates: number;
+  /** Lương thực (nhận từ tàu tiếp tế hoặc thu hoạch nhà kính) */
+  rations: number;
+  /** Bộ vật tư y tế (nhận từ tàu tiếp tế) */
+  medkits: number;
+}
+
 export interface ShipHazardState {
   /** Number of active full/partial shield layers (0..maxShieldLayers) */
   shieldLayers: number;
@@ -419,8 +447,12 @@ export interface ShipHazardState {
   crewScore: number;
   /** Oxygen level % (0..100) boosted in Phòng thiên & Nhà kính */
   oxygenLevel: number;
-  /** Defense ammo stock reloaded in Phòng vũ khí */
+  /** Defense ammo stock crafted/reloaded from raw materials */
   ammoCount: number;
+  /** Shared ship material stockpile — ALL start at 0 */
+  resources: ShipResources;
+  /** Timestamp when next supply ship shipment can be received at supply_dock */
+  supplyShipReadyAt: number;
   /** Kept for backwards compatibility (empty for infinite needs missions) */
   missionCooldowns: Record<string, number>;
   /** Active viral outbreak (virus nests & zombies) triggered by asteroid impacts */
@@ -466,6 +498,7 @@ export type ClientToServerMessage =
   | { type: 'trigger_emergency' }
   | { type: 'report_body'; bodyId: string }
   | { type: 'cast_vote'; targetId: string }
+  | { type: 'vent_travel'; fromVentId: string; toVentId: string }
   | { type: 'restart_match' };
 
 export type RtcSignalPayload =
@@ -499,7 +532,8 @@ export type ServerToClientMessage =
   | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
   | { type: 'social_state'; social: SocialState }
   | { type: 'role_assigned'; role: PlayerRole; fellowImpostorIds: string[]; killCooldownUntil: number }
-  | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean } }
+  | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
+  | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 
 // Fast peer-to-peer data channel packet

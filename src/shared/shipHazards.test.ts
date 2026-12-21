@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   HITS_PER_SHIELD_LAYER,
+  INITIAL_ANTIVIRUS_CHARGES,
+  SUPPLY_SHIP_COOLDOWN_MS,
   advanceShipHazards,
+  applyMissionResourceDelta,
+  checkMissionResourceCost,
   computeShieldLayers,
   createInitialHazards,
   defeatNearestAsteroid,
@@ -14,8 +18,16 @@ test('each shield layer absorbs exactly 2 asteroid hits before breaking', () => 
   assert.equal(HITS_PER_SHIELD_LAYER, 2);
   const now = 10000;
   let hz = createInitialHazards(now);
-  assert.equal(hz.shieldLayers, 2);
-  assert.equal(hz.shieldHitsLeft, 4);
+  assert.equal(hz.shieldLayers, 0);
+  assert.equal(hz.shieldHitsLeft, 0);
+  assert.equal(hz.ammoCount, 0);
+  assert.equal(hz.resources.rawOre, 0);
+  assert.equal(hz.resources.crystals, 0);
+  assert.equal(hz.resources.engineOil, 0);
+  assert.equal(hz.resources.supplyCrates, 0);
+  assert.equal(hz.resources.rations, 0);
+  assert.equal(hz.resources.medkits, 0);
+  assert.equal(INITIAL_ANTIVIRUS_CHARGES, 0);
 
   // Drop down to 1 full layer (= 2 hits left)
   hz = { ...hz, shieldHitsLeft: 2, shieldLayers: computeShieldLayers(2), nextAsteroidAt: now + 999999 };
@@ -186,6 +198,51 @@ test('vitals drift under starvation/low O2, trigger respawn at 0 HP, and refill 
   const res = tickPlayerVitals(dying, 10, true, 1);
   assert.equal(res.needsRespawn, true);
   assert.equal(res.vitals.hp, 75);
-  assert.equal(res.vitals.antivirusCharges, 1);
+  assert.equal(res.vitals.antivirusCharges, 0);
 });
 
+test('zero-start supply chain gates downstream missions until collected and refined', () => {
+  const t0 = 50000;
+  let hz = createInitialHazards(t0);
+
+  // Downstream missions are blocked at start with zero resources
+  assert.equal(checkMissionResourceCost(hz, 'refine_ore', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'recharge_shield', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'reactor_boost', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'shoot_asteroids', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'cook', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'heal', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'sort_cargo', t0).ok, false);
+  assert.equal(checkMissionResourceCost(hz, 'craft_antivirus', t0).ok, false);
+
+  // Upstream gathering & supply dock are immediately available
+  assert.equal(checkMissionResourceCost(hz, 'collect_asteroid', t0).ok, true);
+  assert.equal(checkMissionResourceCost(hz, 'receive_supply', t0).ok, true);
+
+  // Collect raw ore -> refine into crystals, oil, and ammo
+  hz = applyMissionResourceDelta(hz, 'collect_asteroid', t0);
+  assert.ok(hz.resources.rawOre >= 1);
+  assert.equal(checkMissionResourceCost(hz, 'refine_ore', t0).ok, true);
+
+  hz = applyMissionResourceDelta(hz, 'refine_ore', t0 + 1000);
+  assert.ok(hz.resources.crystals >= 1);
+  assert.ok(hz.resources.engineOil >= 1);
+  assert.ok(hz.ammoCount >= 1);
+  assert.equal(checkMissionResourceCost(hz, 'recharge_shield', t0 + 1000).ok, true);
+  assert.equal(checkMissionResourceCost(hz, 'reactor_boost', t0 + 1000).ok, true);
+  assert.equal(checkMissionResourceCost(hz, 'shoot_asteroids', t0 + 1000).ok, true);
+
+  // Receive supply ship -> enforces cooldown and unlocks cargo/cook/heal
+  hz = applyMissionResourceDelta(hz, 'receive_supply', t0 + 2000);
+  assert.ok(hz.resources.supplyCrates >= 1);
+  assert.ok(hz.resources.rations >= 1);
+  assert.ok(hz.resources.medkits >= 1);
+  assert.equal(checkMissionResourceCost(hz, 'receive_supply', t0 + 3000).ok, false);
+  assert.equal(
+    checkMissionResourceCost(hz, 'receive_supply', t0 + 2000 + SUPPLY_SHIP_COOLDOWN_MS).ok,
+    true
+  );
+  assert.equal(checkMissionResourceCost(hz, 'sort_cargo', t0 + 2000).ok, true);
+  assert.equal(checkMissionResourceCost(hz, 'cook', t0 + 2000).ok, true);
+  assert.equal(checkMissionResourceCost(hz, 'heal', t0 + 2000).ok, true);
+});

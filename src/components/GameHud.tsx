@@ -4,7 +4,8 @@ import {
   Check,
   Copy,
   DoorClosed,
-  Ghost,
+  Lock,
+  LogIn,
   LogOut,
   Map as MapIcon,
   Megaphone,
@@ -85,6 +86,8 @@ interface GameHudProps {
   onOpenDoorPanel: () => void;
   onTriggerEmergency: () => void;
   onReportBody: (bodyId: string) => void;
+  nearestVentId?: string | null;
+  onOpenVentPanel?: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -129,6 +132,8 @@ export function GameHud({
   onOpenDoorPanel,
   onTriggerEmergency,
   onReportBody,
+  nearestVentId,
+  onOpenVentPanel,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
@@ -209,7 +214,7 @@ export function GameHud({
             >
               {selfIsDead ? (
                 <>
-                  <Ghost className="h-3 w-3" /> Linh hồn
+                  <Skull className="h-3 w-3" /> Đã bị loại
                 </>
               ) : isImpostor ? (
                 <>
@@ -219,6 +224,27 @@ export function GameHud({
                 'Phi hành đoàn'
               )}
             </span>
+            {socialState?.rosterLocked ? (
+              <span
+                data-testid="roster-lock-badge"
+                className="flex items-center gap-1 rounded border border-amber-400/50 bg-amber-950/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
+              >
+                <Lock className="h-2.5 w-2.5" /> Khóa phòng
+              </span>
+            ) : socialState?.rosterLockAt && socialState.rosterLockAt > nowMs ? (
+              <span
+                data-testid="roster-lock-timer"
+                className="font-mono-num flex items-center gap-1 rounded border border-slate-600/70 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300"
+                title="Thời gian còn lại trước khi khóa thêm AI/người chơi mới"
+              >
+                {(() => {
+                  const sec = Math.max(0, Math.ceil((socialState.rosterLockAt - nowMs) / 1000));
+                  const m = Math.floor(sec / 60);
+                  const s = sec % 60;
+                  return `Mở ${m}:${String(s).padStart(2, '0')}`;
+                })()}
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -326,6 +352,22 @@ export function GameHud({
                 <span className="hidden items-center gap-1 text-[10px] text-amber-300 sm:flex font-mono-num">
                   ★ {hazards.crewScore}
                 </span>
+              </div>
+            )}
+
+            {hazards?.resources && (
+              <div
+                data-testid="resource-strip"
+                className="hud-surface pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-lg border border-slate-600/45 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg font-mono-num"
+                title="Kho nguyên liệu toàn tàu (bắt đầu từ 0, thu thập từ thiên thạch & tàu tiếp tế)"
+              >
+                <span className="text-orange-300">Quặng {hazards.resources.rawOre}</span>
+                <span className="text-cyan-300">TT {hazards.resources.crystals}</span>
+                <span className="text-amber-300">Dầu {hazards.resources.engineOil}</span>
+                <span className="text-sky-300">Hàng {hazards.resources.supplyCrates}</span>
+                <span className="text-lime-300">Lương {hazards.resources.rations}</span>
+                <span className="text-rose-300">Y tế {hazards.resources.medkits}</span>
+                <span className="text-slate-100">Đạn {hazards.ammoCount}</span>
               </div>
             )}
 
@@ -458,7 +500,7 @@ export function GameHud({
               {panel === 'crew'
                 ? `Phi hành đoàn (${players.length}/${MAX_PLAYERS_PER_ROOM})`
                 : selfIsDead
-                ? 'Kênh linh hồn (Ẩn)'
+                ? 'Kênh quan sát (Ẩn)'
                 : 'Trò chuyện nội bộ'}
             </h2>
             <button
@@ -495,7 +537,7 @@ export function GameHud({
                         {p.isDead && <Skull className="h-3 w-3 shrink-0 text-sky-300" />}
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
-                        {p.isDead ? 'Linh hồn' : rm ? rm.name : 'Hành lang'}
+                        {p.isDead ? 'Đã bị loại' : rm ? rm.name : 'Hành lang'}
                       </div>
                     </div>
                     <span className="font-mono-num text-[10px] text-slate-400">
@@ -509,7 +551,7 @@ export function GameHud({
             <>
               {selfIsDead && (
                 <div className="border-b border-sky-500/30 bg-sky-950/60 px-3 py-1.5 text-[11px] text-sky-200">
-                  Bạn đang là linh hồn — chỉ các linh hồn khác thấy tin nhắn này.
+                  Bạn đã bị loại — chỉ người đã bị loại khác thấy tin nhắn này.
                 </div>
               )}
               <div className="flex-1 space-y-2 overflow-y-auto px-3 py-2.5 text-xs">
@@ -525,7 +567,7 @@ export function GameHud({
                         className="font-semibold"
                         style={{ color: m.isGhost ? '#7dd3fc' : SUIT_MAP.get(m.colorId) ?? '#7dd3fc' }}
                       >
-                        {m.isGhost ? `[Hồn] ${m.playerName}:` : `${m.playerName}:`}
+                        {m.isGhost ? `[Quan sát] ${m.playerName}:` : `${m.playerName}:`}
                       </span>{' '}
                       <span className="text-slate-100">{m.text}</span>
                     </div>
@@ -545,7 +587,7 @@ export function GameHud({
                   maxLength={140}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder={selfIsDead ? 'Nhắn với các linh hồn...' : 'Nhắn với đồng đội...'}
+                  placeholder={selfIsDead ? 'Nhắn với người đang quan sát...' : 'Nhắn với đồng đội...'}
                   className="min-h-[40px] flex-1 rounded-lg border border-slate-700 bg-[#0b1320] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
                 />
                 <button
@@ -619,8 +661,8 @@ export function GameHud({
         <div className="flex flex-1 flex-wrap items-center justify-center gap-2 pb-7 sm:pb-0">
           {selfIsDead && (
             <div className="hud-surface flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-950/80 px-3.5 py-2 text-xs font-semibold text-sky-100">
-              <Ghost className="h-4 w-4 text-sky-300" />
-              Bạn là linh hồn · Xuyên cửa & quan sát đến cuối ván
+              <Skull className="h-4 w-4 text-sky-300" />
+              Bạn đã bị loại · Đang quan sát (chỉ hiện xác trên tàu)
             </div>
           )}
 
@@ -700,6 +742,18 @@ export function GameHud({
                     : 'Giết [Q]'}
                 </span>
               </button>
+
+              {nearestVentId && onOpenVentPanel && (
+                <button
+                  type="button"
+                  data-testid="impostor-vent-btn"
+                  onClick={onOpenVentPanel}
+                  className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-300/90 bg-rose-900/95 px-3.5 py-2 text-sm font-extrabold text-rose-50 shadow-[0_8px_20px_rgba(190,18,60,0.45)] transition-transform hover:bg-rose-800 active:scale-95"
+                >
+                  <LogIn className="h-4 w-4 shrink-0" />
+                  <span>Chui cống [V]</span>
+                </button>
+              )}
 
               <button
                 type="button"

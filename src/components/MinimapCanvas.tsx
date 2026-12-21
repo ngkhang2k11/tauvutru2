@@ -67,7 +67,7 @@ export function MinimapCanvas({
       (hazards?.outbreak?.nests ?? []).filter((n) => n.revealed).map((n) => n.roomId)
     );
 
-    // All 21 rooms colored subtly by trim (lime for virus nest, amber/rose for repair)
+    // All 24 rooms colored subtly by trim (lime for virus nest, amber/rose for repair)
     for (const r of ROOMS) {
       const isTarget = r.id === targetRoomId;
       const info = brokenCounts.get(r.id);
@@ -101,8 +101,9 @@ export function MinimapCanvas({
       }
     }
 
-    // Players
+    // Players (only living crew — dead players leave bodies only, no ghosts)
     for (const p of players) {
+      if (p.isDead) continue;
       const px = ox + p.x * scale;
       const py = oy + p.y * scale;
       ctx.fillStyle = SUIT_MAP.get(p.colorId) ?? '#ffffff';

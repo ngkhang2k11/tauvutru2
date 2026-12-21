@@ -22,6 +22,8 @@ export const EMERGENCY_DURATION_SEC = 60;
 export const EMERGENCY_COOLDOWN_SEC = 90;
 export const MEETING_DURATION_SEC = 35;
 export const EJECTION_DISPLAY_MS = 5000;
+/** After 5 minutes from match start, no new AI bots or human players join until match ends. */
+export const ROSTER_LOCK_DURATION_MS = 5 * 60 * 1000;
 
 /** Initial cooldown before impostors can make their very first kill. */
 export const INITIAL_KILL_COOLDOWN_SEC = 12;
@@ -464,6 +466,8 @@ export function buildPublicSocialState(
     meeting: MeetingState | null;
     lastEjection: EjectionResult | null;
     matchEnd: MatchEndState | null;
+    rosterLocked?: boolean;
+    rosterLockAt?: number;
   },
   players: Iterable<PlayerState>,
   roles: Map<string, PlayerRole>,
@@ -487,5 +491,7 @@ export function buildPublicSocialState(
     livingImpostorCount: counts.livingImpostors,
     livingCrewCount: counts.livingCrew,
     killCooldowns: recipientKillCooldowns,
+    ...(typeof raw.rosterLocked === 'boolean' ? { rosterLocked: raw.rosterLocked } : {}),
+    ...(typeof raw.rosterLockAt === 'number' ? { rosterLockAt: raw.rosterLockAt } : {}),
   };
 }

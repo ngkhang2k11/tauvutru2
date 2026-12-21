@@ -6,7 +6,7 @@ import type { CorridorDef, DoorwayDef, RoomDef, RoomId, ShipProp } from './types
  *
  * Doorway rules:
  * - Phòng khách (lounge): EXACTLY 4 doorways (North, South, West, East)
- * - All other 20 rooms: EXACTLY 1 doorway each
+ * - All other 23 rooms: EXACTLY 1 doorway each
  */
 
 export const ROOMS: RoomDef[] = [
@@ -380,6 +380,58 @@ export const ROOMS: RoomDef[] = [
     waypointY: 3160,
     sector: 'south',
   },
+  // --- 3 NEW RESOURCE & LOGISTICS ROOMS (1 door each!) ---
+  {
+    id: 'asteroid_collector',
+    name: 'Phòng thu thập thiên thạch',
+    shortName: 'Thu thập TT',
+    role: 'Khoan hút quặng thiên thạch thô ngoài không gian để đưa vào điều chế',
+    x: 340,
+    y: 2720,
+    w: 500,
+    h: 400,
+    floorBase: '#272226',
+    floorAccent: '#383036',
+    wallTrim: '#f97316',
+    labelColor: '#fdba74',
+    waypointX: 680,
+    waypointY: 2915,
+    sector: 'stern',
+  },
+  {
+    id: 'supply_dock',
+    name: 'Phòng nhận hàng tàu tiếp tế',
+    shortName: 'Tiếp tế',
+    role: 'Bến cập tàu tiếp tế nhận kiện hàng, lương thực và bộ y tế',
+    x: 3460,
+    y: 2560,
+    w: 560,
+    h: 380,
+    floorBase: '#1b2b34',
+    floorAccent: '#253b47',
+    wallTrim: '#38bdf8',
+    labelColor: '#7dd3fc',
+    waypointX: 3660,
+    waypointY: 2820,
+    sector: 'south',
+  },
+  {
+    id: 'ore_refinery',
+    name: 'Phòng điều chế thiên thạch',
+    shortName: 'Điều chế',
+    role: 'Lò tinh luyện thiên thạch thô thành tinh thể, dầu động cơ và đạn dược',
+    x: 3460,
+    y: 3020,
+    w: 560,
+    h: 380,
+    floorBase: '#2a221d',
+    floorAccent: '#3c3028',
+    wallTrim: '#fbbf24',
+    labelColor: '#fde68a',
+    waypointX: 3660,
+    waypointY: 3175,
+    sector: 'south',
+  },
 ];
 
 export const CORRIDORS: CorridorDef[] = [
@@ -388,9 +440,9 @@ export const CORRIDORS: CorridorDef[] = [
   { id: 'center_spine', x: 800, y: 1370, w: 2660, h: 160, label: 'Hành lang Trung tâm' },
   { id: 'south_corridor', x: 940, y: 2020, w: 2420, h: 160, label: 'Hành lang Nam' },
   { id: 'deep_south_corridor', x: 940, y: 2780, w: 2420, h: 140, label: 'Hành lang Đáy tàu' },
-  // Outer vertical spines (extended to reach new wings)
-  { id: 'west_spine', x: 940, y: 380, w: 160, h: 2540, label: 'Trục Tây' },
-  { id: 'east_spine', x: 3200, y: 460, w: 160, h: 2460, label: 'Trục Đông' },
+  // Outer vertical spines (extended to reach new wings & resource rooms)
+  { id: 'west_spine', x: 940, y: 380, w: 160, h: 2660, label: 'Trục Tây' },
+  { id: 'east_spine', x: 3200, y: 460, w: 160, h: 2780, label: 'Trục Đông' },
   // Inner vertical corridors flanking Phòng khách so it has clean East & West doors!
   { id: 'lounge_west_lane', x: 1740, y: 1510, w: 110, h: 530, label: 'Nhánh Tây Phòng khách' },
   { id: 'lounge_east_lane', x: 2450, y: 1510, w: 110, h: 530, label: 'Nhánh Đông Phòng khách' },
@@ -398,7 +450,7 @@ export const CORRIDORS: CorridorDef[] = [
 
 // STRICT DOORWAY LAYOUT:
 // - Phòng khách (lounge): 4 doorways (North, South, West, East)
-// - All other 20 rooms: EXACTLY 1 doorway each
+// - All other 23 rooms: EXACTLY 1 doorway each
 export const DOORWAYS: DoorwayDef[] = [
   // Stern (3 rooms -> 1 door each)
   { id: 'door_aux1_e', roomId: 'aux_engine_1', x: 820, y: 400, w: 140, h: 120, orientation: 'h' },
@@ -439,9 +491,13 @@ export const DOORWAYS: DoorwayDef[] = [
   { id: 'door_hydro_n', roomId: 'hydroponics', x: 1410, y: 2900, w: 120, h: 120, orientation: 'v' },
   { id: 'door_gym_n', roomId: 'gym', x: 2090, y: 2900, w: 120, h: 120, orientation: 'v' },
   { id: 'door_comms_n', roomId: 'comms', x: 2770, y: 2900, w: 120, h: 120, orientation: 'v' },
+  // 3 resource & logistics room doors (1 door each!)
+  { id: 'door_asteroid_e', roomId: 'asteroid_collector', x: 820, y: 2790, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_supply_w', roomId: 'supply_dock', x: 3340, y: 2770, w: 140, h: 120, orientation: 'h' },
+  { id: 'door_refinery_w', roomId: 'ore_refinery', x: 3340, y: 3110, w: 140, h: 120, orientation: 'h' },
 ];
 
-// Detailed furniture & stations inside all 21 rooms.
+// Detailed furniture & stations inside all 24 rooms.
 // Every single doorway has generous clear walking lanes!
 export const PROPS: ShipProp[] = [
   // Động cơ phụ 1
@@ -587,6 +643,24 @@ export const PROPS: ShipProp[] = [
   { id: 'p_com_d1', kind: 'comms_dish', x: 2585, y: 3130, w: 116, h: 116, solid: true },
   { id: 'p_com_d2', kind: 'comms_dish', x: 2960, y: 3130, w: 116, h: 116, solid: true },
   { id: 'p_com_c1', kind: 'map_console', x: 2740, y: 3325, w: 180, h: 58, solid: true },
+
+  // Phòng thu thập thiên thạch (asteroid_collector)
+  { id: 'p_ast_rig1', kind: 'mining_rig', x: 385, y: 2770, w: 150, h: 110, solid: true, label: 'Mũi khoan A' },
+  { id: 'p_ast_rig2', kind: 'mining_rig', x: 385, y: 2955, w: 150, h: 110, solid: true, label: 'Mũi khoan B' },
+  { id: 'p_ast_crate1', kind: 'cargo_crate', x: 615, y: 2750, w: 100, h: 66, solid: true },
+  { id: 'p_ast_c1', kind: 'pipe_console', x: 615, y: 3025, w: 150, h: 52, solid: true },
+
+  // Phòng nhận hàng tàu tiếp tế (supply_dock)
+  { id: 'p_sup_b1', kind: 'supply_beacon', x: 3855, y: 2635, w: 120, h: 120, solid: true, label: 'Cửa nhận hàng' },
+  { id: 'p_sup_c1', kind: 'cargo_crate', x: 3530, y: 2595, w: 96, h: 72, solid: true },
+  { id: 'p_sup_c2', kind: 'cargo_crate', x: 3650, y: 2595, w: 96, h: 72, solid: true },
+  { id: 'p_sup_desk', kind: 'armory_desk', x: 3825, y: 2825, w: 130, h: 66, solid: true },
+
+  // Phòng điều chế thiên thạch (ore_refinery)
+  { id: 'p_ref_f1', kind: 'refinery_furnace', x: 3780, y: 3075, w: 170, h: 120, solid: true, label: 'Lò điều chế' },
+  { id: 'p_ref_t1', kind: 'o2_tank', x: 3850, y: 3255, w: 96, h: 86, solid: true },
+  { id: 'p_ref_c1', kind: 'pipe_console', x: 3530, y: 3290, w: 160, h: 52, solid: true },
+  { id: 'p_ref_cr', kind: 'cargo_crate', x: 3530, y: 3048, w: 100, h: 50, solid: true },
 ];
 
 export const SPAWN_POINTS: { x: number; y: number }[] = [

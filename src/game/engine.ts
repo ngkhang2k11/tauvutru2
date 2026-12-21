@@ -7,6 +7,7 @@ import {
   findNearestReportableBody,
   getClosedRoomSet,
 } from '../shared/socialDeduction';
+import { VENTS, findNearestVent, getConnectedVents } from '../shared/vents';
 import {
   PLAYER_SPEED,
   WORLD_HEIGHT,
@@ -46,6 +47,8 @@ export interface HudSnapshot {
   nearestKillTargetId: string | null;
   nearestKillTargetName: string | null;
   nearestBodyToReport: DeadBody | null;
+  nearestVentId: string | null;
+  nearestVentTargets: { id: string; roomId: RoomId }[];
   selfIsDead: boolean;
 }
 
@@ -55,6 +58,7 @@ export interface EngineCallbacks {
   onRepairStationTap?: (stationId: string) => void;
   onMissionStationTap?: (missionId: string) => void;
   onSprayTargetTap?: (kind: 'nest' | 'zombie', id: string) => void;
+  onVentTap?: (ventId: string) => void;
 }
 
 interface RemoteInterp {
@@ -120,7 +124,10 @@ export class ShipGameEngine {
   private nearestKillTargetId: string | null = null;
   private nearestKillTargetName: string | null = null;
   private nearestBodyToReport: DeadBody | null = null;
+  private nearestVentId: string | null = null;
+  private nearestVentTargets: { id: string; roomId: RoomId }[] = [];
   private sprayFx: { x: number; y: number; alpha: number }[] = [];
+  private ventFx: { x: number; y: number; alpha: number }[] = [];
   private shieldFlash = 0;
   private impactShake = 0;
   private interactionLocked = false;
@@ -279,6 +286,21 @@ export class ShipGameEngine {
           return;
         }
       }
+
+      // Allow living impostors to tap directly on a nearby vent
+      if (
+        this.selfRole === 'impostor' &&
+        !this.socialState?.meeting?.active &&
+        !this.socialState?.matchEnd
+      ) {
+        for (const v of VENTS) {
+          if (Math.hypot(wx - v.x, wy - v.y) <= 44 && Math.hypot(selfPlayer.x - v.x, selfPlayer.y - v.y) <= 135) {
+            this.moveTarget = null;
+            this.cb.onVentTap?.(v.id);
+            return;
+          }
+        }
+      }
     }
 
     this.moveTarget = {
@@ -392,6 +414,24 @@ export class ShipGameEngine {
 
   triggerSprayFx(x: number, y: number): void {
     this.sprayFx.push({ x, y, alpha: 1 });
+  }
+
+  applyVentTeleport(x: number, y: number): void {
+    const self = this.players.get(this.selfId);
+    if (!self) return;
+    this.ventFx.push({ x: self.x, y: self.y, alpha: 1 });
+    this.ventFx.push({ x, y, alpha: 1 });
+    self.x = x;
+    self.y = y;
+    self.vx = 0;
+    self.vy = 0;
+    self.isMoving = false;
+    self.roomId = getRoomAtPoint(x, y);
+    this.lastRoomId = self.roomId;
+    this.camX = x;
+    this.camY = y;
+    this.moveTarget = null;
+    this.hudDirty = true;
   }
 
   applyRespawn(x: number, y: number): void {
@@ -604,12 +644,34 @@ export class ShipGameEngine {
       this.hudDirty = true;
     }
 
-    // Decay shield flash, impact shake & spray mist bursts smoothly
+    const nearVent =
+      this.phase === 'playing' &&
+      self &&
+      !self.isDead &&
+      this.selfRole === 'impostor' &&
+      !this.socialState?.meeting?.active &&
+      !this.socialState?.matchEnd
+        ? findNearestVent(self.x, self.y)
+        : null;
+    const nextVentId = nearVent?.id ?? null;
+    if (nextVentId !== this.nearestVentId) {
+      this.nearestVentId = nextVentId;
+      this.nearestVentTargets = nearVent
+        ? getConnectedVents(nearVent.id).map((v) => ({ id: v.id, roomId: v.roomId }))
+        : [];
+      this.hudDirty = true;
+    }
+
+    // Decay shield flash, impact shake, spray mist & vent puff bursts smoothly
     if (this.shieldFlash > 0) this.shieldFlash = Math.max(0, this.shieldFlash - dt * 2.2);
     if (this.impactShake > 0) this.impactShake = Math.max(0, this.impactShake - dt * 1.8);
     if (this.sprayFx.length > 0) {
       for (const fx of this.sprayFx) fx.alpha -= dt * 2.4;
       this.sprayFx = this.sprayFx.filter((fx) => fx.alpha > 0.02);
+    }
+    if (this.ventFx.length > 0) {
+      for (const fx of this.ventFx) fx.alpha -= dt * 2.1;
+      this.ventFx = this.ventFx.filter((fx) => fx.alpha > 0.02);
     }
 
     this.renderer.render(
@@ -633,7 +695,10 @@ export class ShipGameEngine {
       this.nearestSprayTarget,
       this.sprayFx,
       this.socialState,
-      this.fellowImpostorIds
+      this.fellowImpostorIds,
+      this.ventFx,
+      this.selfRole === 'impostor',
+      this.nearestVentId
     );
 
     // Push discrete HUD updates ONLY when state or quantized position actually changed
@@ -659,6 +724,8 @@ export class ShipGameEngine {
           nearestKillTargetId: this.nearestKillTargetId,
           nearestKillTargetName: this.nearestKillTargetName,
           nearestBodyToReport: this.nearestBodyToReport,
+          nearestVentId: this.nearestVentId,
+          nearestVentTargets: this.nearestVentTargets,
           selfIsDead: Boolean(self?.isDead),
         });
       }
@@ -698,6 +765,7 @@ export class ShipGameEngine {
       this.nearestSprayTarget ? `${this.nearestSprayTarget.kind}:${this.nearestSprayTarget.id}:${this.nearestSprayTarget.label}` : '',
       this.nearestKillTargetId ?? '',
       this.nearestBodyToReport?.id ?? '',
+      this.nearestVentId ?? '',
       String(list.length),
     ];
     for (let i = 0; i < list.length; i++) {

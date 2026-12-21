@@ -91,7 +91,7 @@ export const FAULT_TYPE_META: Record<
   },
 };
 
-// 3–4 repair hotspots inside EVERY ONE of the 21 rooms (72 total stations!).
+// 3–4 repair hotspots inside EVERY ONE of the 24 rooms (81 total stations!).
 // Every coordinate sits inside clear walkable floor space verified by unit tests.
 export const REPAIR_STATIONS: RepairStationDef[] = [
   // Động cơ phụ 1 (x 340..840, y 260..660) — 3 stations
@@ -206,6 +206,21 @@ export const REPAIR_STATIONS: RepairStationDef[] = [
   { id: 'rep_comms_b', roomId: 'comms', label: 'Ăng-ten phát Đông', x: 3015, y: 3060, defaultType: 'upload', allowedTypes: ['upload', 'sequence', 'frequency'] },
   { id: 'rep_comms_c', roomId: 'comms', label: 'Bộ giải mã vệ tinh', x: 2645, y: 3320, defaultType: 'memory', allowedTypes: ['memory', 'keypad', 'wires'] },
   { id: 'rep_comms_d', roomId: 'comms', label: 'Khóa bảo mật liên lạc', x: 3015, y: 3320, defaultType: 'keypad', allowedTypes: ['keypad', 'breakers', 'fuse'] },
+
+  // Phòng thu thập thiên thạch (x 340..840, y 2720..3120) — 3 stations
+  { id: 'rep_ast_a', roomId: 'asteroid_collector', label: 'Tay gắp thiên thạch', x: 595, y: 2865, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'breakers'] },
+  { id: 'rep_ast_b', roomId: 'asteroid_collector', label: 'Băng chuyền quặng', x: 600, y: 2975, defaultType: 'wires', allowedTypes: ['wires', 'fuse', 'frequency'] },
+  { id: 'rep_ast_c', roomId: 'asteroid_collector', label: 'Khóa áp khoang hút', x: 765, y: 2845, defaultType: 'keypad', allowedTypes: ['keypad', 'sequence', 'weld'] },
+
+  // Phòng nhận hàng tàu tiếp tế (x 3460..4020, y 2560..2940) — 3 stations
+  { id: 'rep_sup_a', roomId: 'supply_dock', label: 'Van khóa cửa ghép tàu', x: 3630, y: 2725, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'breakers'] },
+  { id: 'rep_sup_b', roomId: 'supply_dock', label: 'Bảng xác nhận vận đơn', x: 3750, y: 2855, defaultType: 'upload', allowedTypes: ['upload', 'keypad', 'memory'] },
+  { id: 'rep_sup_c', roomId: 'supply_dock', label: 'Đèn dẫn tàu tiếp tế', x: 3800, y: 2630, defaultType: 'fuse', allowedTypes: ['fuse', 'frequency', 'wires'] },
+
+  // Phòng điều chế thiên thạch (x 3460..4020, y 3020..3400) — 3 stations
+  { id: 'rep_ref_a', roomId: 'ore_refinery', label: 'Bảng điện lò tinh luyện', x: 3570, y: 3220, defaultType: 'breakers', allowedTypes: ['breakers', 'wires', 'fuse'] },
+  { id: 'rep_ref_b', roomId: 'ore_refinery', label: 'Đường ống dầu động cơ', x: 3765, y: 3295, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'frequency'] },
+  { id: 'rep_ref_c', roomId: 'ore_refinery', label: 'Cảm biến tách tinh thể', x: 3695, y: 3220, defaultType: 'frequency', allowedTypes: ['frequency', 'memory', 'sequence'] },
 ];
 
 export const REPAIR_STATION_MAP = new Map<string, RepairStationDef>(

@@ -2,6 +2,7 @@ import { X } from 'lucide-react';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, getBrokenTasksByRoom } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, ROOMS } from '../shared/shipLayout';
+import { VENTS, VENT_EDGES } from '../shared/vents';
 import {
   SUIT_COLORS,
   WORLD_HEIGHT,
@@ -21,6 +22,7 @@ interface ShipMapModalProps {
   targetRoomId: RoomId | null;
   repairRound?: RepairRoundState | null;
   hazards?: ShipHazardState | null;
+  isImpostor?: boolean;
   onSelectRoom: (roomId: RoomId | null) => void;
 }
 
@@ -34,6 +36,7 @@ export function ShipMapModal({
   targetRoomId,
   repairRound,
   hazards,
+  isImpostor = false,
   onSelectRoom,
 }: ShipMapModalProps) {
   if (!open) return null;
@@ -64,7 +67,7 @@ export function ShipMapModal({
               Bản đồ toàn tàu K-8
             </h2>
             <p className="text-xs text-slate-400">
-              Chọn một phòng để hiện mũi tên dẫn đường · 21 phòng chức năng · {players.length}/8 thành viên
+              Chọn một phòng để hiện mũi tên dẫn đường · 24 phòng chức năng · {players.length}/8 thành viên
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -94,11 +97,11 @@ export function ShipMapModal({
               viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
               className="block h-full w-full"
               role="img"
-              aria-label="Sơ đồ 21 phòng tàu vũ trụ K-8"
+              aria-label="Sơ đồ 24 phòng tàu vũ trụ K-8"
             >
-              {/* Outer hull shape (expanded 21-room ship) */}
+              {/* Outer hull shape (expanded 24-room ship) */}
               <path
-                d="M290 220 L1060 120 L3180 120 L3480 320 L4080 350 L4140 860 L4160 1000 Q4320 1450 4160 1900 L4140 2040 L4080 2550 L3480 2600 L3340 2940 L3200 3480 L1060 3480 L860 2760 L290 2680 L180 2060 L100 1940 L100 960 L180 840 Z"
+                d="M290 220 L1060 120 L3180 120 L3480 320 L4080 350 L4140 860 L4160 1000 Q4320 1450 4160 1900 L4140 2040 L4080 3440 L3440 3460 L3340 3460 L3200 3480 L1060 3480 L900 3200 L290 3180 L280 2680 L180 2060 L100 1940 L100 960 L180 840 Z"
                 fill="#111b2b"
                 stroke="#334155"
                 strokeWidth="14"
@@ -112,7 +115,7 @@ export function ShipMapModal({
                 <rect key={d.id} x={d.x} y={d.y} width={d.w} height={d.h} fill="#334155" />
               ))}
 
-              {/* All 21 interactive rooms */}
+              {/* All 24 interactive rooms */}
               {ROOMS.map((r) => {
                 const isHere = self?.roomId === r.id;
                 const isTarget = targetRoomId === r.id;
@@ -192,8 +195,40 @@ export function ShipMapModal({
                 );
               })}
 
-              {/* Live crew positions */}
-              {players.map((p) => (
+              {/* Impostor-only dashed vent network */}
+              {isImpostor && (
+                <g pointerEvents="none">
+                  {VENT_EDGES.map((edge, idx) => (
+                    <line
+                      key={idx}
+                      x1={edge.from.x}
+                      y1={edge.from.y}
+                      x2={edge.to.x}
+                      y2={edge.to.y}
+                      stroke="rgba(244, 63, 94, 0.72)"
+                      strokeWidth="12"
+                      strokeDasharray="34 24"
+                      strokeLinecap="round"
+                    />
+                  ))}
+                  {VENTS.map((v) => (
+                    <circle
+                      key={v.id}
+                      cx={v.x}
+                      cy={v.y}
+                      r={24}
+                      fill="#9f1239"
+                      stroke="#fda4af"
+                      strokeWidth="7"
+                    />
+                  ))}
+                </g>
+              )}
+
+              {/* Live crew positions (dead players are hidden — bodies only) */}
+              {players
+                .filter((p) => !p.isDead)
+                .map((p) => (
                 <g key={p.id}>
                   <circle
                     cx={p.x}

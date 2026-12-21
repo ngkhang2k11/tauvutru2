@@ -1,6 +1,7 @@
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, PROPS, ROOMS } from '../shared/shipLayout';
+import { VENTS } from '../shared/vents';
 import {
   EMOTES,
   SUIT_COLORS,
@@ -230,7 +231,10 @@ export class ShipRenderer {
     nearestSprayTarget: { kind: 'nest' | 'zombie'; id: string } | null = null,
     sprayFx: { x: number; y: number; alpha: number }[] = [],
     socialState: SocialState | null = null,
-    fellowImpostorIds: ReadonlySet<string> | null = null
+    fellowImpostorIds: ReadonlySet<string> | null = null,
+    ventFx: { x: number; y: number; alpha: number }[] = [],
+    selfIsImpostor = false,
+    nearestVentId: string | null = null
   ): void {
     // 1. Deep space base + subtle atmospheric tint bands
     ctx.fillStyle = '#050912';
@@ -343,14 +347,16 @@ export class ShipRenderer {
       ctx.restore();
     }
 
-    // 9.5 Locked room blast doors & reported dead bodies
+    // 9.5 Floor vents (impostor-only active highlight), locked room blast doors & reported dead bodies
+    const selfPlayer = selfId ? players.find((p) => p.id === selfId) : undefined;
+    const viewerIsDead = Boolean(selfPlayer?.isDead);
+    this.drawVents(ctx, time, selfIsImpostor && !viewerIsDead, nearestVentId, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    this.drawVentFx(ctx, ventFx);
     this.drawLockedDoors(ctx, time, socialState);
     this.drawDeadBodies(ctx, time, socialState);
 
     // 10. Depth-sorted crewmates (living impostors look 100% identical to crewmates;
     // ghosts are completely invisible to living players!)
-    const selfPlayer = selfId ? players.find((p) => p.id === selfId) : undefined;
-    const viewerIsDead = Boolean(selfPlayer?.isDead);
     const sortedPlayers = [...players].sort((a, b) => a.y - b.y);
     for (const p of sortedPlayers) {
       const isFellow = Boolean(fellowImpostorIds && fellowImpostorIds.has(p.id));
@@ -546,7 +552,7 @@ export class ShipRenderer {
       ctx.strokeRect(68, fy, 42, 24);
     }
 
-    // Main armored hull contour (wraps all 21 rooms including bio_lab, cargo_bay, & deep south wing)
+    // Main armored hull contour (wraps all 24 rooms including bio_lab, cargo_bay, deep south wing, asteroid_collector, supply_dock & ore_refinery)
     ctx.beginPath();
     ctx.moveTo(290, 220);
     ctx.lineTo(1060, 120);
@@ -557,13 +563,14 @@ export class ShipRenderer {
     ctx.lineTo(4160, 1000);
     ctx.quadraticCurveTo(4320, 1450, 4160, 1900);
     ctx.lineTo(4140, 2040);
-    ctx.lineTo(4080, 2550);
-    ctx.lineTo(3480, 2600);
-    ctx.lineTo(3340, 2940);
+    ctx.lineTo(4080, 3440);
+    ctx.lineTo(3440, 3460);
+    ctx.lineTo(3340, 3460);
     ctx.lineTo(3200, 3480);
     ctx.lineTo(1060, 3480);
-    ctx.lineTo(860, 2760);
-    ctx.lineTo(290, 2680);
+    ctx.lineTo(900, 3200);
+    ctx.lineTo(290, 3180);
+    ctx.lineTo(280, 2680);
     ctx.lineTo(180, 2060);
     ctx.lineTo(100, 1940);
     ctx.lineTo(100, 960);
@@ -1086,6 +1093,30 @@ export class ShipRenderer {
         ctx.beginPath();
         ctx.arc(r.x + r.w / 2, r.y + 205, 170, 0, Math.PI * 2);
         ctx.stroke();
+        break;
+
+      case 'asteroid_collector':
+        this.drawHazardRect(ctx, r.x + 26, r.y + 26, r.w - 52, r.h - 52, '#f97316');
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.1)';
+        this.roundRect(ctx, r.x + 60, r.y + 110, 150, 180, 14);
+        ctx.fill();
+        break;
+
+      case 'supply_dock':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#38bdf8');
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.26)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([12, 10]);
+        ctx.strokeRect(r.x + 180, r.y + 90, 220, 160);
+        ctx.setLineDash([]);
+        break;
+
+      case 'ore_refinery':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#fbbf24');
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.1)';
+        ctx.beginPath();
+        ctx.arc(r.x + 170, r.y + 170, 92, 0, Math.PI * 2);
+        ctx.fill();
         break;
     }
   }
@@ -1776,6 +1807,71 @@ export class ShipRenderer {
         break;
       }
 
+      case 'mining_rig': {
+        ctx.fillStyle = '#292524';
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = 3;
+        this.roundRect(ctx, p.x, p.y, p.w, p.h, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fb923c';
+        ctx.fillRect(p.x + 10, p.y + 10, p.w - 20, 12);
+        ctx.fillStyle = '#44403c';
+        ctx.beginPath();
+        ctx.arc(p.x + p.w * 0.5, p.y + p.h * 0.6, Math.min(p.w, p.h) * 0.26, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fdba74';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        break;
+      }
+
+      case 'supply_beacon': {
+        const cx = p.x + p.w / 2;
+        const cy = p.y + p.h / 2;
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        this.roundRect(ctx, p.x, p.y, p.w, p.h, 14);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#7dd3fc';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.min(p.w, p.h) * 0.3, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
+      case 'refinery_furnace': {
+        ctx.fillStyle = '#1f2937';
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 3;
+        this.roundRect(ctx, p.x, p.y, p.w, p.h, 14);
+        ctx.fill();
+        ctx.stroke();
+        const grad = ctx.createRadialGradient(
+          p.x + p.w / 2,
+          p.y + p.h / 2,
+          6,
+          p.x + p.w / 2,
+          p.y + p.h / 2,
+          Math.max(p.w, p.h) * 0.45
+        );
+        grad.addColorStop(0, '#fef08a');
+        grad.addColorStop(0.55, '#f59e0b');
+        grad.addColorStop(1, '#78350f');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(p.x + p.w / 2, p.y + p.h / 2, Math.min(p.w, p.h) * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+
       default:
         break;
     }
@@ -1796,6 +1892,9 @@ export class ShipRenderer {
       { x: 1470, y: 3210, r: 210, c: 'rgba(74, 222, 128, 0.13)' },
       { x: 2150, y: 3210, r: 200, c: 'rgba(168, 85, 247, 0.13)' },
       { x: 2830, y: 3210, r: 210, c: 'rgba(6, 182, 212, 0.14)' },
+      { x: 590, y: 2920, r: 200, c: 'rgba(249, 115, 22, 0.14)' },
+      { x: 3740, y: 2750, r: 200, c: 'rgba(56, 189, 248, 0.14)' },
+      { x: 3740, y: 3210, r: 210, c: 'rgba(251, 191, 36, 0.15)' },
     ];
     for (const lp of pools) {
       const g = ctx.createRadialGradient(lp.x, lp.y, 12, lp.x, lp.y, lp.r);
@@ -2750,6 +2849,96 @@ export class ShipRenderer {
     ctx.restore();
   }
 
+  private drawVents(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    showImpostorCue: boolean,
+    nearestVentId: string | null,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
+  ): void {
+    ctx.save();
+    for (const v of VENTS) {
+      if (v.x < viewMinX - 60 || v.x > viewMaxX + 60 || v.y < viewMinY - 60 || v.y > viewMaxY + 60) {
+        continue;
+      }
+      const isNear = showImpostorCue && nearestVentId === v.id;
+
+      // Impostor pulsing ring cue
+      if (showImpostorCue) {
+        const pulse = (Math.sin(time * 4.5 + v.x * 0.01) + 1) * 0.5;
+        ctx.strokeStyle = isNear
+          ? `rgba(251, 113, 133, ${0.72 + pulse * 0.28})`
+          : `rgba(244, 63, 94, ${0.28 + pulse * 0.2})`;
+        ctx.lineWidth = isNear ? 3.5 : 2;
+        ctx.beginPath();
+        ctx.arc(v.x, v.y, isNear ? 30 + pulse * 5 : 25 + pulse * 3, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Recessed dark steel grate
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = isNear ? '#fb7185' : showImpostorCue ? '#be123c' : '#475569';
+      ctx.lineWidth = isNear ? 3 : 2;
+      this.roundRect(ctx, v.x - 19, v.y - 14, 38, 28, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner louvers
+      ctx.fillStyle = '#1e293b';
+      for (let i = -9; i <= 9; i += 6) {
+        ctx.fillRect(v.x - 14, v.y + i - 1.5, 28, 3);
+      }
+
+      // Corner rivets
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(v.x - 16, v.y - 11, 2.5, 2.5);
+      ctx.fillRect(v.x + 13.5, v.y - 11, 2.5, 2.5);
+      ctx.fillRect(v.x - 16, v.y + 8.5, 2.5, 2.5);
+      ctx.fillRect(v.x + 13.5, v.y + 8.5, 2.5, 2.5);
+
+      // Action prompt tag strictly for living impostors
+      if (isNear) {
+        ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
+        const tag = '[V] Cống';
+        const tw = ctx.measureText(tag).width + 14;
+        ctx.fillStyle = 'rgba(159, 18, 57, 0.94)';
+        this.roundRect(ctx, v.x - tw / 2, v.y + 20, tw, 20, 6);
+        ctx.fill();
+        ctx.fillStyle = '#ffe4e6';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, v.x, v.y + 30);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawVentFx(
+    ctx: CanvasRenderingContext2D,
+    ventFx: { x: number; y: number; alpha: number }[]
+  ): void {
+    if (ventFx.length === 0) return;
+    ctx.save();
+    for (const fx of ventFx) {
+      const progress = 1 - fx.alpha;
+      const r = 16 + progress * 34;
+      ctx.strokeStyle = `rgba(251, 113, 133, ${fx.alpha * 0.7})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(fx.x, fx.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = `rgba(148, 163, 184, ${fx.alpha * 0.35})`;
+      ctx.beginPath();
+      ctx.arc(fx.x, fx.y, 12 + progress * 20, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   private drawLockedDoors(
     ctx: CanvasRenderingContext2D,
     time: number,
@@ -2861,11 +3050,11 @@ export class ShipRenderer {
     p: PlayerState,
     isSelf: boolean,
     time: number,
-    viewerIsDead: boolean,
+    _viewerIsDead: boolean,
     isFellowImpostor: boolean
   ): void {
-    // Ghosts are COMPLETELY invisible to living players!
-    if (p.isDead && !viewerIsDead) return;
+    // Dead players leave bodies on the floor only — no ghosts are rendered for anyone.
+    if (p.isDead) return;
 
     const suit = SUIT_MAP.get(p.colorId) ?? SUIT_COLORS[0];
     const bob = p.isDead

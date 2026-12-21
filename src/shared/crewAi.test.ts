@@ -136,3 +136,92 @@ test('tickBotMeetingVotes stops impostor bots from voting fellow impostors', () 
   assert.ok(vote && vote.type === 'cast_vote');
   assert.equal(vote.targetId, 'crew1');
 });
+
+test('createBotBrain with immediateThink disperses bots right after voting ends', () => {
+  const now = 50000;
+  const players = new Map<string, PlayerState>([
+    ['b1', makePlayer('b1', 'Minh', 'sky', 2150, 1450, true)],
+  ]);
+  const brain = createBotBrain('b1', 2150, 1450, now, createSeededRng(10), true);
+  assert.equal(brain.nextThinkAt, now);
+  const brains = new Map([['b1', brain]]);
+  const repairs = createRepairRound(now, { roundNumber: 1, count: 3, rng: createSeededRng(11) });
+  const hazards = createInitialHazards(now);
+
+  const actions = tickCrewBots(brains, players, repairs, hazards, now, 0.16, createSeededRng(12));
+  assert.notEqual(brain.goalKind, 'idle');
+  assert.ok(actions.some((a) => a.type === 'move' && a.botId === 'b1'));
+});
+
+test('impostor AI trapped in a locked room emits vent_travel', () => {
+  const now = 60000;
+  const imp = makePlayer('imp1', 'Minh', 'coral', 1920, 1230, true);
+  imp.roomId = 'dining';
+  const players = new Map<string, PlayerState>([['imp1', imp]]);
+  const brains = new Map([
+    ['imp1', createBotBrain('imp1', imp.x, imp.y, now, createSeededRng(3), true)],
+  ]);
+  const repairs = createRepairRound(now, { roundNumber: 1, count: 2, rng: createSeededRng(4) });
+  const hazards = createInitialHazards(now);
+  const actions = tickCrewBots(brains, players, repairs, hazards, now, 0.14, createSeededRng(5), {
+    roles: new Map<string, PlayerRole>([['imp1', 'impostor']]),
+    deadBodies: [],
+    doorLocks: {
+      dining: { roomId: 'dining', closed: true, closedUntil: now + 10000, cooldownUntil: now + 20000 },
+    },
+    closedRooms: new Set(['dining']),
+    emergency: null,
+    emergencyCooldownUntil: now + 30000,
+    killCooldowns: new Map([['imp1', now + 20000]]),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+  });
+
+  const ventAction = actions.find((a) => a.type === 'vent_travel');
+  assert.ok(ventAction && ventAction.type === 'vent_travel');
+  assert.equal(ventAction.fromVentId, 'vent_dining');
+});
+
+test('crew AI gathers raw resources from supply_dock / asteroid_collector and refines ore', () => {
+  const now = 70000;
+  const lounge = getRoomById('lounge')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 1, rng: createSeededRng(1) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+
+  // Start at 0 resources -> bot should pick collect_asteroid or receive_supply mission
+  const players1 = new Map<string, PlayerState>([
+    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true)],
+  ]);
+  const brains1 = new Map([
+    ['b1', createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(2), true)],
+  ]);
+  const hzEmpty = createInitialHazards(now);
+  tickCrewBots(brains1, players1, noRepairs, hzEmpty, now, 0.14, createSeededRng(3));
+  assert.equal(brains1.get('b1')!.goalKind, 'mission');
+  assert.ok(
+    brains1.get('b1')!.targetRoomId === 'supply_dock' ||
+      brains1.get('b1')!.targetRoomId === 'asteroid_collector',
+    `Expected supply_dock or asteroid_collector, got ${brains1.get('b1')!.targetRoomId}`
+  );
+
+  // With rawOre >= 1 and 0 crystals/oil -> bot should route to ore_refinery
+  const players2 = new Map<string, PlayerState>([
+    ['b2', makePlayer('b2', 'Linh', 'coral', lounge.waypointX, lounge.waypointY, true)],
+  ]);
+  const brains2 = new Map([
+    ['b2', createBotBrain('b2', lounge.waypointX, lounge.waypointY, now, createSeededRng(4), true)],
+  ]);
+  const hzWithOre = {
+    ...hzEmpty,
+    supplyShipReadyAt: now + 60000,
+    resources: { ...hzEmpty.resources, rawOre: 2 },
+  };
+  tickCrewBots(brains2, players2, noRepairs, hzWithOre, now, 0.14, createSeededRng(5));
+  assert.equal(brains2.get('b2')!.goalKind, 'mission');
+  assert.equal(brains2.get('b2')!.targetRoomId, 'ore_refinery');
+});
+

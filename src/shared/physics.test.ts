@@ -15,10 +15,10 @@ import {
 import { DOORWAYS, ROOMS, SPAWN_POINTS } from './shipLayout';
 import { CELL_SIZE, PLAYER_RADIUS, type RoomId } from './types';
 
-test('ship contains all 21 requested unique rooms', () => {
-  assert.equal(ROOMS.length, 21);
+test('ship contains all 24 requested unique rooms', () => {
+  assert.equal(ROOMS.length, 24);
   const ids = new Set(ROOMS.map((r) => r.id));
-  assert.equal(ids.size, 21);
+  assert.equal(ids.size, 24);
   const expectedIds = [
     'dining',
     'lounge',
@@ -41,6 +41,9 @@ test('ship contains all 21 requested unique rooms', () => {
     'hydroponics',
     'gym',
     'comms',
+    'asteroid_collector',
+    'supply_dock',
+    'ore_refinery',
   ];
   for (const id of expectedIds) {
     assert.equal(ids.has(id as never), true, `Missing room ${id}`);
@@ -61,7 +64,7 @@ test('lounge has exactly 4 doorways and every other room has exactly 1 doorway',
       `Room ${r.id} (${r.name}) has ${counts.get(r.id)} doors, expected ${expected}`
     );
   }
-  assert.equal(DOORWAYS.length, 24);
+  assert.equal(DOORWAYS.length, 27);
 });
 
 test('all 4 doorways of lounge are clear and walkable at their centers', () => {
@@ -104,7 +107,7 @@ test('every room waypoint is clear and detects its own room', () => {
   }
 });
 
-test('all 21 rooms are reachable by walking (BFS) from spawn point 0', () => {
+test('all 24 rooms are reachable by walking (BFS) from spawn point 0', () => {
   const start = SPAWN_POINTS[0];
   const sc = Math.floor(start.x / CELL_SIZE);
   const sr = Math.floor(start.y / CELL_SIZE);

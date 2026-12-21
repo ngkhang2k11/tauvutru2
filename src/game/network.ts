@@ -63,7 +63,14 @@ export interface NetworkCallbacks {
   onPlayerVitals?: (payload: {
     playerId: string;
     vitals: PlayerVitals;
-    respawned?: { x: number; y: number; toSpawn?: boolean };
+    respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean };
+  }) => void;
+  onVentTeleported?: (payload: {
+    playerId: string;
+    x: number;
+    y: number;
+    roomId: RoomId;
+    toVentId: string;
   }) => void;
   onPeerLinkChanged?: (peerId: string, mode: 'p2p' | 'relay') => void;
 }
@@ -704,6 +711,10 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'toggle_door', roomId, closed });
   }
 
+  sendVentTravel(fromVentId: string, toVentId: string): void {
+    this.sendCommand({ type: 'vent_travel', fromVentId, toVentId });
+  }
+
   sendTriggerEmergency(): void {
     this.sendCommand({ type: 'trigger_emergency' });
   }
@@ -851,6 +862,16 @@ export class ShipNetworkClient {
           playerId: msg.playerId,
           vitals: msg.vitals,
           respawned: msg.respawned,
+        });
+        break;
+
+      case 'vent_teleported':
+        this.cb.onVentTeleported?.({
+          playerId: msg.playerId,
+          x: msg.x,
+          y: msg.y,
+          roomId: msg.roomId,
+          toVentId: msg.toVentId,
         });
         break;
 

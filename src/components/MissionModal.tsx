@@ -9,13 +9,16 @@ import {
   X,
 } from 'lucide-react';
 import { sound } from '../game/sound';
+import { checkMissionResourceCost } from '../shared/shipHazards';
 import { getRoomById } from '../shared/shipLayout';
-import type { RoomMissionDef } from '../shared/types';
+import type { RoomMissionDef, ShipHazardState } from '../shared/types';
 
 interface MissionModalProps {
   mission: RoomMissionDef | null;
   shieldHitsLeft: number;
   maxShieldHits: number;
+  hazards?: ShipHazardState | null;
+  nowMs?: number;
   onClose: () => void;
   onComplete: (missionId: string) => void;
 }
@@ -24,6 +27,8 @@ export function MissionModal({
   mission,
   shieldHitsLeft,
   maxShieldHits,
+  hazards,
+  nowMs,
   onClose,
   onComplete,
 }: MissionModalProps) {
@@ -104,49 +109,82 @@ export function MissionModal({
               </div>
               <div className="text-xs text-teal-200">{mission.rewardLabel}</div>
             </div>
-          ) : mission.type === 'cook' ? (
-            <CookMission onSolve={handleSuccess} />
-          ) : mission.type === 'heal' ? (
-            <HealMission onSolve={handleSuccess} />
-          ) : mission.type === 'shoot_asteroids' ? (
-            <ShootAsteroidsMission onSolve={handleSuccess} />
-          ) : mission.type === 'dodge_asteroids' ? (
-            <DodgeAsteroidsMission onSolve={handleSuccess} />
-          ) : mission.type === 'recharge_shield' ? (
-            <RechargeShieldMission
-              shieldHitsLeft={shieldHitsLeft}
-              maxShieldHits={maxShieldHits}
-              onSolve={handleSuccess}
-            />
-          ) : mission.type === 'oxygen_garden' ? (
-            <OxygenGardenMission onSolve={handleSuccess} />
-          ) : mission.type === 'ammo_reload' ? (
-            <AmmoReloadMission onSolve={handleSuccess} />
-          ) : mission.type === 'power_balance' ? (
-            <PowerBalanceMission onSolve={handleSuccess} />
-          ) : mission.type === 'reactor_boost' ? (
-            <ReactorBoostMission onSolve={handleSuccess} />
-          ) : mission.type === 'map_scan' ? (
-            <MapScanMission onSolve={handleSuccess} />
-          ) : mission.type === 'sanitize' ? (
-            <SanitizeMission onSolve={handleSuccess} />
-          ) : mission.type === 'lounge_coffee' ? (
-            <CoffeeMission onSolve={handleSuccess} />
-          ) : mission.type === 'rest_briefing' ? (
-            <BriefingMission onSolve={handleSuccess} />
-          ) : mission.type === 'craft_antivirus' ? (
-            <CraftAntivirusMission onSolve={handleSuccess} />
-          ) : mission.type === 'sort_cargo' ? (
-            <SortCargoMission onSolve={handleSuccess} />
-          ) : mission.type === 'hydro_harvest' ? (
-            <HydroHarvestMission onSolve={handleSuccess} />
-          ) : mission.type === 'gym_workout' ? (
-            <GymWorkoutMission onSolve={handleSuccess} />
-          ) : mission.type === 'comms_decode' ? (
-            <CommsDecodeMission onSolve={handleSuccess} />
-          ) : (
-            <TurbineTuneMission onSolve={handleSuccess} />
-          )}
+          ) : (() => {
+            const costCheck = hazards
+              ? checkMissionResourceCost(hazards, mission.type, nowMs ?? Date.now())
+              : { ok: true as const };
+            if (!costCheck.ok) {
+              return (
+                <div
+                  data-testid="mission-resource-warning"
+                  className="space-y-4 rounded-xl border border-amber-400/60 bg-amber-950/45 p-5 text-center"
+                >
+                  <div className="font-display text-base font-bold text-amber-200">
+                    Chưa đủ điều kiện thực hiện
+                  </div>
+                  <p className="text-xs leading-relaxed text-amber-100/90">
+                    {costCheck.reason}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="min-h-[44px] rounded-lg bg-amber-400 px-5 text-xs font-extrabold text-slate-950 hover:bg-amber-300"
+                  >
+                    Đã hiểu
+                  </button>
+                </div>
+              );
+            }
+            return mission.type === 'cook' ? (
+              <CookMission onSolve={handleSuccess} />
+            ) : mission.type === 'heal' ? (
+              <HealMission onSolve={handleSuccess} />
+            ) : mission.type === 'shoot_asteroids' ? (
+              <ShootAsteroidsMission onSolve={handleSuccess} />
+            ) : mission.type === 'dodge_asteroids' ? (
+              <DodgeAsteroidsMission onSolve={handleSuccess} />
+            ) : mission.type === 'recharge_shield' ? (
+              <RechargeShieldMission
+                shieldHitsLeft={shieldHitsLeft}
+                maxShieldHits={maxShieldHits}
+                onSolve={handleSuccess}
+              />
+            ) : mission.type === 'oxygen_garden' ? (
+              <OxygenGardenMission onSolve={handleSuccess} />
+            ) : mission.type === 'ammo_reload' ? (
+              <AmmoReloadMission onSolve={handleSuccess} />
+            ) : mission.type === 'power_balance' ? (
+              <PowerBalanceMission onSolve={handleSuccess} />
+            ) : mission.type === 'reactor_boost' ? (
+              <ReactorBoostMission onSolve={handleSuccess} />
+            ) : mission.type === 'map_scan' ? (
+              <MapScanMission onSolve={handleSuccess} />
+            ) : mission.type === 'sanitize' ? (
+              <SanitizeMission onSolve={handleSuccess} />
+            ) : mission.type === 'lounge_coffee' ? (
+              <CoffeeMission onSolve={handleSuccess} />
+            ) : mission.type === 'rest_briefing' ? (
+              <BriefingMission onSolve={handleSuccess} />
+            ) : mission.type === 'craft_antivirus' ? (
+              <CraftAntivirusMission onSolve={handleSuccess} />
+            ) : mission.type === 'sort_cargo' ? (
+              <SortCargoMission onSolve={handleSuccess} />
+            ) : mission.type === 'hydro_harvest' ? (
+              <HydroHarvestMission onSolve={handleSuccess} />
+            ) : mission.type === 'gym_workout' ? (
+              <GymWorkoutMission onSolve={handleSuccess} />
+            ) : mission.type === 'comms_decode' ? (
+              <CommsDecodeMission onSolve={handleSuccess} />
+            ) : mission.type === 'collect_asteroid' ? (
+              <CollectAsteroidMission onSolve={handleSuccess} />
+            ) : mission.type === 'receive_supply' ? (
+              <ReceiveSupplyMission onSolve={handleSuccess} />
+            ) : mission.type === 'refine_ore' ? (
+              <RefineOreMission onSolve={handleSuccess} />
+            ) : (
+              <TurbineTuneMission onSolve={handleSuccess} />
+            );
+          })()}
         </div>
       </div>
     </div>
@@ -987,3 +1025,159 @@ function CommsDecodeMission({ onSolve }: { onSolve: () => void }) {
     </div>
   );
 }
+
+// 20. Thu thập quặng thiên thạch (Phòng thu thập thiên thạch)
+function CollectAsteroidMission({ onSolve }: { onSolve: () => void }) {
+  const [chunks, setChunks] = useState([false, false, false, false]);
+  const doneCount = chunks.filter(Boolean).length;
+  const mine = (i: number) => {
+    if (chunks[i]) return;
+    sound.playRepairStep(0.95 + i * 0.14);
+    const next = chunks.map((v, idx) => (idx === i ? true : v));
+    setChunks(next);
+    if (next.every(Boolean)) window.setTimeout(onSolve, 200);
+  };
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between text-xs text-orange-200">
+        <span>Chạm gắp đủ 4 mảnh thiên thạch thô đưa vào kho điều chế:</span>
+        <span className="font-mono-num font-bold">{doneCount}/4</span>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        {chunks.map((collected, i) => (
+          <button
+            key={i}
+            type="button"
+            onClick={() => mine(i)}
+            className={`min-h-[78px] rounded-xl border-2 text-sm font-bold transition-all active:scale-95 ${
+              collected
+                ? 'border-emerald-400 bg-emerald-950/35 text-emerald-200'
+                : 'border-orange-400/70 bg-slate-900 text-orange-200 hover:bg-orange-500/20'
+            }`}
+          >
+            {collected ? '✓ Đã thu thập' : `☄ Mảnh quặng ${i + 1}`}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// 21. Nhận hàng tàu tiếp tế (Phòng nhận hàng tàu tiếp tế)
+function ReceiveSupplyMission({ onSolve }: { onSolve: () => void }) {
+  const [docked, setDocked] = useState(false);
+  const [unloaded, setUnloaded] = useState([false, false, false]);
+  const labels = ['Thùng tiếp tế', 'Lương thực', 'Túi y tế'];
+
+  const unload = (i: number) => {
+    if (!docked || unloaded[i]) return;
+    sound.playRepairStep(1.1 + i * 0.15);
+    const next = unloaded.map((v, idx) => (idx === i ? true : v));
+    setUnloaded(next);
+    if (next.every(Boolean)) window.setTimeout(onSolve, 200);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between rounded-xl border border-sky-500/45 bg-sky-950/30 p-3">
+        <div className="text-xs font-semibold text-sky-100">
+          {docked ? 'Tàu tiếp tế đã neo đậu — hãy dỡ 3 lô hàng' : 'Xác nhận mở cổng neo tàu tiếp tế'}
+        </div>
+        <button
+          type="button"
+          disabled={docked}
+          onClick={() => {
+            sound.playClick();
+            setDocked(true);
+          }}
+          className="min-h-[40px] shrink-0 rounded-lg bg-sky-400 px-3 text-xs font-bold text-slate-950 disabled:bg-emerald-500/25 disabled:text-emerald-200"
+        >
+          {docked ? 'Đã neo' : 'Mở cổng'}
+        </button>
+      </div>
+      <div className="grid grid-cols-3 gap-2.5">
+        {labels.map((label, i) => (
+          <button
+            key={label}
+            type="button"
+            disabled={!docked || unloaded[i]}
+            onClick={() => unload(i)}
+            className={`min-h-[78px] rounded-xl border-2 px-2 text-xs font-bold transition-all active:scale-95 ${
+              unloaded[i]
+                ? 'border-emerald-400 bg-emerald-950/35 text-emerald-200'
+                : docked
+                ? 'border-sky-400/80 bg-slate-900 text-sky-100 hover:bg-sky-500/20'
+                : 'border-slate-700 bg-slate-900/60 text-slate-500'
+            }`}
+          >
+            {unloaded[i] ? `✓ ${label}` : label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// 22. Điều chế thiên thạch (Phòng điều chế thiên thạch)
+function RefineOreMission({ onSolve }: { onSolve: () => void }) {
+  const [loadedOre, setLoadedOre] = useState(false);
+  const [temp, setTemp] = useState(30);
+  const tempOk = temp >= 68 && temp <= 86;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between rounded-xl border border-amber-500/45 bg-amber-950/25 p-3">
+        <div className="text-xs font-semibold text-amber-100">
+          {loadedOre ? 'Đã nạp 1 Quặng thô vào lò điều chế' : 'Nạp 1 Quặng thô để tách Tinh thể, Dầu & Đạn'}
+        </div>
+        <button
+          type="button"
+          disabled={loadedOre}
+          onClick={() => {
+            sound.playRepairStep(1.05);
+            setLoadedOre(true);
+          }}
+          className="min-h-[40px] shrink-0 rounded-lg bg-amber-400 px-3 text-xs font-bold text-slate-950 disabled:bg-emerald-500/25 disabled:text-emerald-200"
+        >
+          {loadedOre ? 'Đã nạp' : 'Nạp quặng'}
+        </button>
+      </div>
+
+      <label className="block space-y-1.5 rounded-xl border border-slate-700 bg-[#0b1322] p-3.5">
+        <div className="flex justify-between text-xs">
+          <span className="text-slate-300">Nhiệt độ lò điều chế (cần 68%–86%):</span>
+          <span className={`font-mono-num font-bold ${tempOk ? 'text-emerald-300' : 'text-amber-300'}`}>
+            {temp}%
+          </span>
+        </div>
+        <input
+          type="range"
+          min={10}
+          max={100}
+          disabled={!loadedOre}
+          value={temp}
+          onChange={(e) => setTemp(Number(e.target.value))}
+          className="h-2.5 w-full cursor-pointer accent-amber-400 disabled:opacity-40"
+        />
+      </label>
+
+      <button
+        type="button"
+        disabled={!loadedOre || !tempOk}
+        onClick={onSolve}
+        className={`min-h-[48px] w-full rounded-xl text-sm font-bold ${
+          loadedOre && tempOk
+            ? 'bg-emerald-400 text-emerald-950 hover:bg-emerald-300'
+            : 'bg-slate-800 text-slate-400'
+        }`}
+      >
+        {loadedOre && tempOk
+          ? 'Tinh chế ra Tinh thể, Dầu & Đạn!'
+          : !loadedOre
+          ? 'Hãy nạp quặng thô trước'
+          : 'Chỉnh nhiệt lò vào vùng 68%–86%'}
+      </button>
+    </div>
+  );
+}
+

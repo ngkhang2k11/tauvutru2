@@ -63,7 +63,7 @@ export function TitleScreen({
               Đại Hải Trình
             </h1>
             <p className="text-xs font-medium tracking-wide text-slate-300 sm:text-sm">
-              Tàu vũ trụ K-8 · 21 phòng · P2P tối đa 16 người
+              Tàu vũ trụ K-8 · 24 phòng · P2P tối đa 16 người
             </p>
           </div>
         </div>
