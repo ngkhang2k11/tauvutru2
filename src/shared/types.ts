@@ -1,4 +1,5 @@
 export type GamePhase = 'title' | 'playing';
+export type GameMode = 'classic' | 'survival' | 'zombie';
 
 export type RoomId =
   | 'helm'
@@ -165,9 +166,30 @@ export interface ChatMessage {
 export const MAX_PLAYERS_PER_ROOM = 16;
 export const PLAYER_RADIUS = 18;
 export const PLAYER_SPEED = 270;
-export const WORLD_WIDTH = 4440;
-export const WORLD_HEIGHT = 3620;
+export const SHIP_SCALE = 1.18;
+export const BASE_WORLD_WIDTH = 4440;
+export const BASE_WORLD_HEIGHT = 3620;
+export const WORLD_WIDTH = 5240;
+export const WORLD_HEIGHT = 4280;
 export const CELL_SIZE = 20;
+
+export type ItemType =
+  | 'plasma_sprayer'
+  | 'laser_rifle'
+  | 'repair_wrench'
+  | 'nano_shield'
+  | 'med_injector'
+  | 'ration_pack'
+  | 'mining_drill';
+
+export interface InventoryItem {
+  id: string;
+  type: ItemType;
+  name: string;
+  durability: number;
+  maxDurability: number;
+  createdAt: number;
+}
 
 export interface PlayerVitals {
   /** Health 0..100 (damaged by zombies, starvation, low O2) */
@@ -197,6 +219,7 @@ export interface PlayerState {
   isBot?: boolean;
   isDead?: boolean;
   vitals?: PlayerVitals;
+  inventory?: InventoryItem[];
 }
 
 // --- Social Deduction (Impostors, Ghosts, Doors, Emergency Sabotage, Meetings) ---
@@ -253,11 +276,16 @@ export interface EjectionResult {
   displayUntil: number;
 }
 
-export type MatchWinner = 'crew' | 'impostors';
+export type MatchWinner = 'crew' | 'impostors' | 'zombies';
 
 export interface MatchEndState {
   winner: MatchWinner;
-  reason: 'impostors_eliminated' | 'crew_eliminated' | 'emergency_expired';
+  reason:
+    | 'impostors_eliminated'
+    | 'crew_eliminated'
+    | 'emergency_expired'
+    | 'zombies_eradicated'
+    | 'zombie_wiped';
   impostorIds: string[];
   impostorNames: string[];
   endedAt: number;
@@ -282,6 +310,8 @@ export interface SocialState {
   rosterLocked?: boolean;
   /** Timestamp when roster locks (matchStartedAt + 5 minutes) */
   rosterLockAt?: number;
+  /** Active match mode */
+  gameMode?: GameMode;
 }
 
 export type RepairTaskType =
@@ -386,8 +416,11 @@ export interface VirusNest {
   y: number;
   hp: number;
   maxHp: number;
+  level: number;
   spawnedAt: number;
   nextSpawnAt: number;
+  nextLevelUpAt?: number;
+  nextSpreadAt?: number;
   /** Whether players already scanned/pinpointed this nest on the map */
   revealed: boolean;
 }
@@ -401,7 +434,14 @@ export interface ZombieState {
   facing: number;
   hp: number;
   maxHp: number;
+  level?: number;
+  speed?: number;
+  damage?: number;
   lastAttackAt: number;
+  targetRoomId?: RoomId | null;
+  waypoints?: { x: number; y: number }[];
+  nextRepathAt?: number;
+  stuckTicks?: number;
 }
 
 export interface OutbreakState {
@@ -410,6 +450,12 @@ export interface OutbreakState {
   zombies: ZombieState[];
   eradicatedNests: number;
   zombiesDefeated: number;
+  /** Zombie mode 3-minute prep end timestamp */
+  prepEndsAt?: number;
+  /** True once initial Level-5 outbreak has spawned in zombie mode */
+  started?: boolean;
+  /** Highest nest level currently active or reached */
+  maxNestLevel?: number;
 }
 
 export interface ShipResources {
@@ -447,6 +493,10 @@ export interface ShipHazardState {
   crewScore: number;
   /** Oxygen level % (0..100) boosted in Phòng thiên & Nhà kính */
   oxygenLevel: number;
+  /** Ship electrical power % (0..100); drains when engineOil is 0, triggers blackout at 0 */
+  powerLevel?: number;
+  /** True when the ship suffers a blackout (close-range visibility only) */
+  powerOutage?: boolean;
   /** Defense ammo stock crafted/reloaded from raw materials */
   ammoCount: number;
   /** Shared ship material stockpile — ALL start at 0 */
@@ -473,14 +523,21 @@ export interface ShipEventNotice {
     | 'nest_destroyed'
     | 'zombie_hit'
     | 'player_respawn'
-    | 'outbreak_cleared';
+    | 'outbreak_cleared'
+    | 'zombie_prep_over'
+    | 'nest_leveled_up'
+    | 'nest_spread'
+    | 'item_broken'
+    | 'item_crafted'
+    | 'power_outage'
+    | 'power_restored';
   message: string;
   timestamp: number;
 }
 
 // Protocol messages between client and signaling/room server
 export type ClientToServerMessage =
-  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string }
+  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string; gameMode?: GameMode }
   | { type: 'join_room'; roomCode: string; name: string; colorId: string }
   | { type: 'leave_room' }
   | { type: 'move'; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean }
@@ -499,7 +556,11 @@ export type ClientToServerMessage =
   | { type: 'report_body'; bodyId: string }
   | { type: 'cast_vote'; targetId: string }
   | { type: 'vent_travel'; fromVentId: string; toVentId: string }
-  | { type: 'restart_match' };
+  | { type: 'craft_item'; itemType: ItemType }
+  | { type: 'use_item'; itemId: string }
+  | { type: 'repair_item'; itemId: string }
+  | { type: 'drop_item'; itemId: string }
+  | { type: 'restart_match'; gameMode?: GameMode };
 
 export type RtcSignalPayload =
   | { kind: 'offer'; sdp: string }
@@ -520,6 +581,7 @@ export type ServerToClientMessage =
       role?: PlayerRole;
       fellowImpostorIds?: string[];
       killCooldownUntil?: number;
+      gameMode?: GameMode;
       isHost: boolean;
     }
   | { type: 'player_joined'; player: PlayerState }
@@ -534,6 +596,7 @@ export type ServerToClientMessage =
   | { type: 'role_assigned'; role: PlayerRole; fellowImpostorIds: string[]; killCooldownUntil: number }
   | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
+  | { type: 'player_inventory'; playerId: string; inventory: InventoryItem[] }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 
 // Fast peer-to-peer data channel packet

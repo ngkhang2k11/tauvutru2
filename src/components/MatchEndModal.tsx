@@ -9,9 +9,14 @@ interface MatchEndModalProps {
 
 export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalProps) {
   const crewWon = matchEnd.winner === 'crew';
+  const zombiesWon = matchEnd.winner === 'zombies';
 
   const reasonText =
-    matchEnd.reason === 'impostors_eliminated'
+    matchEnd.reason === 'zombies_eradicated'
+      ? 'Toàn bộ ổ dịch và zombie đã bị tiêu diệt sạch sẽ!'
+      : matchEnd.reason === 'zombie_wiped'
+      ? 'Đại dịch zombie đã chiếm hoàn toàn con tàu K-8!'
+      : matchEnd.reason === 'impostors_eliminated'
       ? 'Toàn bộ kẻ sát nhân đã bị loại bỏ khỏi tàu K-8!'
       : matchEnd.reason === 'emergency_expired'
       ? 'Không kịp sửa lỗi khẩn cấp trong 60 giây!'
@@ -25,13 +30,19 @@ export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalPro
     >
       <div
         className={`w-full max-w-md overflow-hidden rounded-2xl border bg-[#0d1220]/96 shadow-2xl ${
-          crewWon ? 'border-emerald-500/70 shadow-emerald-950/60' : 'border-rose-500/70 shadow-rose-950/60'
+          crewWon
+            ? 'border-emerald-500/70 shadow-emerald-950/60'
+            : zombiesWon
+            ? 'border-lime-500/70 shadow-lime-950/60'
+            : 'border-rose-500/70 shadow-rose-950/60'
         }`}
       >
         <div
           className={`h-1.5 w-full ${
             crewWon
               ? 'bg-gradient-to-r from-emerald-500 via-cyan-400 to-emerald-500'
+              : zombiesWon
+              ? 'bg-gradient-to-r from-lime-600 via-emerald-500 to-lime-600'
               : 'bg-gradient-to-r from-rose-600 via-red-500 to-rose-600'
           }`}
         />
@@ -41,6 +52,8 @@ export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalPro
             className={`mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border ${
               crewWon
                 ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
+                : zombiesWon
+                ? 'border-lime-500/60 bg-lime-500/15 text-lime-300'
                 : 'border-rose-500/60 bg-rose-500/15 text-rose-400'
             }`}
           >
@@ -49,23 +62,29 @@ export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalPro
 
           <h2
             className={`font-display text-2xl font-extrabold tracking-wide sm:text-3xl ${
-              crewWon ? 'text-emerald-300' : 'text-rose-300'
+              crewWon ? 'text-emerald-300' : zombiesWon ? 'text-lime-300' : 'text-rose-300'
             }`}
           >
-            {crewWon ? 'PHI HÀNH ĐOÀN THẮNG' : 'SÁT NHÂN THẮNG'}
+            {matchEnd.reason === 'zombies_eradicated'
+              ? 'ĐẠI DỊCH BỊ DẬP TẮT'
+              : zombiesWon
+              ? 'ZOMBIE CHIẾM TÀU'
+              : crewWon
+              ? 'PHI HÀNH ĐOÀN THẮNG'
+              : 'SÁT NHÂN THẮNG'}
           </h2>
           <p className="mt-2 text-sm text-slate-300">{reasonText}</p>
 
-          <div className="mt-5 rounded-xl border border-slate-700/70 bg-slate-900/75 p-3">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Kẻ sát nhân trong ván này
-            </span>
-            <p className="mt-1 text-base font-bold text-rose-300">
-              {matchEnd.impostorNames.length > 0
-                ? matchEnd.impostorNames.join(' · ')
-                : 'Không có'}
-            </p>
-          </div>
+          {matchEnd.impostorNames.length > 0 && (
+            <div className="mt-5 rounded-xl border border-slate-700/70 bg-slate-900/75 p-3">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Kẻ sát nhân trong ván này
+              </span>
+              <p className="mt-1 text-base font-bold text-rose-300">
+                {matchEnd.impostorNames.join(' · ')}
+              </p>
+            </div>
+          )}
 
           <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
             <button

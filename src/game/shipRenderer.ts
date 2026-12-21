@@ -4,6 +4,7 @@ import { CORRIDORS, DOORWAYS, PROPS, ROOMS } from '../shared/shipLayout';
 import { VENTS } from '../shared/vents';
 import {
   EMOTES,
+  SHIP_SCALE,
   SUIT_COLORS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -397,6 +398,47 @@ export class ShipRenderer {
 
     ctx.restore();
 
+    // Close-range flashlight visibility overlay during ship power outage (living players only)
+    if (hazards?.powerOutage && selfPlayer && !viewerIsDead) {
+      const selfScreenX = viewportW / 2 + shakeX + (selfPlayer.x - camX) * zoom;
+      const selfScreenY = viewportH / 2 + shakeY + (selfPlayer.y - camY) * zoom;
+      const innerR = Math.max(95, 155 * zoom);
+      const outerR = Math.max(150, 225 * zoom);
+      const grad = ctx.createRadialGradient(
+        selfScreenX,
+        selfScreenY,
+        innerR * 0.35,
+        selfScreenX,
+        selfScreenY,
+        outerR
+      );
+      grad.addColorStop(0, 'rgba(2, 5, 12, 0)');
+      grad.addColorStop(0.55, 'rgba(2, 5, 12, 0.22)');
+      grad.addColorStop(0.82, 'rgba(2, 5, 12, 0.88)');
+      grad.addColorStop(1, 'rgba(2, 5, 12, 0.96)');
+
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, viewportW, viewportH);
+
+      // Subtle warm-amber emergency helmet light ring around the player
+      const rim = ctx.createRadialGradient(
+        selfScreenX,
+        selfScreenY,
+        innerR * 0.15,
+        selfScreenX,
+        selfScreenY,
+        innerR
+      );
+      rim.addColorStop(0, 'rgba(251, 191, 36, 0.08)');
+      rim.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = rim;
+      ctx.beginPath();
+      ctx.arc(selfScreenX, selfScreenY, innerR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     // Subtle screen-edge flash when shield blocks or asteroid impacts hull
     if (shieldFlash > 0.02) {
       ctx.save();
@@ -502,11 +544,11 @@ export class ShipRenderer {
     maxY: number
   ): void {
     const beacons = [
-      { x: 1060, y: 120, color: '#ef4444' }, // Port North Red
-      { x: 3180, y: 120, color: '#ef4444' },
-      { x: 1060, y: 3480, color: '#22c55e' }, // Starboard South Green
-      { x: 3180, y: 3480, color: '#22c55e' },
-      { x: 4240, y: 1450, color: '#e0f2fe' }, // Bow White Strobe
+      { x: 1060 * SHIP_SCALE, y: 120 * SHIP_SCALE, color: '#ef4444' }, // Port North Red
+      { x: 3180 * SHIP_SCALE, y: 120 * SHIP_SCALE, color: '#ef4444' },
+      { x: 1060 * SHIP_SCALE, y: 3480 * SHIP_SCALE, color: '#22c55e' }, // Starboard South Green
+      { x: 3180 * SHIP_SCALE, y: 3480 * SHIP_SCALE, color: '#22c55e' },
+      { x: 4240 * SHIP_SCALE, y: 1450 * SHIP_SCALE, color: '#e0f2fe' }, // Bow White Strobe
     ];
     const blink = (Math.sin(time * 4.5) + 1) * 0.5;
     for (const b of beacons) {
@@ -526,6 +568,7 @@ export class ShipRenderer {
 
   private drawHullExterior(ctx: CanvasRenderingContext2D): void {
     ctx.save();
+    ctx.scale(SHIP_SCALE, SHIP_SCALE);
     // External communications dishes & radiator fins behind armor hull
     ctx.strokeStyle = '#475569';
     ctx.lineWidth = 6;
@@ -791,6 +834,7 @@ export class ShipRenderer {
 
     // Center Spawn Hub compass medallion
     ctx.save();
+    ctx.scale(SHIP_SCALE, SHIP_SCALE);
     ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
     ctx.beginPath();
     ctx.arc(2150, 1450, 68, 0, Math.PI * 2);
@@ -810,10 +854,8 @@ export class ShipRenderer {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('K-8', 2150, 1450);
-    ctx.restore();
 
     // Subtle corridor directional signs painted on floor
-    ctx.save();
     ctx.fillStyle = 'rgba(203, 213, 225, 0.26)';
     ctx.font = '700 14px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center';
@@ -1896,6 +1938,8 @@ export class ShipRenderer {
       { x: 3740, y: 2750, r: 200, c: 'rgba(56, 189, 248, 0.14)' },
       { x: 3740, y: 3210, r: 210, c: 'rgba(251, 191, 36, 0.15)' },
     ];
+    ctx.save();
+    ctx.scale(SHIP_SCALE, SHIP_SCALE);
     for (const lp of pools) {
       const g = ctx.createRadialGradient(lp.x, lp.y, 12, lp.x, lp.y, lp.r);
       g.addColorStop(0, lp.c);
@@ -1905,6 +1949,7 @@ export class ShipRenderer {
       ctx.arc(lp.x, lp.y, lp.r, 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.restore();
   }
 
   private drawFloorLabels(ctx: CanvasRenderingContext2D): void {
@@ -1940,8 +1985,9 @@ export class ShipRenderer {
     minY: number,
     maxY: number
   ): void {
-    if (maxX >= 3500 && minY <= 1900 && maxY >= 1000) {
+    if (maxX >= 3500 * SHIP_SCALE && minY <= 1900 * SHIP_SCALE && maxY >= 1000 * SHIP_SCALE) {
       ctx.save();
+      ctx.scale(SHIP_SCALE, SHIP_SCALE);
       // Multi-pane curved glass canopy frame
       ctx.beginPath();
       ctx.moveTo(4050, 1080);
@@ -1980,8 +2026,9 @@ export class ShipRenderer {
       ctx.restore();
     }
 
-    if (maxX >= 2640 && minX <= 3020 && maxY >= 2680) {
+    if (maxX >= 2640 * SHIP_SCALE && minX <= 3020 * SHIP_SCALE && maxY >= 2680 * SHIP_SCALE) {
       ctx.save();
+      ctx.scale(SHIP_SCALE, SHIP_SCALE);
       ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
       ctx.lineWidth = 6;
       ctx.beginPath();
@@ -2405,56 +2452,75 @@ export class ShipRenderer {
       }
       const pulse = (Math.sin(time * 4.2 + nest.x * 0.02) + 1) * 0.5;
       const isNear = nearestTarget?.kind === 'nest' && nearestTarget.id === nest.id;
+      const lv = nest.level ?? 1;
+      const dangerRatio = Math.min(1, (lv - 1) / 9);
+      const nestRadius = 22 + dangerRatio * 10;
+      const nestColor = lv >= 8 ? '#ef4444' : lv >= 5 ? '#f59e0b' : '#a3e635';
+      const nestPuddleColor =
+        lv >= 8
+          ? `rgba(239, 68, 68, ${0.18 + pulse * 0.14})`
+          : lv >= 5
+          ? `rgba(245, 158, 11, ${0.18 + pulse * 0.12})`
+          : `rgba(132, 204, 22, ${0.18 + pulse * 0.12})`;
 
-      // Toxic spore puddle
-      ctx.fillStyle = `rgba(132, 204, 22, ${0.18 + pulse * 0.12})`;
+      // Toxic spore puddle scaled by nest level
+      ctx.fillStyle = nestPuddleColor;
       ctx.beginPath();
-      ctx.arc(nest.x, nest.y, 44 + pulse * 12, 0, Math.PI * 2);
+      ctx.arc(nest.x, nest.y, 44 + dangerRatio * 18 + pulse * 12, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = '#a3e635';
+      ctx.strokeStyle = nestColor;
       ctx.globalAlpha = 0.55 + pulse * 0.35;
-      ctx.lineWidth = isNear ? 4 : 2.5;
+      ctx.lineWidth = isNear ? 4.5 : 2.5 + dangerRatio * 1.5;
       ctx.beginPath();
-      ctx.arc(nest.x, nest.y, 32 + pulse * 8, 0, Math.PI * 2);
+      ctx.arc(nest.x, nest.y, 32 + dangerRatio * 12 + pulse * 8, 0, Math.PI * 2);
       ctx.stroke();
       ctx.globalAlpha = 1;
 
       // Organic spore core pods
-      ctx.fillStyle = '#365314';
-      ctx.strokeStyle = '#84cc16';
+      ctx.fillStyle = lv >= 8 ? '#450a0a' : lv >= 5 ? '#451a03' : '#365314';
+      ctx.strokeStyle = nestColor;
       ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(nest.x, nest.y, 22, 0, Math.PI * 2);
+      ctx.arc(nest.x, nest.y, nestRadius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#a855f7';
+      ctx.fillStyle = lv >= 8 ? '#f43f5e' : '#a855f7';
       ctx.beginPath();
       ctx.arc(nest.x - 7, nest.y - 6, 7 + pulse * 2, 0, Math.PI * 2);
       ctx.arc(nest.x + 8, nest.y + 5, 6 + pulse * 1.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // HP pips above nest
-      const pipW = 10;
-      const gap = 4;
-      const totalW = nest.maxHp * pipW + (nest.maxHp - 1) * gap;
-      for (let i = 0; i < nest.maxHp; i++) {
-        ctx.fillStyle = i < nest.hp ? '#a3e635' : 'rgba(15, 23, 42, 0.7)';
-        ctx.fillRect(nest.x - totalW / 2 + i * (pipW + gap), nest.y - 40, pipW, 6);
-      }
+      // HP bar above nest (clean bar works for both low and Lv.10 high-HP nests)
+      const barW = 54 + dangerRatio * 18;
+      const barH = 7;
+      const hpRatio = Math.max(0, Math.min(1, nest.hp / Math.max(1, nest.maxHp)));
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      this.roundRect(ctx, nest.x - barW / 2 - 1, nest.y - nestRadius - 22, barW + 2, barH + 2, 4);
+      ctx.fill();
+      ctx.fillStyle = nestColor;
+      this.roundRect(ctx, nest.x - barW / 2, nest.y - nestRadius - 21, Math.max(0, barW * hpRatio), barH, 3);
+      ctx.fill();
+
+      // Level badge centered on nest
+      ctx.font = '700 11px "Chakra Petch", sans-serif';
+      ctx.fillStyle = '#fefce8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`Lv.${lv}`, nest.x, nest.y);
 
       // Label
       ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
-      const label = isNear ? 'Ổ virus · Xịt [G]' : '☣ Ổ virus';
+      const label = isNear ? `Ổ Lv.${lv} · Bắn/Xịt [G]` : `☣ Ổ Lv.${lv} (${nest.hp}/${nest.maxHp})`;
       const tw = ctx.measureText(label).width + 12;
-      ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(54, 83, 20, 0.9)';
-      this.roundRect(ctx, nest.x - tw / 2, nest.y + 28, tw, 19, 5);
+      ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(15, 23, 42, 0.9)';
+      this.roundRect(ctx, nest.x - tw / 2, nest.y + nestRadius + 8, tw, 19, 5);
       ctx.fill();
       ctx.fillStyle = '#ecfccb';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, nest.x, nest.y + 38);
+      ctx.fillText(label, nest.x, nest.y + nestRadius + 18);
     }
 
     // 2. Zombies chasing crewmates
@@ -2463,7 +2529,9 @@ export class ShipRenderer {
         continue;
       }
       const isNear = nearestTarget?.kind === 'zombie' && nearestTarget.id === z.id;
-      const bob = Math.sin(time * 9 + z.x * 0.08) * 3;
+      const zLv = z.level ?? 1;
+      const zScale = 1 + Math.min(0.45, (zLv - 1) * 0.05);
+      const bob = Math.sin(time * (9 + zLv * 0.4) + z.x * 0.08) * 3;
       const cos = Math.cos(z.facing);
       const sin = Math.sin(z.facing);
 
@@ -2475,7 +2543,7 @@ export class ShipRenderer {
         ctx.lineWidth = 2.5;
         ctx.setLineDash([5, 4]);
         ctx.beginPath();
-        ctx.arc(0, 0, 29, time * 2, time * 2 + Math.PI * 2);
+        ctx.arc(0, 0, 29 * zScale, time * 2, time * 2 + Math.PI * 2);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -2483,13 +2551,18 @@ export class ShipRenderer {
       // Shadow
       ctx.fillStyle = 'rgba(0,0,0,0.4)';
       ctx.beginPath();
-      ctx.ellipse(0, 14, 14, 7, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 14 * zScale, 14 * zScale, 7 * zScale, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.translate(0, bob);
+      ctx.scale(zScale, zScale);
+
+      const armColor = zLv >= 8 ? '#b91c1c' : zLv >= 5 ? '#b45309' : '#65a30d';
+      const bodyColor = zLv >= 8 ? '#7f1d1d' : zLv >= 5 ? '#78350f' : '#4d7c0f';
+      const borderColor = zLv >= 8 ? '#fca5a5' : zLv >= 5 ? '#fcd34d' : '#1a2e05';
 
       // Outstretched zombie arms
-      ctx.strokeStyle = '#65a30d';
+      ctx.strokeStyle = armColor;
       ctx.lineWidth = 5;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -2499,31 +2572,45 @@ export class ShipRenderer {
       ctx.lineTo(cos * 18 + sin * 6, sin * 18 - cos * 6);
       ctx.stroke();
 
-      // Torso/head (sickly olive-green infected suit)
-      ctx.fillStyle = '#4d7c0f';
-      ctx.strokeStyle = '#1a2e05';
+      // Torso/head
+      ctx.fillStyle = bodyColor;
+      ctx.strokeStyle = borderColor;
       ctx.lineWidth = 3;
       this.roundRect(ctx, -13, -17, 26, 28, 10);
       ctx.fill();
       ctx.stroke();
 
-      // Glowing red eyes
-      ctx.fillStyle = '#ef4444';
+      // Glowing red/amber eyes
+      ctx.fillStyle = zLv >= 8 ? '#fef08a' : '#ef4444';
       ctx.beginPath();
       ctx.arc(cos * 6 - 3, -6 + sin * 2, 2.7, 0, Math.PI * 2);
       ctx.arc(cos * 6 + 3, -6 + sin * 2, 2.7, 0, Math.PI * 2);
       ctx.fill();
 
+      ctx.restore();
+
+      ctx.save();
+      ctx.translate(z.x, z.y + bob);
+      // HP bar for tougher zombies
+      if (z.maxHp > 1) {
+        const bw = 34;
+        const hpR = Math.max(0, Math.min(1, z.hp / z.maxHp));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(-bw / 2 - 1, -28 * zScale, bw + 2, 5);
+        ctx.fillStyle = zLv >= 8 ? '#ef4444' : zLv >= 5 ? '#f59e0b' : '#a3e635';
+        ctx.fillRect(-bw / 2, -27 * zScale, bw * hpR, 3);
+      }
+
       ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
-      const label = isNear ? 'Xịt [G]' : 'Zombie';
+      const label = isNear ? `Bắn/Xịt [G]` : zLv > 1 ? `Zombie Lv.${zLv}` : 'Zombie';
       const tw = ctx.measureText(label).width + 10;
       ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(127, 29, 29, 0.85)';
-      this.roundRect(ctx, -tw / 2, -39, tw, 17, 4);
+      this.roundRect(ctx, -tw / 2, -48 * zScale, tw, 17, 4);
       ctx.fill();
       ctx.fillStyle = '#fef2f2';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, 0, -30);
+      ctx.fillText(label, 0, -39 * zScale);
 
       ctx.restore();
     }
@@ -2563,9 +2650,9 @@ export class ShipRenderer {
     for (const ast of hazards.asteroids) {
       const total = Math.max(1000, ast.impactAt - ast.spawnedAt);
       const prog = Math.max(0, Math.min(1, (now - ast.spawnedAt) / total));
-      const targetY = 1450 + ast.lane * 760;
+      const targetY = 1450 * SHIP_SCALE + ast.lane * 760 * SHIP_SCALE;
       const startX = WORLD_WIDTH + 900;
-      const endX = hazards.shieldHitsLeft > 0 ? 4190 : 3950;
+      const endX = hazards.shieldHitsLeft > 0 ? 4190 * SHIP_SCALE : 3950 * SHIP_SCALE;
       const x = startX + (endX - startX) * prog;
       const y = targetY + Math.sin(time * 2 + ast.lane * 4) * 14;
       const rad = ast.size === 'large' ? 46 : ast.size === 'medium' ? 34 : 24;

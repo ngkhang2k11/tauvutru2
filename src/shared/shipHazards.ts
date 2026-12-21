@@ -1,16 +1,19 @@
+import { findShipPath } from './pathfinding';
 import { getRoomAtPoint, isPositionClear, moveWithCollision } from './physics';
 import { ROOMS } from './shipLayout';
-import type {
-  IncomingAsteroid,
-  OutbreakState,
-  PlayerState,
-  PlayerVitals,
-  RoomId,
-  RoomMissionType,
-  ShipHazardState,
-  ShipResources,
-  VirusNest,
-  ZombieState,
+import {
+  SHIP_SCALE,
+  type GameMode,
+  type IncomingAsteroid,
+  type OutbreakState,
+  type PlayerState,
+  type PlayerVitals,
+  type RoomId,
+  type RoomMissionType,
+  type ShipHazardState,
+  type ShipResources,
+  type VirusNest,
+  type ZombieState,
 } from './types';
 
 export const HITS_PER_SHIELD_LAYER = 2;
@@ -21,6 +24,12 @@ export const ASTEROID_TRAVEL_SEC = 18;
 export const INITIAL_ASTEROID_DELAY_MS = 55000; // Give players & AI time to gather & refine materials
 export const SUPPLY_SHIP_COOLDOWN_MS = 20000;
 export const MAX_RESOURCE_STACK = 99;
+
+// --- Ship Electrical Power & Blackout constants ---
+export const INITIAL_POWER_LEVEL = 100;
+export const POWER_DRAIN_NO_OIL_PER_SEC = 2.0; // ~50s backup battery before blackout when engineOil === 0
+export const POWER_RECHARGE_WITH_OIL_PER_SEC = 14; // Fast recovery once engineOil is refined
+export const POWER_RESTORE_THRESHOLD = 15;
 
 // --- Virus Outbreak & Survival Vitals constants ---
 export const OUTBREAK_CHANCE_ON_IMPACT = 0.65; // 65% chance when an unshielded asteroid hits hull
@@ -37,7 +46,65 @@ export const ZOMBIE_ATTACK_COOLDOWN_MS = 1400;
 export const SPRAY_RANGE = 125;
 export const MAX_ANTIVIRUS_CHARGES = 6;
 export const INITIAL_ANTIVIRUS_CHARGES = 0;
-export const MEDBAY_RESPAWN_POINT = { x: 1470, y: 2430 };
+export const MEDBAY_RESPAWN_POINT = {
+  x: Math.round(1470 * SHIP_SCALE),
+  y: Math.round(2430 * SHIP_SCALE),
+};
+
+// --- Zombie Mode (3-minute prep + 10-level outbreak) constants ---
+export const ZOMBIE_PREP_DURATION_MS = 3 * 60 * 1000;
+export const ZOMBIE_INITIAL_NEST_LEVEL = 5;
+export const MAX_NEST_LEVEL = 10;
+export const ZOMBIE_MAX_ACTIVE_NESTS = 10;
+export const ZOMBIE_MAX_ACTIVE_ZOMBIES = 36;
+
+export function getNestMaxHp(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  return 2 + lv * 2; // Lv1 = 4, Lv5 = 12, Lv10 = 22
+}
+
+export function getNestSpawnIntervalMs(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  return Math.max(4500, 14500 - lv * 950); // Lv1 = 13.55s, Lv5 = 9.75s, Lv10 = 5.0s
+}
+
+export function getNestLevelUpIntervalMs(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  return 44000 + lv * 1800; // Steady ramp toward Lv10 if left unchecked
+}
+
+export function getNestSpreadIntervalMs(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  return Math.max(18000, 62000 - lv * 4200); // Higher level spreads FASTER (Lv5 = 41s, Lv10 = 20s)
+}
+
+export function getNestSpawnBurstCount(level: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  if (lv >= 8) return 3;
+  if (lv >= 5) return 2;
+  return 1;
+}
+
+export function getChildNestLevel(parentLevel: number): number {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(parentLevel)));
+  if (lv <= 1) return 1;
+  return Math.max(1, Math.min(lv - 1, Math.floor(lv * 0.6)));
+}
+
+export function getZombieStatsForLevel(level: number): {
+  level: number;
+  maxHp: number;
+  speed: number;
+  damage: number;
+} {
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  return {
+    level: lv,
+    maxHp: 1 + Math.floor((lv - 1) / 2), // Lv1-2: 1, Lv3-4: 2, Lv5-6: 3, Lv7-8: 4, Lv9-10: 5
+    speed: 98 + lv * 12, // Lv1: 110, Lv5: 158, Lv10: 218
+    damage: Math.round(8 + lv * 2.2), // Lv1: 10, Lv5: 19, Lv10: 30
+  };
+}
 
 export function createInitialResources(): ShipResources {
   return {
@@ -69,7 +136,8 @@ export function createInitialOutbreak(): OutbreakState {
   };
 }
 
-export function createInitialHazards(now: number): ShipHazardState {
+export function createInitialHazards(now: number, gameMode: GameMode = 'classic'): ShipHazardState {
+  const isZombie = gameMode === 'zombie';
   return {
     shieldLayers: INITIAL_SHIELD_LAYERS,
     maxShieldLayers: MAX_SHIELD_LAYERS,
@@ -79,14 +147,23 @@ export function createInitialHazards(now: number): ShipHazardState {
     impactCount: 0,
     defeatedCount: 0,
     asteroids: [],
-    nextAsteroidAt: now + INITIAL_ASTEROID_DELAY_MS,
+    nextAsteroidAt: now + (isZombie ? 75000 : INITIAL_ASTEROID_DELAY_MS),
     crewScore: 0,
     oxygenLevel: 92,
+    powerLevel: INITIAL_POWER_LEVEL,
+    powerOutage: false,
     ammoCount: 0,
     resources: createInitialResources(),
     supplyShipReadyAt: now,
     missionCooldowns: {},
-    outbreak: createInitialOutbreak(),
+    outbreak: isZombie
+      ? {
+          ...createInitialOutbreak(),
+          prepEndsAt: now + ZOMBIE_PREP_DURATION_MS,
+          started: false,
+          maxNestLevel: 0,
+        }
+      : createInitialOutbreak(),
   };
 }
 
@@ -217,6 +294,9 @@ export function applyMissionResourceDelta(
   let ammoCount = state.ammoCount;
   let supplyShipReadyAt = state.supplyShipReadyAt ?? now;
 
+  let powerLevel = state.powerLevel ?? INITIAL_POWER_LEVEL;
+  let powerOutage = Boolean(state.powerOutage);
+
   switch (missionType) {
     case 'collect_asteroid':
       res.rawOre = clampR(res.rawOre + 3);
@@ -241,8 +321,18 @@ export function applyMissionResourceDelta(
       res.crystals = clampR(res.crystals - 1);
       break;
     case 'reactor_boost':
+      res.engineOil = clampR(res.engineOil - 1);
+      powerLevel = Math.min(100, powerLevel + 40);
+      if (powerLevel >= POWER_RESTORE_THRESHOLD) powerOutage = false;
+      break;
     case 'turbine_tune':
       res.engineOil = clampR(res.engineOil - 1);
+      powerLevel = Math.min(100, powerLevel + 30);
+      if (powerLevel >= POWER_RESTORE_THRESHOLD) powerOutage = false;
+      break;
+    case 'power_balance':
+      powerLevel = Math.min(100, powerLevel + 25);
+      if (powerLevel >= POWER_RESTORE_THRESHOLD) powerOutage = false;
       break;
     case 'ammo_reload':
       if (res.supplyCrates >= 1) {
@@ -273,9 +363,56 @@ export function applyMissionResourceDelta(
 
   return {
     ...state,
+    powerLevel,
+    powerOutage,
     ammoCount,
     resources: res,
     supplyShipReadyAt,
+  };
+}
+
+/**
+ * Advances ship electrical power based on engineOil stock.
+ * When engineOil <= 0, backup battery drains to 0 and triggers a ship-wide blackout.
+ * When engineOil >= 1, generators recharge and restore lights once above threshold.
+ */
+export function tickShipPower(
+  state: ShipHazardState,
+  dtSec: number
+): { state: ShipHazardState; turnedOff: boolean; turnedOn: boolean } {
+  const dt = Math.max(0, Math.min(5, dtSec));
+  const curLevel = state.powerLevel ?? INITIAL_POWER_LEVEL;
+  const wasOut = Boolean(state.powerOutage);
+  const res = getShipResources(state);
+
+  let nextLevel = curLevel;
+  let nextOut = wasOut;
+
+  if (res.engineOil <= 0) {
+    nextLevel = Math.max(0, Math.round((curLevel - POWER_DRAIN_NO_OIL_PER_SEC * dt) * 10) / 10);
+    if (nextLevel <= 0) {
+      nextLevel = 0;
+      nextOut = true;
+    }
+  } else {
+    nextLevel = Math.min(100, Math.round((curLevel + POWER_RECHARGE_WITH_OIL_PER_SEC * dt) * 10) / 10);
+    if (wasOut && nextLevel >= POWER_RESTORE_THRESHOLD) {
+      nextOut = false;
+    }
+  }
+
+  if (nextLevel === curLevel && nextOut === wasOut) {
+    return { state, turnedOff: false, turnedOn: false };
+  }
+
+  return {
+    state: {
+      ...state,
+      powerLevel: nextLevel,
+      powerOutage: nextOut,
+    },
+    turnedOff: !wasOut && nextOut,
+    turnedOn: wasOut && !nextOut,
   };
 }
 
@@ -461,8 +598,11 @@ export function maybeSpawnOutbreakNest(
     y: loc.y,
     hp: NEST_MAX_HP,
     maxHp: NEST_MAX_HP,
+    level: 1,
     spawnedAt: now,
     nextSpawnAt: now + NEST_FIRST_ZOMBIE_DELAY_MS,
+    nextLevelUpAt: now + getNestLevelUpIntervalMs(1),
+    nextSpreadAt: now + getNestSpreadIntervalMs(1),
     revealed: false, // Players scan at map_room / comms / bio_lab OR find it directly
   };
 
@@ -470,6 +610,7 @@ export function maybeSpawnOutbreakNest(
   const initialZombies: ZombieState[] = [...outbreak.zombies];
   if (initialZombies.length < MAX_ACTIVE_ZOMBIES) {
     const zPos = moveWithCollision(loc.x, loc.y, 28, 20, ZOMBIE_RADIUS);
+    const zStats = getZombieStatsForLevel(1);
     initialZombies.push({
       id: `zmb_${now}_${Math.floor(rng() * 999)}`,
       nestId,
@@ -477,8 +618,11 @@ export function maybeSpawnOutbreakNest(
       x: Math.round(zPos.x),
       y: Math.round(zPos.y),
       facing: 0,
-      hp: 1,
-      maxHp: 1,
+      hp: zStats.maxHp,
+      maxHp: zStats.maxHp,
+      level: zStats.level,
+      speed: zStats.speed,
+      damage: zStats.damage,
       lastAttackAt: 0,
     });
   }
@@ -492,6 +636,91 @@ export function maybeSpawnOutbreakNest(
         active: true,
         nests: [...outbreak.nests, nest],
         zombies: initialZombies,
+        maxNestLevel: Math.max(outbreak.maxNestLevel ?? 0, 1),
+      },
+    },
+  };
+}
+
+/**
+ * Spawns a leveled zombie outbreak nest (1..10) — used for Zombie Mode initial Lv.5
+ * nest and when existing nests spread lower-level child nests.
+ */
+export function spawnZombieOutbreakNest(
+  state: ShipHazardState,
+  now: number,
+  level: number,
+  options?: {
+    excludedRooms?: Set<RoomId>;
+    revealed?: boolean;
+    initialZombieBurst?: number;
+    rng?: () => number;
+  }
+): { state: ShipHazardState; spawnedNest: VirusNest | null } {
+  const rng = options?.rng ?? Math.random;
+  const outbreak = state.outbreak ?? createInitialOutbreak();
+  if (outbreak.nests.length >= ZOMBIE_MAX_ACTIVE_NESTS) {
+    return { state, spawnedNest: null };
+  }
+
+  const lv = Math.max(1, Math.min(MAX_NEST_LEVEL, Math.round(level)));
+  const excluded = new Set<RoomId>(outbreak.nests.map((n) => n.roomId));
+  if (options?.excludedRooms) {
+    for (const r of options.excludedRooms) excluded.add(r);
+  }
+  const loc = pickNestSpawnPoint(excluded, rng);
+  const nestId = `nest_lv${lv}_${now}_${Math.floor(rng() * 9999)}`;
+  const maxHp = getNestMaxHp(lv);
+
+  const nest: VirusNest = {
+    id: nestId,
+    roomId: loc.roomId,
+    x: loc.x,
+    y: loc.y,
+    hp: maxHp,
+    maxHp,
+    level: lv,
+    spawnedAt: now,
+    nextSpawnAt: now + Math.max(3000, getNestSpawnIntervalMs(lv) * 0.65),
+    nextLevelUpAt: lv < MAX_NEST_LEVEL ? now + getNestLevelUpIntervalMs(lv) : undefined,
+    nextSpreadAt: now + getNestSpreadIntervalMs(lv),
+    revealed: options?.revealed ?? true,
+  };
+
+  const zStats = getZombieStatsForLevel(lv);
+  const burst = options?.initialZombieBurst ?? Math.min(6, Math.max(1, lv));
+  const zombies: ZombieState[] = [...outbreak.zombies];
+  for (let i = 0; i < burst && zombies.length < ZOMBIE_MAX_ACTIVE_ZOMBIES; i++) {
+    const ang = (Math.PI * 2 * i) / Math.max(1, burst) + rng() * 0.4;
+    const dist = 34 + rng() * 44;
+    const zPos = moveWithCollision(loc.x, loc.y, Math.cos(ang) * dist, Math.sin(ang) * dist, ZOMBIE_RADIUS);
+    zombies.push({
+      id: `zmb_lv${lv}_${now}_${i}_${Math.floor(rng() * 999)}`,
+      nestId,
+      roomId: getRoomAtPoint(zPos.x, zPos.y) ?? loc.roomId,
+      x: Math.round(zPos.x),
+      y: Math.round(zPos.y),
+      facing: ang,
+      hp: zStats.maxHp,
+      maxHp: zStats.maxHp,
+      level: zStats.level,
+      speed: zStats.speed,
+      damage: zStats.damage,
+      lastAttackAt: 0,
+    });
+  }
+
+  return {
+    spawnedNest: nest,
+    state: {
+      ...state,
+      outbreak: {
+        ...outbreak,
+        active: true,
+        started: true,
+        nests: [...outbreak.nests, nest],
+        zombies,
+        maxNestLevel: Math.max(outbreak.maxNestLevel ?? 0, lv),
       },
     },
   };
@@ -527,7 +756,8 @@ export interface ZombieAttackEvent {
 }
 
 /**
- * Advances active virus nests (periodic zombie summoning) and zombie chase AI
+ * Advances active virus nests (prep trigger in zombie mode, level-up 1..10,
+ * lower-level nest spreading, periodic zombie summoning) and zombie chase AI
  * using wall-sliding collision (`moveWithCollision`) so zombies stay on ship floors.
  */
 export function tickOutbreakAndZombies(
@@ -535,45 +765,225 @@ export function tickOutbreakAndZombies(
   players: PlayerState[],
   now: number,
   dtSec: number,
-  rng: () => number = Math.random
-): { state: ShipHazardState; attacks: ZombieAttackEvent[]; newlySpawnedZombies: number } {
-  const outbreak = state.outbreak ?? createInitialOutbreak();
-  if (!outbreak.active && outbreak.nests.length === 0 && outbreak.zombies.length === 0) {
-    return { state, attacks: [], newlySpawnedZombies: 0 };
+  rng: () => number = Math.random,
+  gameMode: GameMode = 'classic'
+): {
+  state: ShipHazardState;
+  attacks: ZombieAttackEvent[];
+  newlySpawnedZombies: number;
+  zombiePrepTriggered?: VirusNest | null;
+  leveledUpNests: VirusNest[];
+  spreadNests: VirusNest[];
+} {
+  let workingState = state;
+  let outbreak = workingState.outbreak ?? createInitialOutbreak();
+  let zombiePrepTriggered: VirusNest | null = null;
+  const leveledUpNests: VirusNest[] = [];
+  const spreadNests: VirusNest[] = [];
+
+  // Zombie mode 3-minute prep countdown -> spawn initial Level-5 nest in a random room
+  if (gameMode === 'zombie' && !outbreak.started && outbreak.prepEndsAt) {
+    if (now < outbreak.prepEndsAt) {
+      return {
+        state: workingState,
+        attacks: [],
+        newlySpawnedZombies: 0,
+        zombiePrepTriggered: null,
+        leveledUpNests: [],
+        spreadNests: [],
+      };
+    }
+    const excluded = new Set<RoomId>(['lounge', 'medbay']);
+    const spawned = spawnZombieOutbreakNest(workingState, now, ZOMBIE_INITIAL_NEST_LEVEL, {
+      excludedRooms: excluded,
+      revealed: true,
+      initialZombieBurst: 6,
+      rng,
+    });
+    workingState = spawned.state;
+    outbreak = workingState.outbreak;
+    zombiePrepTriggered = spawned.spawnedNest;
   }
+
+  if (!outbreak.active && outbreak.nests.length === 0 && outbreak.zombies.length === 0) {
+    return {
+      state: workingState,
+      attacks: [],
+      newlySpawnedZombies: 0,
+      zombiePrepTriggered,
+      leveledUpNests,
+      spreadNests,
+    };
+  }
+
+  const isZombieMode = gameMode === 'zombie';
+  const maxZombiesCap = isZombieMode ? ZOMBIE_MAX_ACTIVE_ZOMBIES : MAX_ACTIVE_ZOMBIES;
+  const maxNestsCap = isZombieMode ? ZOMBIE_MAX_ACTIVE_NESTS : MAX_ACTIVE_NESTS;
 
   let newlySpawnedZombies = 0;
   const zombies: ZombieState[] = outbreak.zombies.map((z) => ({ ...z }));
-  const nests: VirusNest[] = outbreak.nests.map((n) => {
-    if (now >= n.nextSpawnAt && zombies.length < MAX_ACTIVE_ZOMBIES) {
+  const nextNests: VirusNest[] = [];
+  const pendingSpreads: { childLevel: number; parentRoomId: RoomId }[] = [];
+
+  for (const rawNest of outbreak.nests) {
+    let n: VirusNest = { ...rawNest, level: Math.max(1, Math.min(MAX_NEST_LEVEL, rawNest.level ?? 1)) };
+
+    // Level up over time in zombie mode (up to Level 10!)
+    if (isZombieMode && n.level < MAX_NEST_LEVEL && n.nextLevelUpAt && now >= n.nextLevelUpAt) {
+      const nextLv = n.level + 1;
+      const oldMax = n.maxHp;
+      const newMax = getNestMaxHp(nextLv);
+      n = {
+        ...n,
+        level: nextLv,
+        maxHp: newMax,
+        hp: Math.min(newMax, n.hp + (newMax - oldMax)),
+        nextLevelUpAt: nextLv < MAX_NEST_LEVEL ? now + getNestLevelUpIntervalMs(nextLv) : undefined,
+      };
+      leveledUpNests.push(n);
+    }
+
+    // Spawn zombies (faster & stronger & more zombies per wave at higher level)
+    if (now >= n.nextSpawnAt && zombies.length < maxZombiesCap) {
+      const burst = isZombieMode ? getNestSpawnBurstCount(n.level) : 1;
+      const zStats = getZombieStatsForLevel(n.level);
+      for (let k = 0; k < burst && zombies.length < maxZombiesCap; k++) {
+        const ang = rng() * Math.PI * 2;
+        const pos = moveWithCollision(n.x, n.y, Math.cos(ang) * (32 + rng() * 20), Math.sin(ang) * (32 + rng() * 20), ZOMBIE_RADIUS);
+        zombies.push({
+          id: `zmb_${now}_${k}_${Math.floor(rng() * 9999)}`,
+          nestId: n.id,
+          roomId: getRoomAtPoint(pos.x, pos.y) ?? n.roomId,
+          x: Math.round(pos.x),
+          y: Math.round(pos.y),
+          facing: ang,
+          hp: zStats.maxHp,
+          maxHp: zStats.maxHp,
+          level: zStats.level,
+          speed: zStats.speed,
+          damage: zStats.damage,
+          lastAttackAt: 0,
+        });
+        newlySpawnedZombies += 1;
+      }
+      n = {
+        ...n,
+        nextSpawnAt: now + (isZombieMode ? getNestSpawnIntervalMs(n.level) : NEST_SPAWN_INTERVAL_MS),
+      };
+    }
+
+    // Spread a lower-level child nest to another room (higher level spreads faster!)
+    if (
+      isZombieMode &&
+      n.nextSpreadAt &&
+      now >= n.nextSpreadAt &&
+      outbreak.nests.length + pendingSpreads.length < maxNestsCap
+    ) {
+      pendingSpreads.push({ childLevel: getChildNestLevel(n.level), parentRoomId: n.roomId });
+      n = { ...n, nextSpreadAt: now + getNestSpreadIntervalMs(n.level) };
+    }
+
+    nextNests.push(n);
+  }
+
+  // Materialize pending spread nests
+  let maxNestLevel = outbreak.maxNestLevel ?? 0;
+  for (const n of nextNests) {
+    if (n.level > maxNestLevel) maxNestLevel = n.level;
+  }
+
+  const occupied = new Set<RoomId>(nextNests.map((n) => n.roomId));
+  for (const req of pendingSpreads) {
+    if (nextNests.length >= maxNestsCap) break;
+    const loc = pickNestSpawnPoint(occupied, rng);
+    occupied.add(loc.roomId);
+    const lv = req.childLevel;
+    const maxHp = getNestMaxHp(lv);
+    const childNest: VirusNest = {
+      id: `nest_lv${lv}_${now}_${Math.floor(rng() * 9999)}`,
+      roomId: loc.roomId,
+      x: loc.x,
+      y: loc.y,
+      hp: maxHp,
+      maxHp,
+      level: lv,
+      spawnedAt: now,
+      nextSpawnAt: now + Math.max(4000, getNestSpawnIntervalMs(lv) * 0.75),
+      nextLevelUpAt: lv < MAX_NEST_LEVEL ? now + getNestLevelUpIntervalMs(lv) : undefined,
+      nextSpreadAt: now + getNestSpreadIntervalMs(lv),
+      revealed: true,
+    };
+    nextNests.push(childNest);
+    spreadNests.push(childNest);
+    if (lv > maxNestLevel) maxNestLevel = lv;
+
+    const zStats = getZombieStatsForLevel(lv);
+    const initialCount = Math.min(2, lv);
+    for (let i = 0; i < initialCount && zombies.length < maxZombiesCap; i++) {
       const ang = rng() * Math.PI * 2;
-      const pos = moveWithCollision(n.x, n.y, Math.cos(ang) * 34, Math.sin(ang) * 34, ZOMBIE_RADIUS);
+      const pos = moveWithCollision(loc.x, loc.y, Math.cos(ang) * 32, Math.sin(ang) * 32, ZOMBIE_RADIUS);
       zombies.push({
-        id: `zmb_${now}_${Math.floor(rng() * 9999)}`,
-        nestId: n.id,
-        roomId: getRoomAtPoint(pos.x, pos.y) ?? n.roomId,
+        id: `zmb_sp_${now}_${i}_${Math.floor(rng() * 9999)}`,
+        nestId: childNest.id,
+        roomId: getRoomAtPoint(pos.x, pos.y) ?? loc.roomId,
         x: Math.round(pos.x),
         y: Math.round(pos.y),
         facing: ang,
-        hp: 1,
-        maxHp: 1,
+        hp: zStats.maxHp,
+        maxHp: zStats.maxHp,
+        level: zStats.level,
+        speed: zStats.speed,
+        damage: zStats.damage,
         lastAttackAt: 0,
       });
       newlySpawnedZombies += 1;
-      return { ...n, nextSpawnAt: now + NEST_SPAWN_INTERVAL_MS };
     }
-    return n;
-  });
+  }
 
   const attacks: ZombieAttackEvent[] = [];
-  const step = Math.min(dtSec, 1.5) * ZOMBIE_SPEED;
+  const chaseRange = isZombieMode ? 1450 : 820;
+
+  const moveAlongWaypoints = (z: ZombieState, step: number): number => {
+    const wps = z.waypoints;
+    if (!wps || wps.length === 0) return 0;
+
+    // Advance past reached waypoints
+    while (wps.length > 0 && Math.hypot(wps[0].x - z.x, wps[0].y - z.y) <= 28) {
+      wps.shift();
+    }
+    if (wps.length === 0) return 0;
+
+    const wp = wps[0];
+    const dx = wp.x - z.x;
+    const dy = wp.y - z.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= 0.1) return 0;
+
+    z.facing = Math.atan2(dy, dx);
+    const moveLen = Math.min(step, d);
+    const startX = z.x;
+    const startY = z.y;
+    const moved = moveWithCollision(z.x, z.y, (dx / d) * moveLen, (dy / d) * moveLen, ZOMBIE_RADIUS);
+    z.x = Math.round(moved.x);
+    z.y = Math.round(moved.y);
+    z.roomId = getRoomAtPoint(z.x, z.y);
+    return Math.hypot(z.x - startX, z.y - startY);
+  };
 
   for (let i = 0; i < zombies.length; i++) {
     const z = zombies[i];
+    if (z.waypoints) {
+      z.waypoints = z.waypoints.map((p) => ({ x: p.x, y: p.y }));
+    }
+    const zSpeed = z.speed ?? ZOMBIE_SPEED;
+    const zDamage = z.damage ?? ZOMBIE_ATTACK_DAMAGE;
+    const step = Math.min(dtSec, 1.5) * zSpeed;
+
     // Find nearest living player on the ship
     let target: PlayerState | null = null;
     let bestDist = Infinity;
     for (const p of players) {
+      if (p.isDead) continue;
       const hp = p.vitals?.hp ?? 100;
       if (hp <= 0) continue;
       const d = Math.hypot(p.x - z.x, p.y - z.y);
@@ -583,45 +993,129 @@ export function tickOutbreakAndZombies(
       }
     }
 
-    if (target && bestDist <= 820) {
+    if (target && bestDist <= chaseRange) {
       const dx = target.x - z.x;
       const dy = target.y - z.y;
       z.facing = Math.atan2(dy, dx);
 
       if (bestDist <= ZOMBIE_ATTACK_RANGE) {
+        z.stuckTicks = 0;
         if (now - z.lastAttackAt >= ZOMBIE_ATTACK_COOLDOWN_MS) {
           z.lastAttackAt = now;
-          attacks.push({ playerId: target.id, zombieId: z.id, damage: ZOMBIE_ATTACK_DAMAGE });
+          attacks.push({ playerId: target.id, zombieId: z.id, damage: zDamage });
         }
       } else if (step > 0) {
+        const sameRoom = Boolean(z.roomId && target.roomId && z.roomId === target.roomId);
+        const stuck = (z.stuckTicks ?? 0) >= 1;
+        const needsPath = !sameRoom || stuck;
+
+        if (needsPath) {
+          const shouldRepath =
+            !z.waypoints ||
+            z.waypoints.length === 0 ||
+            now >= (z.nextRepathAt ?? 0) ||
+            z.targetRoomId !== target.roomId;
+          if (shouldRepath) {
+            const path = findShipPath(z.x, z.y, target.x, target.y);
+            z.waypoints = path.length > 0 ? path : [];
+            z.targetRoomId = target.roomId ?? null;
+            z.nextRepathAt = now + 2200 + Math.floor(rng() * 1100);
+          }
+
+          if (z.waypoints && z.waypoints.length > 0) {
+            const movedDist = moveAlongWaypoints(z, step);
+            if (movedDist < step * 0.2) {
+              z.stuckTicks = (z.stuckTicks ?? 0) + 1;
+              z.waypoints = [];
+              z.nextRepathAt = 0;
+            } else {
+              z.stuckTicks = 0;
+            }
+            continue;
+          }
+        }
+
+        // Direct chase in same room (falls back to BFS next tick if blocked)
+        const startX = z.x;
+        const startY = z.y;
         const nx = (dx / bestDist) * Math.min(step, bestDist - 24);
         const ny = (dy / bestDist) * Math.min(step, bestDist - 24);
         const moved = moveWithCollision(z.x, z.y, nx, ny, ZOMBIE_RADIUS);
         z.x = Math.round(moved.x);
         z.y = Math.round(moved.y);
         z.roomId = getRoomAtPoint(z.x, z.y);
+
+        const movedDist = Math.hypot(z.x - startX, z.y - startY);
+        if (movedDist < step * 0.25) {
+          z.stuckTicks = (z.stuckTicks ?? 0) + 1;
+          z.nextRepathAt = 0;
+          const path = findShipPath(z.x, z.y, target.x, target.y);
+          if (path.length > 0) {
+            z.waypoints = path;
+            z.targetRoomId = target.roomId ?? null;
+            z.nextRepathAt = now + 2500;
+          }
+        } else {
+          z.stuckTicks = 0;
+          if (sameRoom) z.waypoints = [];
+        }
       }
-    } else if (step > 0 && rng() < 0.35) {
-      // Gentle wander around its current room/corridor
-      const ang = z.facing + (rng() - 0.5) * 1.1;
-      z.facing = ang;
-      const moved = moveWithCollision(z.x, z.y, Math.cos(ang) * step * 0.35, Math.sin(ang) * step * 0.35, ZOMBIE_RADIUS);
-      z.x = Math.round(moved.x);
-      z.y = Math.round(moved.y);
-      z.roomId = getRoomAtPoint(z.x, z.y);
+    } else if (step > 0) {
+      // Smart roaming: pick a different random room and travel through doorways & corridors
+      if (!z.waypoints || z.waypoints.length === 0 || (z.stuckTicks ?? 0) >= 2) {
+        const candidates = ROOMS.filter((r) => r.id !== z.roomId);
+        if (candidates.length > 0) {
+          const dest = candidates[Math.floor(rng() * candidates.length)];
+          const path = findShipPath(z.x, z.y, dest.waypointX, dest.waypointY);
+          if (path.length > 0) {
+            z.waypoints = path;
+            z.targetRoomId = dest.id;
+            z.nextRepathAt = now + 8000;
+            z.stuckTicks = 0;
+          }
+        }
+      }
+
+      if (z.waypoints && z.waypoints.length > 0) {
+        const movedDist = moveAlongWaypoints(z, step * 0.8);
+        if (movedDist < step * 0.15) {
+          z.stuckTicks = (z.stuckTicks ?? 0) + 1;
+          z.waypoints = [];
+        } else {
+          z.stuckTicks = 0;
+        }
+      } else {
+        // Fallback gentle drift if path couldn't be computed
+        const ang = z.facing + (rng() - 0.5) * 1.4;
+        z.facing = ang;
+        const moved = moveWithCollision(
+          z.x,
+          z.y,
+          Math.cos(ang) * step * 0.45,
+          Math.sin(ang) * step * 0.45,
+          ZOMBIE_RADIUS
+        );
+        z.x = Math.round(moved.x);
+        z.y = Math.round(moved.y);
+        z.roomId = getRoomAtPoint(z.x, z.y);
+      }
     }
   }
 
   return {
     attacks,
     newlySpawnedZombies,
+    zombiePrepTriggered,
+    leveledUpNests,
+    spreadNests,
     state: {
-      ...state,
+      ...workingState,
       outbreak: {
         ...outbreak,
-        active: nests.length > 0 || zombies.length > 0,
-        nests,
+        active: nextNests.length > 0 || zombies.length > 0,
+        nests: nextNests,
         zombies,
+        maxNestLevel,
       },
     },
   };
@@ -632,13 +1126,14 @@ export type SprayResult =
   | {
       ok: true;
       state: ShipHazardState;
-      outcome: 'zombie_killed' | 'nest_damaged' | 'nest_destroyed';
+      outcome: 'zombie_damaged' | 'zombie_killed' | 'nest_damaged' | 'nest_destroyed';
       outbreakCleared: boolean;
       roomId?: RoomId;
     };
 
 /**
- * Applies 1 charge of antivirus spray from actor position onto a target nest or zombie.
+ * Applies weapon/antivirus damage from actor position onto a target nest or zombie.
+ * Supports multi-HP zombies (Lv.3+) and variable weapon damage (`laser_rifle` = 2 dmg).
  * Destroying a nest removes all remaining zombies spawned by that nest.
  */
 export function applyAntivirusSpray(
@@ -647,9 +1142,11 @@ export function applyAntivirusSpray(
   actorY: number,
   targetKind: 'nest' | 'zombie',
   targetId: string,
-  maxRange = SPRAY_RANGE
+  maxRange = SPRAY_RANGE,
+  damage = 1
 ): SprayResult {
   const outbreak = state.outbreak ?? createInitialOutbreak();
+  const safeDamage = Math.max(1, Math.round(damage));
 
   if (targetKind === 'zombie') {
     const z = outbreak.zombies.find((item) => item.id === targetId);
@@ -657,6 +1154,24 @@ export function applyAntivirusSpray(
     if (Math.hypot(actorX - z.x, actorY - z.y) > maxRange) {
       return { ok: false, reason: 'out_of_range' };
     }
+    const nextHp = z.hp - safeDamage;
+    if (nextHp > 0) {
+      const zombies = outbreak.zombies.map((item) =>
+        item.id === targetId ? { ...item, hp: nextHp } : item
+      );
+      return {
+        ok: true,
+        outcome: 'zombie_damaged',
+        outbreakCleared: false,
+        roomId: z.roomId ?? undefined,
+        state: {
+          ...state,
+          crewScore: state.crewScore + 15,
+          outbreak: { ...outbreak, zombies },
+        },
+      };
+    }
+
     const zombies = outbreak.zombies.filter((item) => item.id !== targetId);
     const active = outbreak.nests.length > 0 || zombies.length > 0;
     return {
@@ -666,7 +1181,7 @@ export function applyAntivirusSpray(
       roomId: z.roomId ?? undefined,
       state: {
         ...state,
-        crewScore: state.crewScore + 50,
+        crewScore: state.crewScore + 45 + (z.level ?? 1) * 10,
         outbreak: {
           ...outbreak,
           active,
@@ -684,7 +1199,7 @@ export function applyAntivirusSpray(
     return { ok: false, reason: 'out_of_range' };
   }
 
-  const nextHp = nest.hp - 1;
+  const nextHp = nest.hp - safeDamage;
   if (nextHp <= 0) {
     const nests = outbreak.nests.filter((item) => item.id !== targetId);
     const zombies = outbreak.zombies.filter((item) => item.nestId !== targetId);
@@ -697,7 +1212,7 @@ export function applyAntivirusSpray(
       roomId: nest.roomId,
       state: {
         ...state,
-        crewScore: state.crewScore + 180,
+        crewScore: state.crewScore + 150 + (nest.level ?? 1) * 35,
         outbreak: {
           ...outbreak,
           active,

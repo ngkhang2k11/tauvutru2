@@ -8,13 +8,16 @@ import {
   getClosedRoomSet,
 } from '../shared/socialDeduction';
 import { VENTS, findNearestVent, getConnectedVents } from '../shared/vents';
+import { ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import {
   PLAYER_SPEED,
+  SHIP_SCALE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   type DeadBody,
   type EmoteId,
   type GamePhase,
+  type InventoryItem,
   type PlayerRole,
   type PlayerState,
   type RepairRoundState,
@@ -68,14 +71,15 @@ interface RemoteInterp {
   isMoving: boolean;
 }
 
+const S = (v: number) => Math.round(v * SHIP_SCALE);
 const TOUR_WAYPOINTS = [
-  { x: 1470, y: 1740 }, // Phòng thiên (Oxygen Garden)
-  { x: 2150, y: 1450 }, // Center Hub
-  { x: 2830, y: 1120 }, // Phòng bản đồ
-  { x: 3780, y: 1450 }, // Phòng điều khiển tàu (Helm + Asteroids!)
-  { x: 2830, y: 2500 }, // Phòng bắn thiên thạch
-  { x: 1470, y: 2480 }, // Phòng khám
-  { x: 490, y: 1450 }, // Động cơ chính
+  { x: S(1470), y: S(1740) }, // Phòng thiên (Oxygen Garden)
+  { x: S(2150), y: S(1450) }, // Center Hub
+  { x: S(2830), y: S(1120) }, // Phòng bản đồ
+  { x: S(3780), y: S(1450) }, // Phòng điều khiển tàu (Helm + Asteroids!)
+  { x: S(2830), y: S(2500) }, // Phòng bắn thiên thạch
+  { x: S(1470), y: S(2480) }, // Phòng khám
+  { x: S(490), y: S(1450) }, // Động cơ chính
 ];
 
 export class ShipGameEngine {
@@ -96,8 +100,8 @@ export class ShipGameEngine {
   private players = new Map<string, PlayerState>();
   private remotes = new Map<string, RemoteInterp>();
 
-  private camX = 2150;
-  private camY = 1450;
+  private camX = S(2150);
+  private camY = S(1450);
   private zoom = 0.85;
   private targetZoom = 0.85;
   private tourIdx = 0;
@@ -155,8 +159,8 @@ export class ShipGameEngine {
       linkMode: 'local',
     });
 
-    this.camX = 3680;
-    this.camY = 1450;
+    this.camX = S(3680);
+    this.camY = S(1450);
     this.handleResize();
     this.bindEvents();
   }
@@ -257,17 +261,19 @@ export class ShipGameEngine {
         }
       }
 
-      // Allow tapping directly on a nearby zombie or virus nest to spray antivirus
+      // Allow tapping directly on a nearby zombie or virus nest to spray/shoot
       if (this.hazards?.outbreak?.active) {
+        const tapWeapon = getBestAntiZombieWeapon(selfPlayer.inventory);
+        const tapRange = Math.max(135, tapWeapon ? ITEM_CATALOG[tapWeapon.type].range ?? 145 : 135);
         for (const z of this.hazards.outbreak.zombies) {
-          if (Math.hypot(wx - z.x, wy - z.y) <= 44 && Math.hypot(selfPlayer.x - z.x, selfPlayer.y - z.y) <= 135) {
+          if (Math.hypot(wx - z.x, wy - z.y) <= 44 && Math.hypot(selfPlayer.x - z.x, selfPlayer.y - z.y) <= tapRange) {
             this.moveTarget = null;
             this.cb.onSprayTargetTap?.('zombie', z.id);
             return;
           }
         }
         for (const n of this.hazards.outbreak.nests) {
-          if (Math.hypot(wx - n.x, wy - n.y) <= 48 && Math.hypot(selfPlayer.x - n.x, selfPlayer.y - n.y) <= 135) {
+          if (Math.hypot(wx - n.x, wy - n.y) <= 48 && Math.hypot(selfPlayer.x - n.x, selfPlayer.y - n.y) <= tapRange) {
             this.moveTarget = null;
             this.cb.onSprayTargetTap?.('nest', n.id);
             return;
@@ -401,6 +407,13 @@ export class ShipGameEngine {
   setRoleInfo(role: PlayerRole, fellowIds: string[]): void {
     this.selfRole = role;
     this.fellowImpostorIds = new Set(fellowIds);
+    this.hudDirty = true;
+  }
+
+  setPlayerInventory(playerId: string, inventory: InventoryItem[]): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.inventory = inventory;
     this.hudDirty = true;
   }
 
@@ -634,6 +647,7 @@ export class ShipGameEngine {
       self &&
       !self.isDead &&
       this.socialState &&
+      (this.socialState.gameMode ?? 'classic') === 'classic' &&
       !this.socialState.meeting?.active &&
       !this.socialState.matchEnd
         ? findNearestReportableBody(self, this.socialState.deadBodies)
@@ -734,18 +748,31 @@ export class ShipGameEngine {
 
   private findNearestSprayTarget(self: PlayerState | undefined): SprayTargetInfo | null {
     if (this.phase !== 'playing' || !self || !this.hazards?.outbreak?.active) return null;
+    const activeWeapon = getBestAntiZombieWeapon(self.inventory);
+    const maxDist = Math.max(125, activeWeapon ? ITEM_CATALOG[activeWeapon.type].range ?? 145 : 125);
     let best: { info: SprayTargetInfo; dist: number } | null = null;
     for (const z of this.hazards.outbreak.zombies) {
       const d = Math.hypot(self.x - z.x, self.y - z.y);
-      if (d <= 125 && (!best || d < best.dist)) {
-        best = { info: { kind: 'zombie', id: z.id, label: 'Zombie', x: z.x, y: z.y }, dist: d };
+      if (d <= maxDist && (!best || d < best.dist)) {
+        const zLv = z.level ?? 1;
+        const hpTxt = z.maxHp > 1 ? ` (${z.hp}/${z.maxHp})` : '';
+        best = {
+          info: { kind: 'zombie', id: z.id, label: `Zombie Lv.${zLv}${hpTxt}`, x: z.x, y: z.y },
+          dist: d,
+        };
       }
     }
     for (const n of this.hazards.outbreak.nests) {
       const d = Math.hypot(self.x - n.x, self.y - n.y);
-      if (d <= 125 && (!best || d < best.dist)) {
+      if (d <= maxDist && (!best || d < best.dist)) {
         best = {
-          info: { kind: 'nest', id: n.id, label: `Ổ virus (${n.hp}/${n.maxHp})`, x: n.x, y: n.y },
+          info: {
+            kind: 'nest',
+            id: n.id,
+            label: `Ổ Lv.${n.level ?? 1} (${n.hp}/${n.maxHp})`,
+            x: n.x,
+            y: n.y,
+          },
           dist: d,
         };
       }

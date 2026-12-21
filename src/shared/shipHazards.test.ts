@@ -246,3 +246,153 @@ test('zero-start supply chain gates downstream missions until collected and refi
   assert.equal(checkMissionResourceCost(hz, 'cook', t0 + 2000).ok, true);
   assert.equal(checkMissionResourceCost(hz, 'heal', t0 + 2000).ok, true);
 });
+
+import {
+  MAX_NEST_LEVEL,
+  ZOMBIE_INITIAL_NEST_LEVEL,
+  ZOMBIE_PREP_DURATION_MS,
+  getChildNestLevel,
+  getNestSpreadIntervalMs,
+  getZombieStatsForLevel,
+  tickShipPower,
+} from './shipHazards';
+import { getRoomById } from './shipLayout';
+
+test('zombie mode enforces 3-minute prep, spawns initial Lv.5 nest, levels up, and spreads lower-level nests faster', () => {
+  const t0 = 10_000;
+  let hz = createInitialHazards(t0, 'zombie');
+  assert.equal(ZOMBIE_PREP_DURATION_MS, 3 * 60 * 1000);
+  assert.equal(ZOMBIE_INITIAL_NEST_LEVEL, 5);
+  assert.equal(MAX_NEST_LEVEL, 10);
+  assert.equal(hz.outbreak.started, false);
+  assert.equal(hz.outbreak.prepEndsAt, t0 + ZOMBIE_PREP_DURATION_MS);
+
+  // Higher-level nests spread faster and spawn stronger/faster zombies
+  assert.ok(getNestSpreadIntervalMs(10) < getNestSpreadIntervalMs(5));
+  assert.ok(getNestSpreadIntervalMs(5) < getNestSpreadIntervalMs(1));
+  assert.ok(getChildNestLevel(5) < 5 && getChildNestLevel(5) >= 1);
+  assert.ok(getChildNestLevel(10) < 10 && getChildNestLevel(10) >= 1);
+  assert.ok(getZombieStatsForLevel(10).speed > getZombieStatsForLevel(5).speed);
+  assert.ok(getZombieStatsForLevel(10).maxHp > getZombieStatsForLevel(1).maxHp);
+
+  // Before 3 min: outbreak must not start
+  const early = tickOutbreakAndZombies(hz, [], t0 + ZOMBIE_PREP_DURATION_MS - 1000, 1, createSeededRng(1), 'zombie');
+  assert.equal(early.state.outbreak.nests.length, 0);
+  assert.equal(early.state.outbreak.active, false);
+
+  // At 3 min: initial Lv.5 nest spawns with burst of zombies
+  const start = tickOutbreakAndZombies(hz, [], t0 + ZOMBIE_PREP_DURATION_MS, 1, createSeededRng(7), 'zombie');
+  assert.ok(start.zombiePrepTriggered);
+  assert.equal(start.zombiePrepTriggered.level, 5);
+  assert.equal(start.state.outbreak.nests.length, 1);
+  assert.ok(start.state.outbreak.zombies.length >= 4);
+  hz = start.state;
+
+  // Advance past nextLevelUpAt & nextSpreadAt -> nest levels up to 6 and spawns lower-level child nest
+  const nest = hz.outbreak.nests[0];
+  const jumpTo = Math.max(nest.nextLevelUpAt ?? 0, nest.nextSpreadAt ?? 0) + 100;
+  const progressed = tickOutbreakAndZombies(hz, [], jumpTo, 0.5, createSeededRng(11), 'zombie');
+  assert.ok((progressed.leveledUpNests?.length ?? 0) >= 1);
+  assert.equal(progressed.state.outbreak.nests[0].level, 6);
+  assert.ok((progressed.spreadNests?.length ?? 0) >= 1);
+  assert.ok(progressed.spreadNests![0].level < 5);
+
+  // High-level multi-HP zombie takes partial damage before dying when hit by laser_rifle (range 200, dmg 2)
+  const z = start.state.outbreak.zombies[0];
+  assert.equal(z.maxHp, 3); // Lv.5 zombie = 3 HP
+  const hit1 = applyAntivirusSpray(start.state, z.x + 170, z.y, 'zombie', z.id, 200, 2);
+  assert.equal(hit1.ok, true);
+  if (hit1.ok) {
+    assert.equal(hit1.outcome, 'zombie_damaged');
+    assert.equal(hit1.state.outbreak.zombies.find((it) => it.id === z.id)?.hp, 1);
+    const hit2 = applyAntivirusSpray(hit1.state, z.x + 170, z.y, 'zombie', z.id, 200, 2);
+    assert.equal(hit2.ok, true);
+    if (hit2.ok) assert.equal(hit2.outcome, 'zombie_killed');
+  }
+});
+
+test('tickShipPower drains to blackout without engineOil and restores power once engineOil is added', () => {
+  let hz = createInitialHazards(1000);
+  assert.equal(hz.powerLevel, 100);
+  assert.equal(hz.powerOutage, false);
+  assert.equal(hz.resources.engineOil, 0);
+
+  let turnedOffCount = 0;
+  for (let i = 0; i < 60; i++) {
+    const t = tickShipPower(hz, 1);
+    hz = t.state;
+    if (t.turnedOff) turnedOffCount++;
+  }
+  assert.equal(turnedOffCount, 1);
+  assert.equal(hz.powerLevel, 0);
+  assert.equal(hz.powerOutage, true);
+
+  // Refine engineOil and verify power recovers and lights turn back on
+  hz = { ...hz, resources: { ...hz.resources, engineOil: 2 } };
+  let turnedOnCount = 0;
+  for (let i = 0; i < 10; i++) {
+    const t = tickShipPower(hz, 1);
+    hz = t.state;
+    if (t.turnedOn) turnedOnCount++;
+  }
+  assert.equal(turnedOnCount, 1);
+  assert.equal(hz.powerOutage, false);
+  assert.equal(hz.powerLevel, 100);
+});
+
+test('smart zombie AI plans BFS route through doorway into corridor when chasing player in another room or roaming', () => {
+  const medbay = getRoomById('medbay')!;
+  const lounge = getRoomById('lounge')!;
+  let hz = createInitialHazards(1000, 'zombie');
+  hz = {
+    ...hz,
+    outbreak: {
+      active: true,
+      started: true,
+      nests: [],
+      eradicatedNests: 0,
+      zombiesDefeated: 0,
+      zombies: [
+        {
+          id: 'z_nav_1',
+          nestId: 'n1',
+          roomId: 'medbay',
+          x: medbay.waypointX,
+          y: medbay.waypointY,
+          facing: 0,
+          hp: 2,
+          maxHp: 2,
+          level: 3,
+          speed: 120,
+          damage: 10,
+          lastAttackAt: 0,
+        },
+      ],
+    },
+  };
+
+  // Player in another room far across the ship -> zombie should compute corridor waypoints and move
+  const farPlayer = {
+    id: 'p1',
+    name: 'Test',
+    colorId: 'cyan',
+    x: lounge.waypointX,
+    y: lounge.waypointY,
+    vx: 0,
+    vy: 0,
+    facing: 0,
+    isMoving: false,
+    roomId: 'lounge' as const,
+    emote: null,
+    emoteUntil: 0,
+  };
+
+  const startX = hz.outbreak.zombies[0].x;
+  const startY = hz.outbreak.zombies[0].y;
+  const t1 = tickOutbreakAndZombies(hz, [farPlayer], 2000, 1, createSeededRng(3), 'zombie');
+  const zAfter = t1.state.outbreak.zombies[0];
+  assert.ok(zAfter.targetRoomId && zAfter.targetRoomId !== 'medbay');
+  assert.ok(Math.hypot(zAfter.x - startX, zAfter.y - startY) > 40);
+});
+
+

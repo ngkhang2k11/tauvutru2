@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  Backpack,
   Check,
   Copy,
   DoorClosed,
@@ -21,9 +22,11 @@ import {
   VolumeX,
   Wrench,
   X,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { INVENTORY_MAX_SLOTS, ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import { FAULT_TYPE_META } from '../shared/repairs';
 import { getRoomById } from '../shared/shipLayout';
 import {
@@ -34,6 +37,8 @@ import {
   type ChatMessage,
   type DeadBody,
   type EmoteId,
+  type GameMode,
+  type InventoryItem,
   type PlayerRole,
   type PlayerState,
   type PlayerVitals,
@@ -88,6 +93,9 @@ interface GameHudProps {
   onReportBody: (bodyId: string) => void;
   nearestVentId?: string | null;
   onOpenVentPanel?: () => void;
+  gameMode?: GameMode;
+  inventory?: InventoryItem[];
+  onOpenInventory?: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -134,13 +142,26 @@ export function GameHud({
   onReportBody,
   nearestVentId,
   onOpenVentPanel,
+  gameMode = 'classic',
+  inventory = [],
+  onOpenInventory,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
 
-  const isImpostor = role === 'impostor';
+  const isImpostor = role === 'impostor' && gameMode === 'classic';
+  const equippedWeapon = getBestAntiZombieWeapon(inventory);
+  const hasWeaponOrSpray = Boolean(equippedWeapon) || (selfVitals?.antivirusCharges ?? 0) > 0;
+  const zombiePrepActive =
+    gameMode === 'zombie' &&
+    Boolean(hazards?.outbreak?.prepEndsAt) &&
+    !hazards?.outbreak?.started;
+  const zombiePrepLeftSec = zombiePrepActive && hazards?.outbreak?.prepEndsAt
+    ? Math.max(0, Math.ceil((hazards.outbreak.prepEndsAt - nowMs) / 1000))
+    : 0;
+  const maxNestLevel = hazards?.outbreak?.nests?.reduce((m, n) => Math.max(m, n.level ?? 1), 0) ?? 0;
   const killCooldownUntil = socialState?.killCooldowns[selfId] ?? 0;
   const killCooldownSec = Math.max(0, Math.ceil((killCooldownUntil - nowMs) / 1000));
   const emergencyCooldownUntil = socialState?.emergencyCooldownUntil ?? 0;
@@ -224,6 +245,18 @@ export function GameHud({
                 'Phi hành đoàn'
               )}
             </span>
+            {gameMode !== 'classic' && (
+              <span
+                data-testid="mode-badge"
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                  gameMode === 'zombie'
+                    ? 'border-lime-400/60 bg-lime-950/80 text-lime-200'
+                    : 'border-cyan-400/60 bg-cyan-950/80 text-cyan-200'
+                }`}
+              >
+                {gameMode === 'zombie' ? 'Đại dịch' : 'Cầm cự'}
+              </span>
+            )}
             {socialState?.rosterLocked ? (
               <span
                 data-testid="roster-lock-badge"
@@ -349,9 +382,33 @@ export function GameHud({
                 <span className="hidden items-center gap-1 text-[10px] text-emerald-300 sm:flex font-mono-num">
                   O₂ {Math.round(hazards.oxygenLevel)}%
                 </span>
+                <span
+                  data-testid="power-level-text"
+                  className={`flex items-center gap-0.5 text-[10px] font-mono-num ${
+                    hazards.powerOutage || (hazards.powerLevel ?? 100) < 25
+                      ? 'text-rose-400 animate-pulse'
+                      : (hazards.powerLevel ?? 100) < 50
+                      ? 'text-amber-300'
+                      : 'text-yellow-300'
+                  }`}
+                  title="Điện năng tàu (duy trì bằng Dầu động cơ từ Phòng điều chế)"
+                >
+                  <Zap className="h-3 w-3 shrink-0" />
+                  {Math.round(hazards.powerLevel ?? 100)}%
+                </span>
                 <span className="hidden items-center gap-1 text-[10px] text-amber-300 sm:flex font-mono-num">
                   ★ {hazards.crewScore}
                 </span>
+              </div>
+            )}
+
+            {hazards?.powerOutage && (
+              <div
+                data-testid="power-outage-alert"
+                className="hud-surface pointer-events-auto flex items-center gap-1.5 rounded-lg border border-rose-400/85 bg-rose-950/90 px-2.5 py-1 text-[10px] font-extrabold text-rose-100 shadow-lg animate-pulse sm:text-[11px]"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span>MẤT ĐIỆN! Điều chế Dầu động cơ ngay</span>
               </div>
             )}
 
@@ -371,6 +428,22 @@ export function GameHud({
               </div>
             )}
 
+            {zombiePrepActive && (
+              <div
+                data-testid="zombie-prep-banner"
+                className="hud-surface pointer-events-auto flex items-center gap-2 rounded-lg border border-amber-400/80 bg-amber-950/90 px-3 py-1.5 text-xs font-extrabold text-amber-100 shadow-lg"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="font-mono-num">
+                  Chuẩn bị {String(Math.floor(zombiePrepLeftSec / 60)).padStart(2, '0')}:
+                  {String(zombiePrepLeftSec % 60).padStart(2, '0')}
+                </span>
+                <span className="hidden sm:inline font-semibold text-amber-200">
+                  · Thu thập & chế tạo đồ [I]
+                </span>
+              </div>
+            )}
+
             {hazards?.outbreak?.active && (
               <div
                 data-testid="outbreak-alert"
@@ -379,18 +452,21 @@ export function GameHud({
                 <span className="animate-pulse">☣</span>
                 <span>
                   {hazards.outbreak.nests.length > 0
-                    ? `${hazards.outbreak.nests.length} ổ virus`
+                    ? `${hazards.outbreak.nests.length} ổ (max Lv.${maxNestLevel}) · ${hazards.outbreak.zombies.length} zombie`
                     : `${hazards.outbreak.zombies.length} zombie`}
                   {' · '}
                   {(() => {
                     const revealed = hazards.outbreak.nests.filter((n) => n.revealed);
                     if (revealed.length > 0) {
-                      return revealed.map((n) => getRoomById(n.roomId)?.shortName ?? n.roomId).join(', ');
+                      return revealed
+                        .slice(0, 3)
+                        .map((n) => `${getRoomById(n.roomId)?.shortName ?? n.roomId} Lv.${n.level ?? 1}`)
+                        .join(', ');
                     }
                     if (hazards.outbreak.nests.length > 0) {
                       return 'Dò tại Bản đồ/Liên lạc/Kháng virus';
                     }
-                    return 'Xịt thuốc diệt sạch';
+                    return 'Diệt sạch zombie';
                   })()}
                 </span>
               </div>
@@ -401,6 +477,22 @@ export function GameHud({
         {/* Top-Right: Minimap (tablet/desktop) + Compact Controls */}
         <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-2">
           <div className="flex items-center gap-1 sm:gap-1.5">
+            {onOpenInventory && (
+              <button
+                type="button"
+                data-testid="open-inventory-btn"
+                onClick={onOpenInventory}
+                aria-label={`Mở kho đồ (${inventory.length}/${INVENTORY_MAX_SLOTS})`}
+                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-[#38bdf8] hover:text-white sm:gap-1.5 sm:px-2.5"
+              >
+                <Backpack className="h-4 w-4" />
+                <span className="font-mono-num">
+                  {inventory.length}/{INVENTORY_MAX_SLOTS}
+                </span>
+                <span className="hidden text-[10px] text-slate-400 sm:inline">[I]</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setPanel((p) => (p === 'crew' ? 'none' : 'crew'))}
@@ -698,21 +790,23 @@ export function GameHud({
               data-testid="spray-antivirus-btn"
               onClick={() => onSprayAntivirus(nearestSprayTarget.kind, nearestSprayTarget.id)}
               className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
-                (selfVitals?.antivirusCharges ?? 0) > 0
+                hasWeaponOrSpray
                   ? 'border-lime-200 bg-lime-400 text-lime-950 hover:bg-lime-300'
                   : 'border-rose-400 bg-rose-950/90 text-rose-200'
               }`}
             >
               <SprayCan className="h-4 w-4 shrink-0" />
               <span className="truncate">
-                {(selfVitals?.antivirusCharges ?? 0) > 0
+                {equippedWeapon
+                  ? `${ITEM_CATALOG[equippedWeapon.type].shortName} (${equippedWeapon.durability}/${equippedWeapon.maxDurability}) · ${nearestSprayTarget.label} [G]`
+                  : (selfVitals?.antivirusCharges ?? 0) > 0
                   ? `Xịt ${nearestSprayTarget.label} [G]`
-                  : 'Hết thuốc! Tới Kháng virus'}
+                  : 'Hết vũ khí/thuốc! Mở kho [I]'}
               </span>
             </button>
           )}
 
-          {!selfIsDead && nearestBodyToReport && (
+          {!selfIsDead && gameMode === 'classic' && nearestBodyToReport && (
             <button
               type="button"
               data-testid="report-body-btn"

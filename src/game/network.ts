@@ -4,6 +4,9 @@ import type {
   ChatMessage,
   ClientToServerMessage,
   EmoteId,
+  GameMode,
+  InventoryItem,
+  ItemType,
   P2PMessage,
   PlayerRole,
   PlayerState,
@@ -35,9 +38,11 @@ export interface NetworkCallbacks {
     fellowImpostorIds?: string[];
     killCooldownUntil?: number;
     isHost: boolean;
+    gameMode?: GameMode;
   }) => void;
   onPlayerJoined?: (player: PlayerState) => void;
   onPlayerLeft?: (playerId: string) => void;
+  onPlayerInventory?: (payload: { playerId: string; inventory: InventoryItem[] }) => void;
   onPlayerMoved?: (payload: {
     playerId: string;
     x: number;
@@ -189,7 +194,12 @@ export class ShipNetworkClient {
     return `${protocol}//${window.location.host}/ws`;
   }
 
-  createRoom(name: string, colorId: string, preferredCode?: string): void {
+  createRoom(
+    name: string,
+    colorId: string,
+    preferredCode?: string,
+    gameMode: GameMode = 'classic'
+  ): void {
     this.resetSession();
     const epoch = this.sessionEpoch;
     const initialCode =
@@ -197,7 +207,7 @@ export class ShipNetworkClient {
         ? normalizeRoomCode(preferredCode)
         : generateRoomCode();
 
-    this.tryCreatePeerHost(epoch, initialCode, name, colorId, 0);
+    this.tryCreatePeerHost(epoch, initialCode, name, colorId, 0, gameMode);
   }
 
   private tryCreatePeerHost(
@@ -205,7 +215,8 @@ export class ShipNetworkClient {
     code: string,
     name: string,
     colorId: string,
-    attempt: number
+    attempt: number,
+    gameMode: GameMode = 'classic'
   ): void {
     if (epoch !== this.sessionEpoch) return;
 
@@ -216,7 +227,7 @@ export class ShipNetworkClient {
         debug: 0,
       });
     } catch {
-      this.fallbackCreateViaWs(epoch, name, colorId, code);
+      this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode);
       return;
     }
 
@@ -228,7 +239,7 @@ export class ShipNetworkClient {
       if (settled || epoch !== this.sessionEpoch) return;
       settled = true;
       this.cleanupPeerOnly();
-      this.fallbackCreateViaWs(epoch, name, colorId, code);
+      this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode);
     }, PEER_CONNECT_TIMEOUT_MS);
 
     peer.on('open', (id) => {
@@ -241,37 +252,43 @@ export class ShipNetworkClient {
       this.peerJoinedRoom = true;
       this.cb.onConnected?.();
 
-      const hostRoom = new P2PHostRoom(code, id, {
-        sendTo: (playerId, msg) => {
-          if (playerId === this.selfId) {
-            this.handleServerMessage(msg);
-          } else {
-            const conn = this.guestConns.get(playerId);
-            if (conn && conn.open) {
-              try {
-                conn.send(msg);
-              } catch {
-                // Ignore closed channel write
+      const hostRoom = new P2PHostRoom(
+        code,
+        id,
+        {
+          sendTo: (playerId, msg) => {
+            if (playerId === this.selfId) {
+              this.handleServerMessage(msg);
+            } else {
+              const conn = this.guestConns.get(playerId);
+              if (conn && conn.open) {
+                try {
+                  conn.send(msg);
+                } catch {
+                  // Ignore closed channel write
+                }
               }
             }
-          }
-        },
-        broadcast: (msg, excludeId) => {
-          if (excludeId !== this.selfId) {
-            this.handleServerMessage(msg);
-          }
-          for (const [guestId, conn] of this.guestConns) {
-            if (excludeId && guestId === excludeId) continue;
-            if (conn.open) {
-              try {
-                conn.send(msg);
-              } catch {
-                // Ignore closed channel write
+          },
+          broadcast: (msg, excludeId) => {
+            if (excludeId !== this.selfId) {
+              this.handleServerMessage(msg);
+            }
+            for (const [guestId, conn] of this.guestConns) {
+              if (excludeId && guestId === excludeId) continue;
+              if (conn.open) {
+                try {
+                  conn.send(msg);
+                } catch {
+                  // Ignore closed channel write
+                }
               }
             }
-          }
+          },
         },
-      });
+        Date.now(),
+        gameMode
+      );
 
       this.hostRoom = hostRoom;
       hostRoom.addPlayer(id, name, colorId, true);
@@ -342,10 +359,10 @@ export class ShipNetworkClient {
         this.cleanupPeerOnly();
 
         if (errType === 'unavailable-id' && attempt < 4) {
-          this.tryCreatePeerHost(epoch, generateRoomCode(), name, colorId, attempt + 1);
+          this.tryCreatePeerHost(epoch, generateRoomCode(), name, colorId, attempt + 1, gameMode);
           return;
         }
-        this.fallbackCreateViaWs(epoch, name, colorId, code);
+        this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode);
       }
     });
   }
@@ -478,11 +495,12 @@ export class ShipNetworkClient {
     epoch: number,
     name: string,
     colorId: string,
-    preferredCode?: string
+    preferredCode?: string,
+    gameMode: GameMode = 'classic'
   ): void {
     if (epoch !== this.sessionEpoch) return;
     this.mode = 'ws';
-    this.pendingWsAction = { type: 'create_room', name, colorId, preferredCode };
+    this.pendingWsAction = { type: 'create_room', name, colorId, preferredCode, gameMode };
     this.openFallbackWs(
       epoch,
       'Không thể kết nối máy chủ P2P. Vui lòng kiểm tra kết nối mạng và thử lại.'
@@ -727,8 +745,24 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'cast_vote', targetId });
   }
 
-  sendRestartMatch(): void {
-    this.sendCommand({ type: 'restart_match' });
+  sendRestartMatch(gameMode?: GameMode): void {
+    this.sendCommand({ type: 'restart_match', gameMode });
+  }
+
+  sendCraftItem(itemType: ItemType): void {
+    this.sendCommand({ type: 'craft_item', itemType });
+  }
+
+  sendUseItem(itemId: string): void {
+    this.sendCommand({ type: 'use_item', itemId });
+  }
+
+  sendRepairItem(itemId: string): void {
+    this.sendCommand({ type: 'repair_item', itemId });
+  }
+
+  sendDropItem(itemId: string): void {
+    this.sendCommand({ type: 'drop_item', itemId });
   }
 
   updateProfile(name: string, colorId: string): void {
@@ -762,6 +796,7 @@ export class ShipNetworkClient {
           fellowImpostorIds: msg.fellowImpostorIds,
           killCooldownUntil: msg.killCooldownUntil,
           isHost: msg.isHost,
+          gameMode: msg.gameMode,
         });
         if (this.mode === 'ws') {
           for (const p of msg.players) {
@@ -862,6 +897,13 @@ export class ShipNetworkClient {
           playerId: msg.playerId,
           vitals: msg.vitals,
           respawned: msg.respawned,
+        });
+        break;
+
+      case 'player_inventory':
+        this.cb.onPlayerInventory?.({
+          playerId: msg.playerId,
+          inventory: msg.inventory,
         });
         break;
 

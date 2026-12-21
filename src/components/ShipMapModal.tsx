@@ -45,9 +45,13 @@ export function ShipMapModal({
   const brokenByRoom: Map<RoomId, ActiveRepairTask[]> = repairRound
     ? getBrokenTasksByRoom(repairRound)
     : new Map<RoomId, ActiveRepairTask[]>();
-  const revealedNestRooms = new Set<RoomId>(
-    (hazards?.outbreak?.nests ?? []).filter((n) => n.revealed).map((n) => n.roomId)
-  );
+  const revealedNestLevelByRoom = new Map<RoomId, number>();
+  for (const n of hazards?.outbreak?.nests ?? []) {
+    if (!n.revealed) continue;
+    const prev = revealedNestLevelByRoom.get(n.roomId) ?? 0;
+    const lv = n.level ?? 1;
+    if (lv > prev) revealedNestLevelByRoom.set(n.roomId, lv);
+  }
 
   return (
     <div
@@ -92,16 +96,17 @@ export function ShipMapModal({
         </div>
 
         <div className="flex-1 overflow-auto p-3 sm:p-5">
-          <div className="relative mx-auto aspect-[4440/3620] w-full max-w-[920px] rounded-lg border border-slate-700/70 bg-[#070d18]">
+          <div className="relative mx-auto aspect-[5240/4280] w-full max-w-[920px] rounded-lg border border-slate-700/70 bg-[#070d18]">
             <svg
               viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
               className="block h-full w-full"
               role="img"
               aria-label="Sơ đồ 24 phòng tàu vũ trụ K-8"
             >
-              {/* Outer hull shape (expanded 24-room ship) */}
+              {/* Outer hull shape (expanded 24-room ship, scaled 1.18x) */}
               <path
                 d="M290 220 L1060 120 L3180 120 L3480 320 L4080 350 L4140 860 L4160 1000 Q4320 1450 4160 1900 L4140 2040 L4080 3440 L3440 3460 L3340 3460 L3200 3480 L1060 3480 L900 3200 L290 3180 L280 2680 L180 2060 L100 1940 L100 960 L180 840 Z"
+                transform="scale(1.18)"
                 fill="#111b2b"
                 stroke="#334155"
                 strokeWidth="14"
@@ -122,7 +127,8 @@ export function ShipMapModal({
                 const brokenList = brokenByRoom.get(r.id) ?? [];
                 const brokenTask = brokenList[0];
                 const hasFault = brokenList.length > 0;
-                const hasNest = revealedNestRooms.has(r.id);
+                const nestLevel = revealedNestLevelByRoom.get(r.id);
+                const hasNest = Boolean(nestLevel);
                 const faultShort =
                   brokenList.length > 1
                     ? `${brokenList.length} lỗi cần sửa`
@@ -180,7 +186,7 @@ export function ShipMapModal({
                       style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
                     >
                       {hasNest
-                        ? '☣ Ổ VIRUS!'
+                        ? `☣ Ổ Lv.${nestLevel}!`
                         : hasFault
                         ? `⚠ ${faultShort}`
                         : isHere

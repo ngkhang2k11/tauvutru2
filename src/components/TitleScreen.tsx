@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { SUIT_COLORS } from '../shared/types';
+import { SUIT_COLORS, type GameMode } from '../shared/types';
 import { normalizeRoomCode } from '../shared/physics';
 
 interface TitleScreenProps {
@@ -8,9 +8,15 @@ interface TitleScreenProps {
   initialRoomCode: string;
   errorMessage: string | null;
   connecting: boolean;
-  onCreateRoom: (name: string, colorId: string) => void;
+  onCreateRoom: (name: string, colorId: string, gameMode: GameMode) => void;
   onJoinRoom: (roomCode: string, name: string, colorId: string) => void;
 }
+
+const GAME_MODE_OPTIONS: { id: GameMode; label: string; desc: string; accent: string }[] = [
+  { id: 'classic', label: 'Cổ điển', desc: 'Có sát nhân ẩn nấp', accent: 'border-sky-400 bg-sky-500/20 text-white' },
+  { id: 'survival', label: 'Cầm cự', desc: 'Không có sát nhân · Sống sót', accent: 'border-emerald-400 bg-emerald-500/20 text-white' },
+  { id: 'zombie', label: 'Đại dịch', desc: '14 người · 3p chuẩn bị', accent: 'border-lime-400 bg-lime-500/20 text-white' },
+];
 
 export function TitleScreen({
   initialName,
@@ -23,12 +29,13 @@ export function TitleScreen({
 }: TitleScreenProps) {
   const [name, setName] = useState(initialName);
   const [colorId, setColorId] = useState(initialColorId);
+  const [gameMode, setGameMode] = useState<GameMode>('classic');
   const [mode, setMode] = useState<'main' | 'join'>(initialRoomCode ? 'join' : 'main');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
 
   const handleCreate = (e?: FormEvent) => {
     e?.preventDefault();
-    onCreateRoom(name, colorId);
+    onCreateRoom(name, colorId, gameMode);
   };
 
   const handleJoin = (e: FormEvent) => {
@@ -106,6 +113,34 @@ export function TitleScreen({
                 })}
               </div>
             </div>
+
+            {mode === 'main' && (
+              <div>
+                <span className="block text-xs font-medium text-slate-300">Chế độ chơi</span>
+                <div className="mt-2 grid grid-cols-3 gap-1.5">
+                  {GAME_MODE_OPTIONS.map((opt) => {
+                    const selected = gameMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`mode-${opt.id}`}
+                        aria-pressed={selected}
+                        onClick={() => setGameMode(opt.id)}
+                        className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                          selected
+                            ? opt.accent
+                            : 'border-slate-700/80 bg-[#0b1320]/80 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <span className="text-xs font-bold leading-tight">{opt.label}</span>
+                        <span className="mt-0.5 text-[10px] leading-tight text-slate-300/85">{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {errorMessage && (
               <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">

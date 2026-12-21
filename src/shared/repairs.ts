@@ -1,9 +1,10 @@
-import type {
-  ActiveRepairTask,
-  RepairRoundState,
-  RepairStationDef,
-  RepairTaskType,
-  RoomId,
+import {
+  SHIP_SCALE,
+  type ActiveRepairTask,
+  type RepairRoundState,
+  type RepairStationDef,
+  type RepairTaskType,
+  type RoomId,
 } from './types';
 
 export const DEFAULT_ROUND_DURATION_SEC = 180;
@@ -93,7 +94,7 @@ export const FAULT_TYPE_META: Record<
 
 // 3–4 repair hotspots inside EVERY ONE of the 24 rooms (81 total stations!).
 // Every coordinate sits inside clear walkable floor space verified by unit tests.
-export const REPAIR_STATIONS: RepairStationDef[] = [
+const BASE_REPAIR_STATIONS: RepairStationDef[] = [
   // Động cơ phụ 1 (x 340..840, y 260..660) — 3 stations
   { id: 'rep_aux1_a', roomId: 'aux_engine_1', label: 'Hộp điều tốc A', x: 680, y: 375, defaultType: 'breakers', allowedTypes: ['breakers', 'wires', 'fuse'] },
   { id: 'rep_aux1_b', roomId: 'aux_engine_1', label: 'Van áp suất ĐC1', x: 585, y: 460, defaultType: 'valves', allowedTypes: ['valves', 'frequency', 'weld'] },
@@ -222,6 +223,12 @@ export const REPAIR_STATIONS: RepairStationDef[] = [
   { id: 'rep_ref_b', roomId: 'ore_refinery', label: 'Đường ống dầu động cơ', x: 3765, y: 3295, defaultType: 'valves', allowedTypes: ['valves', 'weld', 'frequency'] },
   { id: 'rep_ref_c', roomId: 'ore_refinery', label: 'Cảm biến tách tinh thể', x: 3695, y: 3220, defaultType: 'frequency', allowedTypes: ['frequency', 'memory', 'sequence'] },
 ];
+
+export const REPAIR_STATIONS: RepairStationDef[] = BASE_REPAIR_STATIONS.map((s) => ({
+  ...s,
+  x: Math.round(s.x * SHIP_SCALE),
+  y: Math.round(s.y * SHIP_SCALE),
+}));
 
 export const REPAIR_STATION_MAP = new Map<string, RepairStationDef>(
   REPAIR_STATIONS.map((s) => [s.id, s])

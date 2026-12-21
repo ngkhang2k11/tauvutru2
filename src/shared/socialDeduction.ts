@@ -5,8 +5,10 @@ import type {
   DoorLockEntry,
   EjectionResult,
   EmergencySabotageState,
+  GameMode,
   MatchEndState,
   MeetingState,
+  OutbreakState,
   PlayerRole,
   PlayerState,
   RoomId,
@@ -53,16 +55,22 @@ export function assignRoles(
   playerIds: string[],
   rng: () => number = Math.random,
   humanIds?: ReadonlySet<string>,
-  humanWeight = HUMAN_IMPOSTOR_WEIGHT
+  humanWeight = HUMAN_IMPOSTOR_WEIGHT,
+  gameMode: GameMode = 'classic'
 ): Map<string, PlayerRole> {
   const roles = new Map<string, PlayerRole>();
   const shuffled = shuffleWithRng(playerIds, rng);
-  const impostorCount = chooseImpostorCount(shuffled.length);
 
   for (const id of shuffled) {
     roles.set(id, 'crew');
   }
 
+  // Survival & Zombie modes are pure co-op — ZERO impostors!
+  if (gameMode === 'survival' || gameMode === 'zombie') {
+    return roles;
+  }
+
+  const impostorCount = chooseImpostorCount(shuffled.length);
   const pool = [...shuffled];
   const safeHumanWeight = Math.max(1, humanWeight);
   for (let picked = 0; picked < impostorCount && pool.length > 0; picked++) {
@@ -409,9 +417,40 @@ export function evaluateMatchWinner(
   players: Iterable<PlayerState>,
   roles: Map<string, PlayerRole>,
   emergencyExpired: boolean,
-  now: number
+  now: number,
+  gameMode: GameMode = 'classic',
+  outbreak?: OutbreakState
 ): MatchEndState | null {
   const { totalImpostors, livingImpostors, livingCrew } = countLivingByRole(players, roles);
+
+  if (gameMode === 'zombie') {
+    const allPlayers = [...players];
+    const livingTotal = allPlayers.filter((p) => !p.isDead).length;
+    if (allPlayers.length > 0 && livingTotal === 0) {
+      return {
+        winner: 'zombies',
+        reason: 'zombie_wiped',
+        impostorIds: [],
+        impostorNames: [],
+        endedAt: now,
+      };
+    }
+    if (outbreak?.started && outbreak.nests.length === 0 && outbreak.zombies.length === 0) {
+      return {
+        winner: 'crew',
+        reason: 'zombies_eradicated',
+        impostorIds: [],
+        impostorNames: [],
+        endedAt: now,
+      };
+    }
+    return null;
+  }
+
+  if (gameMode === 'survival') {
+    return null;
+  }
+
   if (totalImpostors === 0) return null;
 
   const impostorIds: string[] = [];
@@ -468,6 +507,7 @@ export function buildPublicSocialState(
     matchEnd: MatchEndState | null;
     rosterLocked?: boolean;
     rosterLockAt?: number;
+    gameMode?: GameMode;
   },
   players: Iterable<PlayerState>,
   roles: Map<string, PlayerRole>,
@@ -493,5 +533,6 @@ export function buildPublicSocialState(
     killCooldowns: recipientKillCooldowns,
     ...(typeof raw.rosterLocked === 'boolean' ? { rosterLocked: raw.rosterLocked } : {}),
     ...(typeof raw.rosterLockAt === 'number' ? { rosterLockAt: raw.rosterLockAt } : {}),
+    ...(raw.gameMode ? { gameMode: raw.gameMode } : {}),
   };
 }

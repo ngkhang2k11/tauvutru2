@@ -1,6 +1,6 @@
-import type { PlayerRole, PlayerState, RoomId } from './types';
+import { SHIP_SCALE, type PlayerRole, type PlayerState, type RoomId } from './types';
 
-export const VENT_INTERACT_RANGE = 115;
+export const VENT_INTERACT_RANGE = 125;
 export const VENT_COOLDOWN_MS = 1000;
 
 export interface VentNode {
@@ -12,7 +12,7 @@ export interface VentNode {
   connections: string[];
 }
 
-export const VENTS: VentNode[] = [
+const BASE_VENTS: VentNode[] = [
   // --- STERN / WEST ENGINE LOOP ---
   {
     id: 'vent_aux1',
@@ -192,6 +192,12 @@ export const VENTS: VentNode[] = [
     connections: ['vent_comms', 'vent_supply'],
   },
 ];
+
+export const VENTS: VentNode[] = BASE_VENTS.map((v) => ({
+  ...v,
+  x: Math.round(v.x * SHIP_SCALE),
+  y: Math.round(v.y * SHIP_SCALE),
+}));
 
 export const VENT_MAP = new Map<string, VentNode>(VENTS.map((v) => [v.id, v]));
 export const VENT_BY_ROOM = new Map<RoomId, VentNode>(VENTS.map((v) => [v.roomId, v]));

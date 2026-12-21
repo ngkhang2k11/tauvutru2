@@ -164,7 +164,12 @@ export function moveWithCollision(
 /**
  * Clamps arbitrary incoming coordinates (e.g. from network) into valid ship space.
  */
-export function clampToWalkable(x: number, y: number, fallbackX = 2150, fallbackY = 1450): { x: number; y: number } {
+export function clampToWalkable(
+  x: number,
+  y: number,
+  fallbackX = Math.round(2150 * 1.18),
+  fallbackY = Math.round(1450 * 1.18)
+): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return { x: fallbackX, y: fallbackY };
   }

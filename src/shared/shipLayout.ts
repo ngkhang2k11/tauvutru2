@@ -1,7 +1,9 @@
-import type { CorridorDef, DoorwayDef, RoomDef, RoomId, ShipProp } from './types';
+import { SHIP_SCALE, type CorridorDef, type DoorwayDef, type RoomDef, type RoomId, type ShipProp } from './types';
+
+const S = (n: number) => Math.round(n * SHIP_SCALE);
 
 /**
- * Single source of truth for Tàu Viễn Chinh K-8 (4440 x 3620).
+ * Single source of truth for Tàu Viễn Chinh K-8 (5240 x 4280 — scaled 1.18x).
  * Ship faces RIGHT (+X = Bow/Helm, -X = Stern/Main Engine).
  *
  * Doorway rules:
@@ -9,7 +11,7 @@ import type { CorridorDef, DoorwayDef, RoomDef, RoomId, ShipProp } from './types
  * - All other 23 rooms: EXACTLY 1 doorway each
  */
 
-export const ROOMS: RoomDef[] = [
+const BASE_ROOMS: RoomDef[] = [
   // --- STERN (WEST) ---
   {
     id: 'aux_engine_1',
@@ -434,7 +436,7 @@ export const ROOMS: RoomDef[] = [
   },
 ];
 
-export const CORRIDORS: CorridorDef[] = [
+const BASE_CORRIDORS: CorridorDef[] = [
   // Horizontal main spines
   { id: 'north_corridor', x: 940, y: 720, w: 2420, h: 160, label: 'Hành lang Bắc' },
   { id: 'center_spine', x: 800, y: 1370, w: 2660, h: 160, label: 'Hành lang Trung tâm' },
@@ -451,7 +453,7 @@ export const CORRIDORS: CorridorDef[] = [
 // STRICT DOORWAY LAYOUT:
 // - Phòng khách (lounge): 4 doorways (North, South, West, East)
 // - All other 23 rooms: EXACTLY 1 doorway each
-export const DOORWAYS: DoorwayDef[] = [
+const BASE_DOORWAYS: DoorwayDef[] = [
   // Stern (3 rooms -> 1 door each)
   { id: 'door_aux1_e', roomId: 'aux_engine_1', x: 820, y: 400, w: 140, h: 120, orientation: 'h' },
   { id: 'door_main_e', roomId: 'main_engine', x: 800, y: 1390, w: 160, h: 120, orientation: 'h' },
@@ -499,7 +501,7 @@ export const DOORWAYS: DoorwayDef[] = [
 
 // Detailed furniture & stations inside all 24 rooms.
 // Every single doorway has generous clear walking lanes!
-export const PROPS: ShipProp[] = [
+const BASE_PROPS: ShipProp[] = [
   // Động cơ phụ 1
   { id: 'p_aux1_t1', kind: 'aux_turbine', x: 390, y: 310, w: 155, h: 120, solid: true },
   { id: 'p_aux1_t2', kind: 'aux_turbine', x: 390, y: 495, w: 155, h: 120, solid: true },
@@ -663,7 +665,7 @@ export const PROPS: ShipProp[] = [
   { id: 'p_ref_cr', kind: 'cargo_crate', x: 3530, y: 3048, w: 100, h: 50, solid: true },
 ];
 
-export const SPAWN_POINTS: { x: number; y: number }[] = [
+const BASE_SPAWN_POINTS: { x: number; y: number }[] = [
   { x: 2150, y: 1450 },
   { x: 2070, y: 1420 },
   { x: 2230, y: 1420 },
@@ -681,6 +683,45 @@ export const SPAWN_POINTS: { x: number; y: number }[] = [
   { x: 2390, y: 1450 },
   { x: 2150, y: 1455 },
 ];
+
+export const ROOMS: RoomDef[] = BASE_ROOMS.map((r) => ({
+  ...r,
+  x: S(r.x),
+  y: S(r.y),
+  w: S(r.w),
+  h: S(r.h),
+  waypointX: S(r.waypointX),
+  waypointY: S(r.waypointY),
+}));
+
+export const CORRIDORS: CorridorDef[] = BASE_CORRIDORS.map((c) => ({
+  ...c,
+  x: S(c.x),
+  y: S(c.y),
+  w: S(c.w),
+  h: S(c.h),
+}));
+
+export const DOORWAYS: DoorwayDef[] = BASE_DOORWAYS.map((d) => ({
+  ...d,
+  x: S(d.x),
+  y: S(d.y),
+  w: S(d.w),
+  h: S(d.h),
+}));
+
+export const PROPS: ShipProp[] = BASE_PROPS.map((p) => ({
+  ...p,
+  x: S(p.x),
+  y: S(p.y),
+  w: S(p.w),
+  h: S(p.h),
+}));
+
+export const SPAWN_POINTS: { x: number; y: number }[] = BASE_SPAWN_POINTS.map((sp) => ({
+  x: S(sp.x),
+  y: S(sp.y),
+}));
 
 export const ROOM_MAP = new Map<RoomId, RoomDef>(ROOMS.map((r) => [r.id, r]));
 

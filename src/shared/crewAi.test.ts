@@ -2,19 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   MIN_CREW_WITH_BOTS,
+  ZOMBIE_MIN_CREW_WITH_BOTS,
   createBotBrain,
   findShipPath,
+  getTargetCrewCount,
   howManyBotsShouldYield,
   howManyBotsToAdd,
+  pickBalancedSpecialty,
   pickBotIdentity,
   tickBotMeetingVotes,
   tickCrewBots,
 } from './crewAi';
+import { addOrRefillInventoryItem } from './inventory';
 import { isPositionClear } from './physics';
 import { createRepairRound, createSeededRng } from './repairs';
-import { createInitialHazards, createInitialVitals } from './shipHazards';
+import {
+  ZOMBIE_INITIAL_NEST_LEVEL,
+  createInitialHazards,
+  createInitialVitals,
+  spawnZombieOutbreakNest,
+} from './shipHazards';
 import { getRoomById } from './shipLayout';
-import type { MeetingState, PlayerRole, PlayerState } from './types';
+import { getVentById } from './vents';
+import type { MeetingState, PlayerRole, PlayerState, RoomId } from './types';
 
 function makePlayer(id: string, name: string, colorId: string, x: number, y: number, isBot: boolean): PlayerState {
   return {
@@ -155,7 +165,8 @@ test('createBotBrain with immediateThink disperses bots right after voting ends'
 
 test('impostor AI trapped in a locked room emits vent_travel', () => {
   const now = 60000;
-  const imp = makePlayer('imp1', 'Minh', 'coral', 1920, 1230, true);
+  const diningVent = getVentById('vent_dining')!;
+  const imp = makePlayer('imp1', 'Minh', 'coral', diningVent.x, diningVent.y, true);
   imp.roomId = 'dining';
   const players = new Map<string, PlayerState>([['imp1', imp]]);
   const brains = new Map([
@@ -224,4 +235,226 @@ test('crew AI gathers raw resources from supply_dock / asteroid_collector and re
   assert.equal(brains2.get('b2')!.goalKind, 'mission');
   assert.equal(brains2.get('b2')!.targetRoomId, 'ore_refinery');
 });
+
+test('zombie mode AI prepares gear during prep and targets highest-level nest during outbreak', () => {
+  const now = 100000;
+  const lounge = getRoomById('lounge')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 1, rng: createSeededRng(1) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+  const zombieCtx = {
+    roles: new Map<string, PlayerRole>([['b1', 'crew']]),
+    deadBodies: [],
+    doorLocks: {},
+    closedRooms: new Set<RoomId>(),
+    emergency: null,
+    emergencyCooldownUntil: 0,
+    killCooldowns: new Map(),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+    gameMode: 'zombie' as const,
+  };
+
+  // During 3-min prep with refined resources -> bot crafts a weapon (laser_rifle or plasma_sprayer)
+  const bot1 = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true);
+  bot1.inventory = [];
+  const brains1 = new Map([['b1', createBotBrain('b1', bot1.x, bot1.y, now, createSeededRng(2), true)]]);
+  let hzPrep = createInitialHazards(now, 'zombie');
+  hzPrep = {
+    ...hzPrep,
+    ammoCount: 6,
+    resources: { rawOre: 2, crystals: 3, engineOil: 2, supplyCrates: 2, rations: 2, medkits: 2 },
+  };
+  const prepActions = tickCrewBots(brains1, new Map([['b1', bot1]]), noRepairs, hzPrep, now, 0.14, createSeededRng(3), zombieCtx);
+  assert.ok(
+    prepActions.some((a) => a.type === 'craft_item' && (a.itemType === 'laser_rifle' || a.itemType === 'plasma_sprayer')),
+    'Expected zombie prep bot to craft an anti-zombie weapon'
+  );
+
+  // During active outbreak with Lv.2 and Lv.8 nests while armed -> bot prioritizes highest-level nest (Lv.8)
+  const armedBot = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true);
+  armedBot.inventory = addOrRefillInventoryItem([], 'laser_rifle', now).inventory;
+  const brains2 = new Map([['b1', createBotBrain('b1', armedBot.x, armedBot.y, now, createSeededRng(4), true)]]);
+  let hzOutbreak = spawnZombieOutbreakNest(hzPrep, now, 2, { rng: createSeededRng(5), revealed: true }).state;
+  const bigSpawn = spawnZombieOutbreakNest(hzOutbreak, now, 8, { rng: createSeededRng(9), revealed: true });
+  hzOutbreak = bigSpawn.state;
+  assert.ok(ZOMBIE_INITIAL_NEST_LEVEL === 5 && bigSpawn.spawnedNest);
+
+  tickCrewBots(brains2, new Map([['b1', armedBot]]), noRepairs, hzOutbreak, now, 0.14, createSeededRng(6), zombieCtx);
+  assert.equal(brains2.get('b1')!.goalKind, 'spray_nest');
+  assert.equal(brains2.get('b1')!.targetId, bigSpawn.spawnedNest.id);
+});
+
+test('zombie mode targets 14 players and spreads bots without dogpiling asteroid_collector', () => {
+  assert.equal(ZOMBIE_MIN_CREW_WITH_BOTS, 14);
+  assert.equal(getTargetCrewCount('zombie'), 14);
+  assert.equal(getTargetCrewCount('classic'), 12);
+  assert.equal(howManyBotsToAdd(1, 0, getTargetCrewCount('zombie')), 13);
+  assert.equal(howManyBotsShouldYield(1, 13, getTargetCrewCount('zombie')), 1);
+
+  const now = 200000;
+  const lounge = getRoomById('lounge')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 1, rng: createSeededRng(1) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+  const hzEmpty = createInitialHazards(now, 'zombie');
+  const players = new Map<string, PlayerState>();
+  const brains = new Map();
+  const roles = new Map<string, PlayerRole>();
+  for (let i = 0; i < 10; i++) {
+    const id = `b${i}`;
+    players.set(id, makePlayer(id, `Bot${i}`, 'sky', lounge.waypointX + (i % 5) * 12, lounge.waypointY, true));
+    brains.set(id, createBotBrain(id, lounge.waypointX, lounge.waypointY, now, createSeededRng(10 + i), true, pickBalancedSpecialty(i)));
+    roles.set(id, 'crew');
+  }
+
+  tickCrewBots(brains, players, noRepairs, hzEmpty, now, 0.14, createSeededRng(7), {
+    roles,
+    deadBodies: [],
+    doorLocks: {},
+    closedRooms: new Set<RoomId>(),
+    emergency: null,
+    emergencyCooldownUntil: 0,
+    killCooldowns: new Map(),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+    gameMode: 'zombie',
+  });
+
+  let asteroidCount = 0;
+  const distinctRooms = new Set<string>();
+  for (const b of brains.values()) {
+    if (b.targetRoomId === 'asteroid_collector') asteroidCount++;
+    if (b.targetRoomId) distinctRooms.add(b.targetRoomId);
+  }
+  assert.ok(asteroidCount <= 2, `Too many bots dogpiled asteroid_collector: ${asteroidCount}`);
+  assert.ok(distinctRooms.size >= 4, `Bots should spread across at least 4 rooms, got ${distinctRooms.size}`);
+});
+
+test('bots drop non-essential missions to repair broken stations when repair timer is critical', () => {
+  const now = 300000;
+  const lounge = getRoomById('lounge')!;
+  const players = new Map<string, PlayerState>([
+    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true)],
+  ]);
+  const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(1), true, 'defense');
+  // Simulate bot currently doing a gathering mission
+  brain.goalKind = 'mission';
+  brain.targetRoomId = 'asteroid_collector';
+  brain.targetId = 'mis_asteroid_collector';
+  const brains = new Map([['b1', brain]]);
+
+  // Active repair round with only 20 seconds left!
+  const urgentRepairs = {
+    ...createRepairRound(now - 220000, { roundNumber: 1, count: 2, rng: createSeededRng(5) }),
+    endsAt: now + 20_000,
+    status: 'active' as const,
+  };
+  const hz = createInitialHazards(now, 'zombie');
+  tickCrewBots(brains, players, urgentRepairs, hz, now, 0.14, createSeededRng(2), {
+    roles: new Map<string, PlayerRole>([['b1', 'crew']]),
+    deadBodies: [],
+    doorLocks: {},
+    closedRooms: new Set<RoomId>(),
+    emergency: null,
+    emergencyCooldownUntil: 0,
+    killCooldowns: new Map(),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+    gameMode: 'zombie',
+  });
+
+  assert.equal(brain.goalKind, 'repair');
+  assert.ok(brain.targetId && urgentRepairs.tasks.some((t) => t.stationId === brain.targetId));
+});
+
+test('bots never report dead bodies in zombie or survival modes', () => {
+  const lounge = getRoomById('lounge')!;
+  const now = 50_000;
+  const players = new Map<string, PlayerState>([
+    ['b1', makePlayer('b1', 'Bot 1', 'cyan', lounge.waypointX, lounge.waypointY, true)],
+  ]);
+  const deadBody = {
+    id: 'body_1',
+    victimId: 'victim_1',
+    victimName: 'Nạn nhân',
+    colorId: 'rose',
+    x: lounge.waypointX + 12,
+    y: lounge.waypointY,
+    roomId: 'lounge' as RoomId,
+    killedAt: now - 2000,
+  };
+  const repairs = createRepairRound(now, { roundNumber: 1, count: 0, rng: createSeededRng(1) });
+  for (const mode of ['zombie', 'survival'] as const) {
+    const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now - 5000, createSeededRng(1), true, 'support');
+    brain.nextThinkAt = 0;
+    const hz = createInitialHazards(now, mode);
+    const actions = tickCrewBots(
+      new Map([['b1', brain]]),
+      players,
+      repairs,
+      hz,
+      now,
+      0.14,
+      createSeededRng(1),
+      {
+        roles: new Map<string, PlayerRole>([['b1', 'crew']]),
+        deadBodies: [deadBody],
+        doorLocks: {},
+        closedRooms: new Set<RoomId>(),
+        emergency: null,
+        emergencyCooldownUntil: 0,
+        killCooldowns: new Map(),
+        lastVentAt: new Map(),
+        meeting: null,
+        matchEnded: false,
+        gameMode: mode,
+      }
+    );
+    assert.equal(actions.some((a) => a.type === 'report_body'), false);
+  }
+});
+
+test('bots prioritize ore_refinery or asteroid_collector when ship suffers powerOutage with no engineOil', () => {
+  const lounge = getRoomById('lounge')!;
+  const now = 60_000;
+  const players = new Map<string, PlayerState>([
+    ['b1', makePlayer('b1', 'Bot 1', 'cyan', lounge.waypointX, lounge.waypointY, true)],
+  ]);
+  const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now - 5000, createSeededRng(3), true, 'support');
+  brain.nextThinkAt = 0;
+  const repairs = { ...createRepairRound(now, { roundNumber: 1, count: 0, rng: createSeededRng(1) }), status: 'completed' as const };
+  const hz = {
+    ...createInitialHazards(now, 'survival'),
+    powerLevel: 0,
+    powerOutage: true,
+    resources: { rawOre: 2, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 },
+  };
+  tickCrewBots(new Map([['b1', brain]]), players, repairs, hz, now, 0.14, createSeededRng(3), {
+    roles: new Map<string, PlayerRole>([['b1', 'crew']]),
+    deadBodies: [],
+    doorLocks: {},
+    closedRooms: new Set<RoomId>(),
+    emergency: null,
+    emergencyCooldownUntil: 0,
+    killCooldowns: new Map(),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+    gameMode: 'survival',
+  });
+  assert.equal(brain.goalKind, 'mission');
+  assert.equal(brain.targetRoomId, 'ore_refinery');
+});
+
+
+
+
 

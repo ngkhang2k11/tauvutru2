@@ -253,3 +253,54 @@ test('roster lock constant is 5 minutes and public social state exposes rosterLo
   assert.equal(pub.rosterLockAt, 123456);
 });
 
+import { createInitialHazards, spawnZombieOutbreakNest } from './shipHazards';
+
+test('survival and zombie modes assign zero impostors and evaluate zombie win/loss properly', () => {
+  const ids = Array.from({ length: 8 }, (_, i) => `p${i}`);
+  const survivalRoles = assignRoles(ids, createSeededRng(1), undefined, undefined, 'survival');
+  const zombieRoles = assignRoles(ids, createSeededRng(2), undefined, undefined, 'zombie');
+  assert.equal([...survivalRoles.values()].filter((r) => r === 'impostor').length, 0);
+  assert.equal([...zombieRoles.values()].filter((r) => r === 'impostor').length, 0);
+
+  // Survival mode never ends with impostors_eliminated even when 0 impostors exist
+  const players = [makePlayer('p0', 'An', 0, 0, false), makePlayer('p1', 'Bình', 0, 0, false)];
+  const zRoles = new Map<string, PlayerRole>([
+    ['p0', 'crew'],
+    ['p1', 'crew'],
+  ]);
+  assert.equal(
+    evaluateMatchWinner(players, zRoles, false, 1000, 'survival'),
+    null
+  );
+
+  // Zombie mode: ongoing during prep & while nests/zombies exist
+  const hzPrep = createInitialHazards(1000, 'zombie');
+  assert.equal(
+    evaluateMatchWinner(players, zRoles, false, 2000, 'zombie', hzPrep.outbreak),
+    null
+  );
+
+  // Active outbreak with living crew -> ongoing
+  const hzActive = spawnZombieOutbreakNest(hzPrep, 2000, 5, { rng: createSeededRng(3) }).state;
+  assert.equal(
+    evaluateMatchWinner(players, zRoles, false, 3000, 'zombie', hzActive.outbreak),
+    null
+  );
+
+  // Active outbreak cleared (started=true, 0 nests, 0 zombies) -> crew wins!
+  const hzCleared = {
+    ...hzActive,
+    outbreak: { ...hzActive.outbreak, active: false, started: true, nests: [], zombies: [] },
+  };
+  const win = evaluateMatchWinner(players, zRoles, false, 4000, 'zombie', hzCleared.outbreak);
+  assert.equal(win?.winner, 'crew');
+  assert.equal(win?.reason, 'zombies_eradicated');
+
+  // All players dead in zombie mode -> zombies win!
+  const allDead = players.map((p) => ({ ...p, isDead: true }));
+  const loss = evaluateMatchWinner(allDead, zRoles, false, 5000, 'zombie', hzActive.outbreak);
+  assert.equal(loss?.winner, 'zombies');
+  assert.equal(loss?.reason, 'zombie_wiped');
+});
+
+

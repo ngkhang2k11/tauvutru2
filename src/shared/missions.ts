@@ -1,6 +1,6 @@
-import type { RoomMissionDef } from './types';
+import { SHIP_SCALE, type RoomMissionDef } from './types';
 
-export const MISSION_INTERACT_RADIUS = 105;
+export const MISSION_INTERACT_RADIUS = 115;
 
 /**
  * Infinite, repeatable survival & crew missions across all 24 rooms.
@@ -8,7 +8,7 @@ export const MISSION_INTERACT_RADIUS = 105;
  * ALL start at 0 — players & AI gather them at asteroid_collector / supply_dock /
  * ore_refinery / hydroponics before using downstream stations.
  */
-export const ROOM_MISSIONS: RoomMissionDef[] = [
+const BASE_ROOM_MISSIONS: RoomMissionDef[] = [
   {
     id: 'mis_dining_cook',
     roomId: 'dining',
@@ -324,6 +324,12 @@ export const ROOM_MISSIONS: RoomMissionDef[] = [
     cooldownSec: 0,
   },
 ];
+
+export const ROOM_MISSIONS: RoomMissionDef[] = BASE_ROOM_MISSIONS.map((m) => ({
+  ...m,
+  x: Math.round(m.x * SHIP_SCALE),
+  y: Math.round(m.y * SHIP_SCALE),
+}));
 
 export const ROOM_MISSION_MAP = new Map<string, RoomMissionDef>(
   ROOM_MISSIONS.map((m) => [m.id, m])

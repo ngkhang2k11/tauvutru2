@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DefeatModal } from './components/DefeatModal';
 import { DoorControlModal } from './components/DoorControlModal';
 import { GameHud } from './components/GameHud';
+import { InventoryModal } from './components/InventoryModal';
 import { MatchEndModal } from './components/MatchEndModal';
 import { MeetingModal } from './components/MeetingModal';
 import { MissionModal } from './components/MissionModal';
@@ -22,7 +23,10 @@ import { getVentById } from './shared/vents';
 import type {
   ChatMessage,
   EmoteId,
+  GameMode,
   GamePhase,
+  InventoryItem,
+  ItemType,
   PlayerRole,
   PlayerVitals,
   RepairRoundState,
@@ -51,9 +55,12 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [mapOpen, setMapOpen] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
   const [ventPanelOpen, setVentPanelOpen] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [gameMode, setGameMode] = useState<GameMode>('classic');
+  const [inventory, setInventory] = useState<InventoryItem[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [repairRound, setRepairRound] = useState<RepairRoundState | null>(null);
   const [hazards, setHazards] = useState<ShipHazardState | null>(null);
@@ -132,6 +139,7 @@ export default function App() {
         engineRef.current?.setPhase('title');
         setPhase('title');
         setMapOpen(false);
+        setInventoryOpen(false);
         setDoorPanelOpen(false);
         setVentPanelOpen(false);
         setActiveRepairStationId(null);
@@ -141,6 +149,8 @@ export default function App() {
         setSocialState(null);
         setSelfRole('crew');
         setFellowImpostorIds([]);
+        setGameMode('classic');
+        setInventory([]);
         setRoomCode('');
         setChatMessages([]);
       },
@@ -154,11 +164,14 @@ export default function App() {
         social,
         role,
         fellowImpostorIds: fellowIds,
+        gameMode: joinedMode,
       }) => {
+        const resolvedMode: GameMode = joinedMode ?? social?.gameMode ?? 'classic';
         setConnecting(false);
         setErrorMessage(null);
         setRoomCode(joinedCode);
         setSelfId(myId);
+        setGameMode(resolvedMode);
         setChatMessages(chat);
         setRepairRound(repairs);
         setHazards(nextHazards);
@@ -167,12 +180,15 @@ export default function App() {
         setFellowImpostorIds(fellowIds ?? []);
         const me = players.find((p) => p.id === myId);
         setSelfVitals(me?.vitals ?? createInitialVitals());
+        setInventory(me?.inventory ?? []);
         lastRoundStatusRef.current = repairs.status;
         setActiveRepairStationId(null);
         setActiveMissionId(null);
+        setInventoryOpen(false);
         setDoorPanelOpen(false);
         setVentPanelOpen(false);
         engineRef.current?.setPlayersFromRoom(myId, players);
+        engineRef.current?.setPlayerInventory(myId, me?.inventory ?? []);
         engineRef.current?.setRepairRound(repairs);
         engineRef.current?.setHazards(nextHazards);
         engineRef.current?.setSocialState(social ?? null);
@@ -182,6 +198,15 @@ export default function App() {
         // Blur any focused button so keyboard WASD immediately steers the character
         (document.activeElement as HTMLElement | null)?.blur?.();
         canvas.focus?.();
+      },
+      onPlayerInventory: ({ playerId, inventory: nextInv }) => {
+        engineRef.current?.setPlayerInventory(playerId, nextInv);
+        setSelfId((currentSelfId) => {
+          if (playerId === currentSelfId) {
+            setInventory(nextInv);
+          }
+          return currentSelfId;
+        });
       },
       onPlayerJoined: (player) => {
         engineRef.current?.upsertRemotePlayer(player);
@@ -243,13 +268,21 @@ export default function App() {
             sound.playHullImpact();
             engineRef.current?.triggerImpactShake();
             showRepairToast(event.message, 'rose');
-          } else if (event.kind === 'outbreak_started') {
+          } else if (
+            event.kind === 'outbreak_started' ||
+            event.kind === 'zombie_prep_over' ||
+            event.kind === 'nest_spread' ||
+            event.kind === 'nest_leveled_up' ||
+            event.kind === 'power_outage'
+          ) {
             sound.playOutbreakAlert();
             engineRef.current?.triggerImpactShake();
             showRepairToast(event.message, 'rose');
-          } else if (event.kind === 'zombie_hit') {
+          } else if (event.kind === 'zombie_hit' || event.kind === 'item_broken') {
             sound.playZombieHit();
-            engineRef.current?.triggerImpactShake();
+            if (event.kind === 'zombie_hit') {
+              engineRef.current?.triggerImpactShake();
+            }
             showRepairToast(event.message, 'rose');
           } else if (event.kind === 'player_respawn') {
             sound.playRoundFailed();
@@ -257,9 +290,14 @@ export default function App() {
           } else if (event.kind === 'nest_destroyed' || event.kind === 'outbreak_cleared') {
             sound.playRoundComplete();
             showRepairToast(event.message, 'emerald');
-          } else if (event.kind === 'shield_recharged') {
+          } else if (event.kind === 'power_restored') {
             sound.playShieldCharge();
-            engineRef.current?.triggerShieldFlash();
+            showRepairToast(event.message, 'emerald');
+          } else if (event.kind === 'shield_recharged' || event.kind === 'item_crafted') {
+            if (event.kind === 'shield_recharged') {
+              sound.playShieldCharge();
+              engineRef.current?.triggerShieldFlash();
+            }
             showRepairToast(event.message, 'sky');
           } else {
             showRepairToast(event.message, 'emerald');
@@ -268,6 +306,9 @@ export default function App() {
       },
       onSocialState: (nextSocial) => {
         setSocialState(nextSocial);
+        if (nextSocial.gameMode) {
+          setGameMode(nextSocial.gameMode);
+        }
         engineRef.current?.setSocialState(nextSocial);
       },
       onRoleAssigned: ({ role, fellowImpostorIds: fellowIds }) => {
@@ -277,7 +318,7 @@ export default function App() {
         if (role === 'impostor') {
           showRepairToast('Vai trò bí mật: BẠN LÀ KẺ SÁT NHÂN! [Q] Giết · [C] Cửa · [V] Cống · [X] Lỗi khẩn.', 'rose');
         } else {
-          showRepairToast('Vai trò bí mật: PHI HÀNH ĐOÀN. Hoàn thành sửa chữa và tìm sát nhân!', 'emerald');
+          showRepairToast('Vai trò bí mật: PHI HÀNH ĐOÀN. Hoàn thành nhiệm vụ & bảo vệ tàu!', 'emerald');
         }
       },
       onPlayerVitals: ({ vitals, respawned }) => {
@@ -356,19 +397,20 @@ export default function App() {
   const matchEnd = socialState?.matchEnd ?? null;
   const isDefeated = repairRound?.status === 'failed' && !matchEnd;
 
-  // Lock walking input while map, door panel, vent panel, repair, mission, meeting, defeat, or match-end modal is open
+  // Lock walking input while map, inventory, door panel, vent panel, repair, mission, meeting, defeat, or match-end modal is open
   useEffect(() => {
     engineRef.current?.setInteractionLocked(
       Boolean(activeRepairStationId) ||
         Boolean(activeMissionId) ||
         mapOpen ||
+        inventoryOpen ||
         doorPanelOpen ||
         ventPanelOpen ||
         meetingActive ||
         Boolean(matchEnd) ||
         isDefeated
     );
-  }, [activeRepairStationId, activeMissionId, mapOpen, doorPanelOpen, ventPanelOpen, meetingActive, matchEnd, isDefeated]);
+  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, doorPanelOpen, ventPanelOpen, meetingActive, matchEnd, isDefeated]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -376,6 +418,7 @@ export default function App() {
       setActiveRepairStationId(null);
       setActiveMissionId(null);
       setMapOpen(false);
+      setInventoryOpen(false);
       setDoorPanelOpen(false);
       setVentPanelOpen(false);
     }
@@ -424,11 +467,21 @@ export default function App() {
       if (phase === 'playing') {
         if (isDefeated || meetingActive || matchEnd) return;
         const key = ev.key.toLowerCase();
-        const noOverlay = !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !ventPanelOpen;
+        const noOverlay =
+          !activeRepairStationId &&
+          !activeMissionId &&
+          !mapOpen &&
+          !inventoryOpen &&
+          !doorPanelOpen &&
+          !ventPanelOpen;
 
-        if (key === 'm' && !activeRepairStationId && !activeMissionId && !doorPanelOpen && !ventPanelOpen) {
+        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !doorPanelOpen && !ventPanelOpen) {
           ev.preventDefault();
           setMapOpen((open) => !open);
+        } else if (key === 'i' && !activeRepairStationId && !activeMissionId && !mapOpen && !doorPanelOpen && !ventPanelOpen) {
+          ev.preventDefault();
+          sound.playClick();
+          setInventoryOpen((open) => !open);
         } else if (key === 'e' && noOverlay && !hud.selfIsDead) {
           if (hud.nearestRepairStationId) {
             ev.preventDefault();
@@ -449,7 +502,7 @@ export default function App() {
             engineRef.current?.triggerSprayFx(hud.nearestSprayTarget.x, hud.nearestSprayTarget.y);
             netRef.current?.sendSprayAntivirus(hud.nearestSprayTarget.kind, hud.nearestSprayTarget.id);
           }
-        } else if (key === 'r' && noOverlay && !hud.selfIsDead) {
+        } else if (key === 'r' && noOverlay && !hud.selfIsDead && gameMode === 'classic') {
           if (hud.nearestBodyToReport) {
             ev.preventDefault();
             sound.playOutbreakAlert();
@@ -481,6 +534,7 @@ export default function App() {
           }
         } else if (ev.key === 'Escape') {
           setMapOpen(false);
+          setInventoryOpen(false);
           setDoorPanelOpen(false);
           setVentPanelOpen(false);
           setActiveRepairStationId(null);
@@ -498,10 +552,12 @@ export default function App() {
     activeRepairStationId,
     activeMissionId,
     mapOpen,
+    inventoryOpen,
     doorPanelOpen,
     ventPanelOpen,
     selfRole,
     selfId,
+    gameMode,
     socialState,
     hud.selfIsDead,
     hud.nearestRepairStationId,
@@ -512,14 +568,15 @@ export default function App() {
     hud.nearestVentId,
   ]);
 
-  const handleCreateRoom = (name: string, colorId: string) => {
+  const handleCreateRoom = (name: string, colorId: string, selectedMode: GameMode) => {
     sound.unlock();
     sound.playClick();
     localStorage.setItem('k8_name', name);
     localStorage.setItem('k8_color', colorId);
     setErrorMessage(null);
     setConnecting(true);
-    netRef.current?.createRoom(name, colorId);
+    setGameMode(selectedMode);
+    netRef.current?.createRoom(name, colorId, undefined, selectedMode);
   };
 
   const handleJoinRoom = (code: string, name: string, colorId: string) => {
@@ -543,6 +600,7 @@ export default function App() {
     engineRef.current?.setPhase('title');
     setPhase('title');
     setMapOpen(false);
+    setInventoryOpen(false);
     setDoorPanelOpen(false);
     setVentPanelOpen(false);
     setActiveRepairStationId(null);
@@ -552,6 +610,8 @@ export default function App() {
     setSocialState(null);
     setSelfRole('crew');
     setFellowImpostorIds([]);
+    setGameMode('classic');
+    setInventory([]);
     setRoomCode('');
     setChatMessages([]);
   };
@@ -658,7 +718,31 @@ export default function App() {
   const handleRestartMatch = useCallback(() => {
     sound.unlock();
     sound.playClick();
-    netRef.current?.sendRestartMatch();
+    netRef.current?.sendRestartMatch(gameMode);
+  }, [gameMode]);
+
+  const handleCraftItem = useCallback((itemType: ItemType) => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendCraftItem(itemType);
+  }, []);
+
+  const handleUseItem = useCallback((itemId: string) => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendUseItem(itemId);
+  }, []);
+
+  const handleRepairItem = useCallback((itemId: string) => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendRepairItem(itemId);
+  }, []);
+
+  const handleDropItem = useCallback((itemId: string) => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendDropItem(itemId);
   }, []);
 
   const fellowImpostorSet = useMemo(() => new Set(fellowImpostorIds), [fellowImpostorIds]);
@@ -749,6 +833,13 @@ export default function App() {
               sound.playClick();
               setVentPanelOpen(true);
             }}
+            gameMode={gameMode}
+            inventory={inventory}
+            onOpenInventory={() => {
+              sound.unlock();
+              sound.playClick();
+              setInventoryOpen(true);
+            }}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
@@ -761,8 +852,20 @@ export default function App() {
             targetRoomId={hud.targetRoomId}
             repairRound={repairRound}
             hazards={hazards}
-            isImpostor={selfRole === 'impostor' && !hud.selfIsDead}
+            isImpostor={selfRole === 'impostor' && gameMode === 'classic' && !hud.selfIsDead}
             onSelectRoom={handleSelectRoom}
+          />
+
+          <InventoryModal
+            open={inventoryOpen}
+            inventory={inventory}
+            hazards={hazards}
+            selfIsDead={hud.selfIsDead}
+            onClose={() => setInventoryOpen(false)}
+            onCraft={handleCraftItem}
+            onUse={handleUseItem}
+            onRepair={handleRepairItem}
+            onDrop={handleDropItem}
           />
 
           {selfRole === 'impostor' && !hud.selfIsDead && (
