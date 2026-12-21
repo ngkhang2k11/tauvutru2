@@ -146,6 +146,23 @@ export const SUIT_COLORS: SuitColor[] = [
   { id: 'gold', name: 'Vàng đồng', primary: '#eab308', shadow: '#854d0e', visor: '#fef9c3' },
   { id: 'slate', name: 'Xám thép', primary: '#94a3b8', shadow: '#334155', visor: '#f1f5f9' },
   { id: 'fuchsia', name: 'Tím hồng', primary: '#e879f9', shadow: '#a21caf', visor: '#fae8ff' },
+  // 16 expanded colors (32 total)
+  { id: 'emerald', name: 'Lục bảo', primary: '#10b981', shadow: '#065f46', visor: '#a7f3d0' },
+  { id: 'scarlet', name: 'Đỏ tươi', primary: '#ef4444', shadow: '#991b1b', visor: '#fecaca' },
+  { id: 'navy', name: 'Xanh hải quân', primary: '#3b82f6', shadow: '#1e3a8a', visor: '#dbeafe' },
+  { id: 'violet', name: 'Tím đậm', primary: '#8b5cf6', shadow: '#4c1d95', visor: '#ddd6fe' },
+  { id: 'mint', name: 'Bạc hà', primary: '#6ee7b7', shadow: '#059669', visor: '#ecfdf5' },
+  { id: 'peach', name: 'Cam đào', primary: '#fdba74', shadow: '#ea580c', visor: '#fff7ed' },
+  { id: 'magenta', name: 'Đỏ thắm hồng', primary: '#ec4899', shadow: '#9d174d', visor: '#fdf2f8' },
+  { id: 'sun', name: 'Vàng nắng', primary: '#fde047', shadow: '#a16207', visor: '#fefce8' },
+  { id: 'aqua', name: 'Xanh biển', primary: '#06b6d4', shadow: '#155e75', visor: '#ecfeff' },
+  { id: 'olive', name: 'Xanh ô liu', primary: '#84cc16', shadow: '#3f6212', visor: '#f7fee7' },
+  { id: 'bronze', name: 'Đồng cổ', primary: '#d97706', shadow: '#78350f', visor: '#fef3c7' },
+  { id: 'plum', name: 'Tím mận', primary: '#c026d3', shadow: '#701a75', visor: '#fdf4ff' },
+  { id: 'cobalt', name: 'Xanh cô ban', primary: '#60a5fa', shadow: '#1d4ed8', visor: '#eff6ff' },
+  { id: 'wine', name: 'Rượu vang', primary: '#fb7185', shadow: '#9f1239', visor: '#fff1f2' },
+  { id: 'sand', name: 'Vàng cát', primary: '#d6d3d1', shadow: '#57534e', visor: '#38bdf8' },
+  { id: 'obsidian', name: 'Than xanh', primary: '#475569', shadow: '#0f172a', visor: '#22d3ee' },
 ];
 
 export type EmoteId = 'wave' | 'ok' | 'alert' | 'heart' | 'o2' | 'wrench';
@@ -169,7 +186,7 @@ export interface ChatMessage {
   isGhost?: boolean;
 }
 
-export const MAX_PLAYERS_PER_ROOM = 16;
+export const MAX_PLAYERS_PER_ROOM = 32;
 export const PLAYER_RADIUS = 18;
 export const PLAYER_SPEED = 270;
 export const SHIP_SCALE = 1.18;
@@ -213,7 +230,11 @@ export interface PlayerVitals {
   sleepHoursToday?: number;
   /** Accumulated sleep deficit carried across days if < 6h/day */
   sleepDebtHours?: number;
+  /** Crew morale / Tinh thần 0..100 */
+  morale?: number;
 }
+
+export type SubRole = 'normal' | 'underground_engineer' | 'double_agent';
 
 export interface PlayerState {
   id: string;
@@ -230,10 +251,12 @@ export interface PlayerState {
   isMoving: boolean;
   linkMode?: 'local' | 'p2p' | 'relay';
   isBot?: boolean;
+  isRescued?: boolean;
   isDead?: boolean;
   vitals?: PlayerVitals;
   inventory?: InventoryItem[];
   specialty?: CrewSpecialty;
+  subRole?: SubRole;
   currentTask?: string;
   missionCombo?: number;
   comboExpiresAt?: number;
@@ -244,7 +267,7 @@ export type CrewSpecialty = 'engineer' | 'medic' | 'scout' | 'mechanic';
 export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export interface RoomSettings {
-  targetCrewCount: number; // 6..16
+  targetCrewCount: number; // 6..32
   zombieSpeedMul: number; // 0.7..1.5
   zombiePrepSec: number; // 60..240
   faultsPerRound: number; // 3..8
@@ -640,6 +663,81 @@ export interface ShipHazardState {
   dayClock?: DayNightState;
   /** Room customization settings chosen by host */
   settings?: RoomSettings;
+  /** Random events, campaign sectors, helper drones, SOS rescues, planet stops & CCTV sabotage */
+  voyage?: VoyageState;
+}
+
+export type VoyageEventKind = 'magnetic_storm' | 'sos_ship' | 'merchant_ship';
+
+export interface VoyageEventState {
+  id: string;
+  kind: VoyageEventKind;
+  title: string;
+  description: string;
+  startedAt: number;
+  expiresAt: number;
+  resolved?: boolean;
+  /** For SOS ships: number of survivors aboard waiting to be rescued */
+  survivorCount?: number;
+  /** For SOS ships: whether a hidden parasite might be aboard */
+  hasRisk?: boolean;
+  /** Result message shown after action */
+  outcomeText?: string;
+}
+
+export type CampaignRouteKind = 'safe_detour' | 'risky_shortcut';
+
+export type CampaignSectorId =
+  | 'asteroid_belt'
+  | 'abandoned_station'
+  | 'toxic_nebula'
+  | 'warzone_boss';
+
+export interface CampaignState {
+  sectorIndex: number; // 0..3
+  sectorId: CampaignSectorId;
+  sectorProgress: number; // 0..100
+  selectedRoute: CampaignRouteKind;
+  planetStopAvailable: boolean;
+  planetClaimedCount: number;
+  bossActive: boolean;
+  bossName?: string;
+  bossHp: number;
+  bossMaxHp: number;
+  completedChapters: number;
+}
+
+export type DroneKind = 'repair' | 'collector' | 'scout';
+
+export interface ShipDrone {
+  id: string;
+  kind: DroneKind;
+  name: string;
+  level: number; // 1..3
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  roomId: RoomId | null;
+  lastActionAt: number;
+  statusLabel: string;
+}
+
+export interface VoyageState {
+  activeEvent: VoyageEventState | null;
+  nextEventAt: number;
+  campaign: CampaignState;
+  drones: ShipDrone[];
+  /** Number of survivors rescued from SOS ships during this voyage */
+  rescuedCount: number;
+  /** Timestamp until which CCTV feeds are disabled by impostor sabotage */
+  cctvDisabledUntil?: number;
+  /** Timestamp when impostor can sabotage CCTV again */
+  cctvSabotageCooldownUntil?: number;
+  /** Timestamp when observatory last scanned the next route */
+  lastObservatoryScanAt?: number;
+  /** Pending trade offers from active merchant ship */
+  merchantTradesLeft?: number;
 }
 
 export interface ShipEventNotice {
@@ -675,7 +773,18 @@ export interface ShipEventNotice {
     | 'breach_welded'
     | 'helm_loot'
     | 'helm_hit'
-    | 'map_scanned';
+    | 'map_scanned'
+    | 'voyage_event'
+    | 'sos_rescued'
+    | 'merchant_trade'
+    | 'drone_built'
+    | 'drone_upgraded'
+    | 'sector_advanced'
+    | 'planet_harvested'
+    | 'boss_hit'
+    | 'boss_defeated'
+    | 'cctv_sabotaged'
+    | 'morale_boosted';
   message: string;
   timestamp: number;
 }
@@ -718,6 +827,11 @@ export type ClientToServerMessage =
       score?: number;
     }
   | { type: 'toggle_sleep'; sleeping?: boolean }
+  | { type: 'voyage_action'; action: 'stabilize_storm' | 'rescue_sos' | 'claim_planet' | 'strike_boss' | 'boost_morale'; bonusScore?: number }
+  | { type: 'merchant_trade'; offerId: string }
+  | { type: 'select_route'; route: CampaignRouteKind }
+  | { type: 'drone_action'; action: 'build' | 'upgrade'; kind: DroneKind }
+  | { type: 'sabotage_cctv' }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -753,7 +867,7 @@ export type ServerToClientMessage =
   | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }
   | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
   | { type: 'social_state'; social: SocialState }
-  | { type: 'role_assigned'; role: PlayerRole; specialty?: CrewSpecialty; fellowImpostorIds: string[]; killCooldownUntil: number }
+  | { type: 'role_assigned'; role: PlayerRole; specialty?: CrewSpecialty; subRole?: SubRole; fellowImpostorIds: string[]; killCooldownUntil: number }
   | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
   | { type: 'player_inventory'; playerId: string; inventory: InventoryItem[] }
