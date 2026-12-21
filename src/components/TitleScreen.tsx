@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { SUIT_COLORS, type GameMode } from '../shared/types';
+import { ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { DEFAULT_ROOM_SETTINGS } from '../shared/enhancements';
+import { SUIT_COLORS, type DifficultyLevel, type GameMode, type RoomSettings } from '../shared/types';
 import { normalizeRoomCode } from '../shared/physics';
 
 interface TitleScreenProps {
@@ -8,7 +10,7 @@ interface TitleScreenProps {
   initialRoomCode: string;
   errorMessage: string | null;
   connecting: boolean;
-  onCreateRoom: (name: string, colorId: string, gameMode: GameMode) => void;
+  onCreateRoom: (name: string, colorId: string, gameMode: GameMode, settings?: RoomSettings) => void;
   onJoinRoom: (roomCode: string, name: string, colorId: string) => void;
 }
 
@@ -16,6 +18,12 @@ const GAME_MODE_OPTIONS: { id: GameMode; label: string; desc: string; accent: st
   { id: 'classic', label: 'Cổ điển', desc: 'Có sát nhân ẩn nấp', accent: 'border-sky-400 bg-sky-500/20 text-white' },
   { id: 'survival', label: 'Cầm cự', desc: 'Không có sát nhân · Sống sót', accent: 'border-emerald-400 bg-emerald-500/20 text-white' },
   { id: 'zombie', label: 'Đại dịch', desc: '14 người · 3p chuẩn bị', accent: 'border-lime-400 bg-lime-500/20 text-white' },
+];
+
+const DIFFICULTY_OPTIONS: { id: DifficultyLevel; label: string }[] = [
+  { id: 'easy', label: 'Dễ' },
+  { id: 'normal', label: 'Thường' },
+  { id: 'hard', label: 'Khó' },
 ];
 
 export function TitleScreen({
@@ -32,10 +40,20 @@ export function TitleScreen({
   const [gameMode, setGameMode] = useState<GameMode>('classic');
   const [mode, setMode] = useState<'main' | 'join'>(initialRoomCode ? 'join' : 'main');
   const [roomCode, setRoomCode] = useState(initialRoomCode);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<RoomSettings>({ ...DEFAULT_ROOM_SETTINGS });
+
+  const handleModeChange = (next: GameMode) => {
+    setGameMode(next);
+    setSettings((prev) => ({
+      ...prev,
+      targetCrewCount: next === 'zombie' ? 14 : 10,
+    }));
+  };
 
   const handleCreate = (e?: FormEvent) => {
     e?.preventDefault();
-    onCreateRoom(name, colorId, gameMode);
+    onCreateRoom(name, colorId, gameMode, settings);
   };
 
   const handleJoin = (e: FormEvent) => {
@@ -44,7 +62,7 @@ export function TitleScreen({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8">
+    <div className="fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 overflow-y-auto">
       {/* Subtle bottom/left scrim so title sits cleanly over live spaceship camera tour */}
       <div className="pointer-events-none fixed inset-0 bg-gradient-to-r from-[#060a12]/88 via-[#060a12]/48 to-transparent" />
 
@@ -115,31 +133,147 @@ export function TitleScreen({
             </div>
 
             {mode === 'main' && (
-              <div>
-                <span className="block text-xs font-medium text-slate-300">Chế độ chơi</span>
-                <div className="mt-2 grid grid-cols-3 gap-1.5">
-                  {GAME_MODE_OPTIONS.map((opt) => {
-                    const selected = gameMode === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`mode-${opt.id}`}
-                        aria-pressed={selected}
-                        onClick={() => setGameMode(opt.id)}
-                        className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
-                          selected
-                            ? opt.accent
-                            : 'border-slate-700/80 bg-[#0b1320]/80 text-slate-300 hover:border-slate-500'
-                        }`}
-                      >
-                        <span className="text-xs font-bold leading-tight">{opt.label}</span>
-                        <span className="mt-0.5 text-[10px] leading-tight text-slate-300/85">{opt.desc}</span>
-                      </button>
-                    );
-                  })}
+              <>
+                <div>
+                  <span className="block text-xs font-medium text-slate-300">Chế độ chơi</span>
+                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                    {GAME_MODE_OPTIONS.map((opt) => {
+                      const selected = gameMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`mode-${opt.id}`}
+                          aria-pressed={selected}
+                          onClick={() => handleModeChange(opt.id)}
+                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                            selected
+                              ? opt.accent
+                              : 'border-slate-700/80 bg-[#0b1320]/80 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          <span className="text-xs font-bold leading-tight">{opt.label}</span>
+                          <span className="mt-0.5 text-[10px] leading-tight text-slate-300/85">{opt.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+
+                <div className="rounded-lg border border-slate-700/70 bg-[#0b1320]/70">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen((v) => !v)}
+                    className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-slate-200 hover:text-white"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-cyan-300" />
+                      Tùy chỉnh phòng
+                    </span>
+                    {settingsOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  </button>
+
+                  {settingsOpen && (
+                    <div className="space-y-2.5 border-t border-slate-700/60 px-3 pb-3 pt-2.5 text-xs text-slate-300">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Số người / AI</span>
+                        <div className="flex items-center gap-1.5 font-mono">
+                          <input
+                            type="range"
+                            min={6}
+                            max={16}
+                            value={settings.targetCrewCount}
+                            onChange={(e) =>
+                              setSettings((s) => ({ ...s, targetCrewCount: Number(e.target.value) }))
+                            }
+                            className="w-24 accent-cyan-400"
+                          />
+                          <span className="w-6 text-right text-cyan-300">{settings.targetCrewCount}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Số lỗi / lượt</span>
+                        <div className="flex items-center gap-1.5 font-mono">
+                          <input
+                            type="range"
+                            min={3}
+                            max={8}
+                            value={settings.faultsPerRound}
+                            onChange={(e) =>
+                              setSettings((s) => ({ ...s, faultsPerRound: Number(e.target.value) }))
+                            }
+                            className="w-24 accent-amber-400"
+                          />
+                          <span className="w-6 text-right text-amber-300">{settings.faultsPerRound}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Độ khó</span>
+                        <div className="flex gap-1">
+                          {DIFFICULTY_OPTIONS.map((d) => (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => setSettings((s) => ({ ...s, difficulty: d.id }))}
+                              className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                                settings.difficulty === d.id
+                                  ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-400/60'
+                                  : 'bg-slate-800/80 text-slate-400 border border-slate-700'
+                              }`}
+                            >
+                              {d.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Tốc độ Zombie</span>
+                        <div className="flex gap-1 font-mono">
+                          {[0.7, 1.0, 1.35].map((mul) => (
+                            <button
+                              key={mul}
+                              type="button"
+                              onClick={() => setSettings((s) => ({ ...s, zombieSpeedMul: mul }))}
+                              className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                                Math.abs(settings.zombieSpeedMul - mul) < 0.05
+                                  ? 'bg-lime-500/30 text-lime-200 border border-lime-400/60'
+                                  : 'bg-slate-800/80 text-slate-400 border border-slate-700'
+                              }`}
+                            >
+                              {mul}x
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {gameMode === 'zombie' && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Chuẩn bị (giây)</span>
+                          <div className="flex gap-1 font-mono">
+                            {[60, 120, 180, 240].map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => setSettings((s) => ({ ...s, zombiePrepSec: sec }))}
+                                className={`rounded px-1.5 py-1 text-[11px] font-semibold ${
+                                  settings.zombiePrepSec === sec
+                                    ? 'bg-rose-500/30 text-rose-200 border border-rose-400/60'
+                                    : 'bg-slate-800/80 text-slate-400 border border-slate-700'
+                                }`}
+                              >
+                                {sec}s
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
 
             {errorMessage && (

@@ -180,7 +180,8 @@ export type ItemType =
   | 'nano_shield'
   | 'med_injector'
   | 'ration_pack'
-  | 'mining_drill';
+  | 'mining_drill'
+  | 'flashlight';
 
 export interface InventoryItem {
   id: string;
@@ -220,6 +221,22 @@ export interface PlayerState {
   isDead?: boolean;
   vitals?: PlayerVitals;
   inventory?: InventoryItem[];
+  specialty?: CrewSpecialty;
+  currentTask?: string;
+  missionCombo?: number;
+  comboExpiresAt?: number;
+}
+
+// --- Special Crew Roles & Room Custom Settings ---
+export type CrewSpecialty = 'engineer' | 'medic' | 'scout' | 'mechanic';
+export type DifficultyLevel = 'easy' | 'normal' | 'hard';
+
+export interface RoomSettings {
+  targetCrewCount: number; // 6..16
+  zombieSpeedMul: number; // 0.7..1.5
+  zombiePrepSec: number; // 60..240
+  faultsPerRound: number; // 3..8
+  difficulty: DifficultyLevel;
 }
 
 // --- Social Deduction (Impostors, Ghosts, Doors, Emergency Sabotage, Meetings) ---
@@ -425,6 +442,8 @@ export interface VirusNest {
   revealed: boolean;
 }
 
+export type ZombieVariant = 'normal' | 'runner' | 'tank' | 'spitter';
+
 export interface ZombieState {
   id: string;
   nestId: string;
@@ -435,13 +454,69 @@ export interface ZombieState {
   hp: number;
   maxHp: number;
   level?: number;
+  variant?: ZombieVariant;
   speed?: number;
   damage?: number;
   lastAttackAt: number;
+  lastSpitAt?: number;
+  lastDoorBashAt?: number;
   targetRoomId?: RoomId | null;
   waypoints?: { x: number; y: number }[];
   nextRepathAt?: number;
   stuckTicks?: number;
+}
+
+export interface AcidPool {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  expiresAt: number;
+}
+
+export interface DisinfectFogZone {
+  id: string;
+  roomId: RoomId;
+  startedAt: number;
+  expiresAt: number;
+  activatedBy: string;
+}
+
+export type DefenseKind = 'barricade' | 'turret';
+
+export interface ShipDefense {
+  id: string;
+  kind: DefenseKind;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  lastFiredAt?: number;
+  placedBy: string;
+}
+
+export interface ShipUpgrades {
+  backupBattery: number; // 0..3 (slower power drain)
+  moveSpeed: number; // 0..3 (faster crew walk speed)
+  oxygenRegen: number; // 0..3 (passive O2 regen)
+  flashlightBoost: number; // 0..3 (stronger flashlight cone)
+}
+
+export type MapPingKind = 'zombie' | 'need_oil' | 'on_my_way' | 'help';
+
+export interface MapPing {
+  id: string;
+  kind: MapPingKind;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  label: string;
+  playerId: string;
+  playerName: string;
+  colorId: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export interface OutbreakState {
@@ -450,12 +525,16 @@ export interface OutbreakState {
   zombies: ZombieState[];
   eradicatedNests: number;
   zombiesDefeated: number;
-  /** Zombie mode 3-minute prep end timestamp */
+  /** Zombie mode prep end timestamp */
   prepEndsAt?: number;
   /** True once initial Level-5 outbreak has spawned in zombie mode */
   started?: boolean;
   /** Highest nest level currently active or reached */
   maxNestLevel?: number;
+  /** Toxic acid pools left by Spitter zombies */
+  acidPools?: AcidPool[];
+  /** Room-wide disinfection fog zones activated from bio_lab */
+  fogZones?: DisinfectFogZone[];
 }
 
 export interface ShipResources {
@@ -507,6 +586,14 @@ export interface ShipHazardState {
   missionCooldowns: Record<string, number>;
   /** Active viral outbreak (virus nests & zombies) triggered by asteroid impacts */
   outbreak: OutbreakState;
+  /** Player-built barricades & auto-turrets */
+  defenses?: ShipDefense[];
+  /** Shared ship upgrades purchased with ore/crystals */
+  upgrades?: ShipUpgrades;
+  /** Active tactical map pings shared across crew & AI */
+  pings?: MapPing[];
+  /** Room customization settings chosen by host */
+  settings?: RoomSettings;
 }
 
 export interface ShipEventNotice {
@@ -530,14 +617,21 @@ export interface ShipEventNotice {
     | 'item_broken'
     | 'item_crafted'
     | 'power_outage'
-    | 'power_restored';
+    | 'power_restored'
+    | 'defense_placed'
+    | 'defense_broken'
+    | 'fog_activated'
+    | 'upgrade_done'
+    | 'door_bashed'
+    | 'ping_sent'
+    | 'combo_bonus';
   message: string;
   timestamp: number;
 }
 
 // Protocol messages between client and signaling/room server
 export type ClientToServerMessage =
-  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string; gameMode?: GameMode }
+  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string; gameMode?: GameMode; settings?: Partial<RoomSettings> }
   | { type: 'join_room'; roomCode: string; name: string; colorId: string }
   | { type: 'leave_room' }
   | { type: 'move'; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean }
@@ -560,7 +654,11 @@ export type ClientToServerMessage =
   | { type: 'use_item'; itemId: string }
   | { type: 'repair_item'; itemId: string }
   | { type: 'drop_item'; itemId: string }
-  | { type: 'restart_match'; gameMode?: GameMode };
+  | { type: 'place_defense'; kind: DefenseKind; roomId: RoomId; x?: number; y?: number }
+  | { type: 'activate_fog'; roomId: RoomId }
+  | { type: 'upgrade_ship'; upgrade: keyof ShipUpgrades }
+  | { type: 'send_ping'; kind: MapPingKind; roomId: RoomId; x?: number; y?: number }
+  | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
   | { kind: 'offer'; sdp: string }
@@ -579,9 +677,11 @@ export type ServerToClientMessage =
       hazards: ShipHazardState;
       social?: SocialState;
       role?: PlayerRole;
+      specialty?: CrewSpecialty;
       fellowImpostorIds?: string[];
       killCooldownUntil?: number;
       gameMode?: GameMode;
+      settings?: RoomSettings;
       isHost: boolean;
     }
   | { type: 'player_joined'; player: PlayerState }
@@ -593,7 +693,7 @@ export type ServerToClientMessage =
   | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }
   | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
   | { type: 'social_state'; social: SocialState }
-  | { type: 'role_assigned'; role: PlayerRole; fellowImpostorIds: string[]; killCooldownUntil: number }
+  | { type: 'role_assigned'; role: PlayerRole; specialty?: CrewSpecialty; fellowImpostorIds: string[]; killCooldownUntil: number }
   | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
   | { type: 'player_inventory'; playerId: string; inventory: InventoryItem[] }

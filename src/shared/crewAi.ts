@@ -62,7 +62,10 @@ const REPAIR_URGENT_MS = 55_000;
 const REPAIR_CRITICAL_MS = 30_000;
 const MAX_BOTS_PER_GATHER_ROOM = 2;
 
-export function getTargetCrewCount(gameMode: GameMode = 'classic'): number {
+export function getTargetCrewCount(gameMode: GameMode = 'classic', customTarget?: number): number {
+  if (typeof customTarget === 'number' && Number.isFinite(customTarget)) {
+    return Math.max(6, Math.min(MAX_PLAYERS_PER_ROOM, Math.round(customTarget)));
+  }
   return gameMode === 'zombie' ? ZOMBIE_MIN_CREW_WITH_BOTS : MIN_CREW_WITH_BOTS;
 }
 
@@ -713,6 +716,15 @@ function pickBestGoal(
           targetNest.y
         )
       ) {
+        if (canBotChat() && rng() < 0.35) {
+          markBotChat();
+          const rn = getRoomById(targetNest.roomId)?.shortName ?? targetNest.roomId;
+          actions.push({
+            type: 'chat',
+            botId: bot.id,
+            text: `Phát hiện ổ zombie Lv.${targetNest.level ?? 1} tại ${rn}! Mọi người hỗ trợ nhé!`,
+          });
+        }
         return;
       }
     }
@@ -767,10 +779,30 @@ function pickBestGoal(
   // 2.8 Urgent ship power / engine oil recovery during blackout or low battery
   const powerLevel = hazards.powerLevel ?? 100;
   if (hazards.powerOutage || powerLevel < 35) {
+    // Prioritize crafting a flashlight during blackout so the bot lights the way
+    if (hazards.powerOutage && !getActiveItemByType(self.inventory, 'flashlight') && tryCraftItem('flashlight')) {
+      bot.nextThinkAt = now + 600;
+      return;
+    }
     if (resources.engineOil >= 1) {
       if (tryGoalRoom('main_engine', false) || tryGoalRoom('electrical', false)) return;
     } else if (tryGoalRoom('ore_refinery', true) || tryGoalRoom('asteroid_collector', true)) {
       return;
+    }
+  }
+
+  // 2.9 React to recent player map pings ('zombie', 'need_oil', 'help')
+  const activePings = (hazards.pings ?? []).filter((p) => p.expiresAt > now);
+  if (activePings.length > 0 && rng() < 0.45) {
+    const ping = activePings[activePings.length - 1];
+    if (ping.kind === 'need_oil') {
+      if (resources.rawOre >= 1 && tryGoalRoom('ore_refinery', false)) return;
+      if (tryGoalRoom('asteroid_collector', false)) return;
+    } else if ((ping.kind === 'help' || ping.kind === 'zombie') && !social?.closedRooms.has(ping.roomId)) {
+      if (setBotGoal(bot, self.x, self.y, 'patrol', null, ping.roomId, ping.x, ping.y)) {
+        bot.nextThinkAt = now + 1800;
+        return;
+      }
     }
   }
 
@@ -839,7 +871,17 @@ function pickBestGoal(
     if (tryMissionOrUpstream(rid, false)) return;
   }
 
-  // 7. Gentle human-like patrol across rooms
+  // 7. Buddy-pairing during blackout or active outbreak; otherwise spread patrol
+  if ((hazards.powerOutage || hazards.outbreak?.active) && rng() < 0.72) {
+    const buddy = Array.from(players.values()).find(
+      (p) => p.id !== self.id && !p.isDead && p.roomId && !social?.closedRooms.has(p.roomId)
+    );
+    if (buddy && buddy.roomId) {
+      setBotGoal(bot, self.x, self.y, 'patrol', buddy.id, buddy.roomId, buddy.x, buddy.y);
+      bot.nextThinkAt = now + 2200;
+      return;
+    }
+  }
   const room = ROOMS[Math.floor(rng() * ROOMS.length)];
   if (room) {
     setBotGoal(bot, self.x, self.y, 'patrol', null, room.id, room.waypointX, room.waypointY);

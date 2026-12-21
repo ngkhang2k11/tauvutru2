@@ -1,4 +1,6 @@
-import { X } from 'lucide-react';
+import { useState } from 'react';
+import { Radio, X } from 'lucide-react';
+import { MAP_PING_META, pruneExpiredPings } from '../shared/enhancements';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, getBrokenTasksByRoom } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, ROOMS } from '../shared/shipLayout';
@@ -8,6 +10,7 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
   type ActiveRepairTask,
+  type MapPingKind,
   type PlayerState,
   type RepairRoundState,
   type RoomId,
@@ -24,9 +27,11 @@ interface ShipMapModalProps {
   hazards?: ShipHazardState | null;
   isImpostor?: boolean;
   onSelectRoom: (roomId: RoomId | null) => void;
+  onSendPing?: (kind: MapPingKind, roomId: RoomId) => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
+const PING_KINDS: MapPingKind[] = ['zombie', 'need_oil', 'on_my_way', 'help'];
 
 export function ShipMapModal({
   open,
@@ -38,8 +43,22 @@ export function ShipMapModal({
   hazards,
   isImpostor = false,
   onSelectRoom,
+  onSendPing,
 }: ShipMapModalProps) {
+  const [pingKind, setPingKind] = useState<MapPingKind | null>(null);
   if (!open) return null;
+
+  const activePings = pruneExpiredPings(hazards?.pings, Date.now());
+  const handleRoomClick = (roomId: RoomId) => {
+    if (pingKind && onSendPing) {
+      onSendPing(pingKind, roomId);
+      setPingKind(null);
+      onClose();
+      return;
+    }
+    onSelectRoom(roomId);
+    onClose();
+  };
 
   const self = players.find((p) => p.id === selfId);
   const brokenByRoom: Map<RoomId, ActiveRepairTask[]> = repairRound
@@ -95,6 +114,37 @@ export function ShipMapModal({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-700/50 bg-slate-900/60 px-4 py-2 text-xs">
+          <span className="mr-1 flex items-center gap-1 font-semibold text-slate-300">
+            <Radio className="h-3.5 w-3.5 text-amber-300" />
+            Ping nhanh:
+          </span>
+          {PING_KINDS.map((k) => {
+            const meta = MAP_PING_META[k];
+            const active = pingKind === k;
+            return (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setPingKind(active ? null : k)}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                  active
+                    ? 'border-white bg-slate-800 text-white'
+                    : 'border-slate-700 bg-slate-900/80 text-slate-300 hover:border-slate-500'
+                }`}
+                style={active ? { borderColor: meta.color, color: meta.color } : undefined}
+              >
+                {meta.short}
+              </button>
+            );
+          })}
+          {pingKind && (
+            <span className="ml-auto text-[11px] font-medium text-amber-300">
+              Chọn 1 phòng trên bản đồ để ghim cảnh báo
+            </span>
+          )}
+        </div>
+
         <div className="flex-1 overflow-auto p-3 sm:p-5">
           <div className="relative mx-auto aspect-[5240/4280] w-full max-w-[920px] rounded-lg border border-slate-700/70 bg-[#070d18]">
             <svg
@@ -140,10 +190,7 @@ export function ShipMapModal({
                   <g
                     key={r.id}
                     className="cursor-pointer"
-                    onClick={() => {
-                      onSelectRoom(r.id);
-                      onClose();
-                    }}
+                    onClick={() => handleRoomClick(r.id)}
                   >
                     <rect
                       x={r.x}
@@ -268,6 +315,34 @@ export function ShipMapModal({
                   </text>
                 </g>
               ))}
+              {/* Active map pings */}
+              {activePings.map((ping) => {
+                const meta = MAP_PING_META[ping.kind];
+                return (
+                  <g key={ping.id} pointerEvents="none">
+                    <circle
+                      cx={ping.x}
+                      cy={ping.y}
+                      r={95}
+                      fill="none"
+                      stroke={meta.color}
+                      strokeWidth="16"
+                      strokeDasharray="28 18"
+                    />
+                    <text
+                      x={ping.x}
+                      y={ping.y - 115}
+                      textAnchor="middle"
+                      fill={meta.color}
+                      fontSize="52"
+                      fontWeight="700"
+                      style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                    >
+                      {meta.short}
+                    </text>
+                  </g>
+                );
+              })}
             </svg>
           </div>
 
@@ -284,10 +359,7 @@ export function ShipMapModal({
                 <button
                   key={r.id}
                   type="button"
-                  onClick={() => {
-                    onSelectRoom(r.id);
-                    onClose();
-                  }}
+                  onClick={() => handleRoomClick(r.id)}
                   className={`min-h-[44px] rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                     isTarget
                       ? 'border-[#38bdf8] bg-[#38bdf8]/15 text-white'

@@ -131,12 +131,26 @@ export const ITEM_CATALOG: Record<ItemType, ItemCatalogEntry> = {
     repairCostLabel: '1 Lương thực',
     color: '#4ade80',
   },
+  flashlight: {
+    type: 'flashlight',
+    name: 'Đèn pin công năng cao',
+    shortName: 'Đèn pin',
+    description: 'Soi xa theo hình nón khi mất điện (hao pin dần trong bóng tối).',
+    maxDurability: 100,
+    kind: 'tool',
+    cost: { rawOre: 1, crystals: 1 },
+    repairCost: { rawOre: 1 },
+    costLabel: '1 Quặng · 1 Tinh thể',
+    repairCostLabel: '1 Quặng thô',
+    color: '#fef08a',
+  },
 };
 
 export const ALL_ITEM_TYPES: ItemType[] = [
   'plasma_sprayer',
   'laser_rifle',
   'nano_shield',
+  'flashlight',
   'med_injector',
   'ration_pack',
   'repair_wrench',

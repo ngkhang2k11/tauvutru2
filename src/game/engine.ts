@@ -8,6 +8,7 @@ import {
   getClosedRoomSet,
 } from '../shared/socialDeduction';
 import { VENTS, findNearestVent, getConnectedVents } from '../shared/vents';
+import { getPlayerSpeedMultiplier } from '../shared/enhancements';
 import { ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import {
   PLAYER_SPEED,
@@ -846,10 +847,32 @@ export class ShipGameEngine {
     const mag = Math.hypot(ix, iy);
     let vx = 0;
     let vy = 0;
+    const speedMul = getPlayerSpeedMultiplier(self, this.hazards?.upgrades, Date.now());
     if (mag > 0.05) {
       const scale = Math.min(1, mag);
-      vx = (ix / mag) * PLAYER_SPEED * scale;
-      vy = (iy / mag) * PLAYER_SPEED * scale;
+      vx = (ix / mag) * PLAYER_SPEED * speedMul * scale;
+      vy = (iy / mag) * PLAYER_SPEED * speedMul * scale;
+    }
+
+    // Ambient heartbeat on low HP or blackout, and distance-scaled zombie groan
+    if (this.phase === 'playing' && !self.isDead) {
+      const hp = self.vitals?.hp ?? 100;
+      if (hp < 35) {
+        sound.playHeartbeat(1 - hp / 35);
+      } else if (this.hazards?.powerOutage) {
+        sound.playHeartbeat(0.35);
+      }
+      const zombies = this.hazards?.outbreak?.zombies;
+      if (zombies && zombies.length > 0) {
+        let minD = Infinity;
+        for (const z of zombies) {
+          const d = Math.hypot(z.x - self.x, z.y - self.y);
+          if (d < minD) minD = d;
+        }
+        if (minD < 680) {
+          sound.playZombieGroan(1 - minD / 680);
+        }
+      }
     }
 
     const prevX = self.x;

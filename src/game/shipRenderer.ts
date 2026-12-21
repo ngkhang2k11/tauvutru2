@@ -1,3 +1,9 @@
+import {
+  MAP_PING_META,
+  ZOMBIE_VARIANT_META,
+  getFlashlightProfile,
+  pruneExpiredPings,
+} from '../shared/enhancements';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, PROPS, ROOMS } from '../shared/shipLayout';
@@ -312,10 +318,14 @@ export class ShipRenderer {
     this.drawO2Motes(ctx, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawMissionMarkers(ctx, time, hazards, nearestMissionId, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawRepairMarkers(ctx, time, repairRound, nearestStationId, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    this.drawDisinfectFogZones(ctx, time, hazards);
+    this.drawAcidPools(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    this.drawDefenses(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawVirusNestsAndZombies(ctx, time, hazards, nearestSprayTarget, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawSprayFx(ctx, sprayFx);
     this.drawShieldEnvelope(ctx, time, hazards, shieldFlash, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawIncomingAsteroids(ctx, time, hazards);
+    this.drawMapPings(ctx, time, hazards);
 
     // 8. Destination waypoint beacon
     if (targetRoomId) {
@@ -398,44 +408,105 @@ export class ShipRenderer {
 
     ctx.restore();
 
-    // Close-range flashlight visibility overlay during ship power outage (living players only)
+    // Directional arrow around self pointing toward the newest active map ping
+    const activePings = pruneExpiredPings(hazards?.pings, Date.now());
+    if (activePings.length > 0 && selfPlayer && !viewerIsDead) {
+      const latest = activePings[activePings.length - 1];
+      const dx = latest.x - selfPlayer.x;
+      const dy = latest.y - selfPlayer.y;
+      if (Math.hypot(dx, dy) > 120) {
+        const meta = MAP_PING_META[latest.kind];
+        const ang = Math.atan2(dy, dx);
+        const sx = viewportW / 2 + shakeX + Math.cos(ang) * Math.min(viewportW, viewportH) * 0.34;
+        const sy = viewportH / 2 + shakeY + Math.sin(ang) * Math.min(viewportW, viewportH) * 0.34;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(ang);
+        ctx.fillStyle = meta.color;
+        ctx.strokeStyle = '#060a12';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(13, 0);
+        ctx.lineTo(-9, -8);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-9, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Close-range & directional cone flashlight overlay during ship power outage (living players only)
     if (hazards?.powerOutage && selfPlayer && !viewerIsDead) {
       const selfScreenX = viewportW / 2 + shakeX + (selfPlayer.x - camX) * zoom;
       const selfScreenY = viewportH / 2 + shakeY + (selfPlayer.y - camY) * zoom;
-      const innerR = Math.max(95, 155 * zoom);
-      const outerR = Math.max(150, 225 * zoom);
-      const grad = ctx.createRadialGradient(
-        selfScreenX,
-        selfScreenY,
-        innerR * 0.35,
-        selfScreenX,
-        selfScreenY,
-        outerR
-      );
-      grad.addColorStop(0, 'rgba(2, 5, 12, 0)');
-      grad.addColorStop(0.55, 'rgba(2, 5, 12, 0.22)');
-      grad.addColorStop(0.82, 'rgba(2, 5, 12, 0.88)');
-      grad.addColorStop(1, 'rgba(2, 5, 12, 0.96)');
+      const profile = getFlashlightProfile(selfPlayer.inventory, hazards.upgrades, selfPlayer.specialty);
+      const innerR = Math.max(70, profile.innerR * zoom);
+      const outerR = Math.max(115, profile.outerR * zoom);
 
       ctx.save();
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, viewportW, viewportH);
+      if (profile.hasFlashlight) {
+        // Offscreen-free soft cone mask using clip evenodd? Use layered dark overlay with lighter cone cutout via temp canvas fallback
+        const grad = ctx.createRadialGradient(selfScreenX, selfScreenY, innerR * 0.3, selfScreenX, selfScreenY, outerR * 1.35);
+        grad.addColorStop(0, 'rgba(2, 5, 12, 0)');
+        grad.addColorStop(0.55, 'rgba(2, 5, 12, 0.32)');
+        grad.addColorStop(0.85, 'rgba(2, 5, 12, 0.84)');
+        grad.addColorStop(1, 'rgba(2, 5, 12, 0.94)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, viewportW, viewportH);
 
-      // Subtle warm-amber emergency helmet light ring around the player
-      const rim = ctx.createRadialGradient(
-        selfScreenX,
-        selfScreenY,
-        innerR * 0.15,
-        selfScreenX,
-        selfScreenY,
-        innerR
-      );
-      rim.addColorStop(0, 'rgba(251, 191, 36, 0.08)');
+        // Bright directional beam cone along facing direction
+        const coneLen = profile.coneLen * zoom;
+        const coneGrad = ctx.createRadialGradient(selfScreenX, selfScreenY, 8, selfScreenX, selfScreenY, coneLen);
+        coneGrad.addColorStop(0, 'rgba(254, 249, 195, 0.28)');
+        coneGrad.addColorStop(0.6, 'rgba(253, 224, 71, 0.14)');
+        coneGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+        ctx.fillStyle = coneGrad;
+        ctx.beginPath();
+        ctx.moveTo(selfScreenX, selfScreenY);
+        ctx.arc(selfScreenX, selfScreenY, coneLen, selfPlayer.facing - profile.coneHalfAngle, selfPlayer.facing + profile.coneHalfAngle);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const grad = ctx.createRadialGradient(selfScreenX, selfScreenY, innerR * 0.25, selfScreenX, selfScreenY, outerR);
+        grad.addColorStop(0, 'rgba(2, 5, 12, 0)');
+        grad.addColorStop(0.52, 'rgba(2, 5, 12, 0.36)');
+        grad.addColorStop(0.82, 'rgba(2, 5, 12, 0.9)');
+        grad.addColorStop(1, 'rgba(2, 5, 12, 0.97)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, viewportW, viewportH);
+      }
+
+      const rim = ctx.createRadialGradient(selfScreenX, selfScreenY, innerR * 0.15, selfScreenX, selfScreenY, innerR);
+      rim.addColorStop(0, profile.hasFlashlight ? 'rgba(254, 240, 138, 0.1)' : 'rgba(251, 191, 36, 0.06)');
       rim.addColorStop(1, 'rgba(251, 191, 36, 0)');
       ctx.fillStyle = rim;
       ctx.beginPath();
       ctx.arc(selfScreenX, selfScreenY, innerR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.restore();
+    }
+
+    // Subtle pulsing red emergency edge glow when repair timer is low, power is out, or HP is critical
+    const lowTimer = repairRound?.status === 'active' && repairRound.endsAt - Date.now() < 25000;
+    const lowHp = Boolean(selfPlayer && !viewerIsDead && (selfPlayer.vitals?.hp ?? 100) < 35);
+    if (lowTimer || hazards?.powerOutage || lowHp) {
+      const pulse = (Math.sin(time * (lowHp ? 6.5 : 3.2)) + 1) * 0.5;
+      const alpha = lowHp ? 0.18 + pulse * 0.18 : 0.07 + pulse * 0.09;
+      ctx.save();
+      const edge = ctx.createRadialGradient(
+        viewportW / 2,
+        viewportH / 2,
+        Math.min(viewportW, viewportH) * 0.32,
+        viewportW / 2,
+        viewportH / 2,
+        Math.max(viewportW, viewportH) * 0.65
+      );
+      edge.addColorStop(0, 'rgba(244, 63, 94, 0)');
+      edge.addColorStop(1, `rgba(244, 63, 94, ${alpha})`);
+      ctx.fillStyle = edge;
+      ctx.fillRect(0, 0, viewportW, viewportH);
       ctx.restore();
     }
 
@@ -2530,7 +2601,9 @@ export class ShipRenderer {
       }
       const isNear = nearestTarget?.kind === 'zombie' && nearestTarget.id === z.id;
       const zLv = z.level ?? 1;
-      const zScale = 1 + Math.min(0.45, (zLv - 1) * 0.05);
+      const variant = z.variant ?? 'normal';
+      const vMeta = ZOMBIE_VARIANT_META[variant];
+      const zScale = (1 + Math.min(0.45, (zLv - 1) * 0.05)) * vMeta.scale;
       const bob = Math.sin(time * (9 + zLv * 0.4) + z.x * 0.08) * 3;
       const cos = Math.cos(z.facing);
       const sin = Math.sin(z.facing);
@@ -2557,13 +2630,13 @@ export class ShipRenderer {
       ctx.translate(0, bob);
       ctx.scale(zScale, zScale);
 
-      const armColor = zLv >= 8 ? '#b91c1c' : zLv >= 5 ? '#b45309' : '#65a30d';
-      const bodyColor = zLv >= 8 ? '#7f1d1d' : zLv >= 5 ? '#78350f' : '#4d7c0f';
-      const borderColor = zLv >= 8 ? '#fca5a5' : zLv >= 5 ? '#fcd34d' : '#1a2e05';
+      const armColor = variant === 'normal' ? (zLv >= 8 ? '#b91c1c' : zLv >= 5 ? '#b45309' : '#65a30d') : vMeta.arm;
+      const bodyColor = variant === 'normal' ? (zLv >= 8 ? '#7f1d1d' : zLv >= 5 ? '#78350f' : '#4d7c0f') : vMeta.body;
+      const borderColor = variant === 'normal' ? (zLv >= 8 ? '#fca5a5' : zLv >= 5 ? '#fcd34d' : '#1a2e05') : vMeta.border;
 
       // Outstretched zombie arms
       ctx.strokeStyle = armColor;
-      ctx.lineWidth = 5;
+      ctx.lineWidth = variant === 'tank' ? 7 : 5;
       ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(-4, -2);
@@ -2575,13 +2648,13 @@ export class ShipRenderer {
       // Torso/head
       ctx.fillStyle = bodyColor;
       ctx.strokeStyle = borderColor;
-      ctx.lineWidth = 3;
-      this.roundRect(ctx, -13, -17, 26, 28, 10);
+      ctx.lineWidth = variant === 'tank' ? 4 : 3;
+      this.roundRect(ctx, -13, -17, 26, 28, variant === 'tank' ? 6 : 10);
       ctx.fill();
       ctx.stroke();
 
-      // Glowing red/amber eyes
-      ctx.fillStyle = zLv >= 8 ? '#fef08a' : '#ef4444';
+      // Glowing red/amber/toxic eyes
+      ctx.fillStyle = variant === 'spitter' ? '#d9f99d' : variant === 'runner' ? '#fde68a' : variant === 'tank' ? '#fca5a5' : zLv >= 8 ? '#fef08a' : '#ef4444';
       ctx.beginPath();
       ctx.arc(cos * 6 - 3, -6 + sin * 2, 2.7, 0, Math.PI * 2);
       ctx.arc(cos * 6 + 3, -6 + sin * 2, 2.7, 0, Math.PI * 2);
@@ -2593,16 +2666,17 @@ export class ShipRenderer {
       ctx.translate(z.x, z.y + bob);
       // HP bar for tougher zombies
       if (z.maxHp > 1) {
-        const bw = 34;
+        const bw = variant === 'tank' ? 44 : 34;
         const hpR = Math.max(0, Math.min(1, z.hp / z.maxHp));
         ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         ctx.fillRect(-bw / 2 - 1, -28 * zScale, bw + 2, 5);
-        ctx.fillStyle = zLv >= 8 ? '#ef4444' : zLv >= 5 ? '#f59e0b' : '#a3e635';
+        ctx.fillStyle = variant === 'normal' ? (zLv >= 8 ? '#ef4444' : zLv >= 5 ? '#f59e0b' : '#a3e635') : vMeta.arm;
         ctx.fillRect(-bw / 2, -27 * zScale, bw * hpR, 3);
       }
 
       ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
-      const label = isNear ? `Bắn/Xịt [G]` : zLv > 1 ? `Zombie Lv.${zLv}` : 'Zombie';
+      const vBadge = variant !== 'normal' ? ` ${vMeta.label}` : '';
+      const label = isNear ? `Bắn/Xịt [G]` : zLv > 1 ? `Zombie${vBadge} Lv.${zLv}` : `Zombie${vBadge}`;
       const tw = ctx.measureText(label).width + 10;
       ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(127, 29, 29, 0.85)';
       this.roundRect(ctx, -tw / 2, -48 * zScale, tw, 17, 4);
@@ -2615,6 +2689,162 @@ export class ShipRenderer {
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  private drawAcidPools(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number
+  ): void {
+    const pools = hazards?.outbreak?.acidPools;
+    if (!pools || pools.length === 0) return;
+    ctx.save();
+    for (const p of pools) {
+      if (p.x + p.radius < minX || p.x - p.radius > maxX || p.y + p.radius < minY || p.y - p.radius > maxY) continue;
+      const pulse = (Math.sin(time * 5 + p.x * 0.05) + 1) * 0.5;
+      ctx.fillStyle = `rgba(132, 204, 22, ${0.26 + pulse * 0.14})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(190, 242, 100, ${0.5 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius * (0.72 + pulse * 0.14), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawDisinfectFogZones(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null
+  ): void {
+    const zones = hazards?.outbreak?.fogZones;
+    if (!zones || zones.length === 0) return;
+    const now = Date.now();
+    ctx.save();
+    for (const fz of zones) {
+      if (fz.expiresAt <= now) continue;
+      const room = ROOMS.find((r) => r.id === fz.roomId);
+      if (!room) continue;
+      const pulse = (Math.sin(time * 2.5 + room.x * 0.01) + 1) * 0.5;
+      ctx.fillStyle = `rgba(34, 211, 238, ${0.12 + pulse * 0.07})`;
+      ctx.fillRect(room.x, room.y, room.w, room.h);
+      ctx.strokeStyle = `rgba(103, 232, 249, ${0.38 + pulse * 0.25})`;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 8]);
+      ctx.strokeRect(room.x + 4, room.y + 4, room.w - 8, room.h - 8);
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  private drawDefenses(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number
+  ): void {
+    const defs = hazards?.defenses;
+    if (!defs || defs.length === 0) return;
+    ctx.save();
+    for (const d of defs) {
+      if (d.x + 80 < minX || d.x - 80 > maxX || d.y + 80 < minY || d.y - 80 > maxY) continue;
+      const hpRatio = Math.max(0, Math.min(1, d.hp / Math.max(1, d.maxHp)));
+      ctx.save();
+      ctx.translate(d.x, d.y);
+      if (d.kind === 'barricade') {
+        ctx.fillStyle = '#334155';
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 3;
+        this.roundRect(ctx, -22, -11, 44, 22, 5);
+        ctx.fill();
+        ctx.stroke();
+        // Diagonal caution stripes
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-14, -7);
+        ctx.lineTo(-4, 7);
+        ctx.moveTo(0, -7);
+        ctx.lineTo(10, 7);
+        ctx.stroke();
+      } else {
+        // Range ring
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 220, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Turret base
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        // Rotating barrel
+        const ang = time * 1.1;
+        ctx.rotate(ang);
+        ctx.fillStyle = '#7dd3fc';
+        this.roundRect(ctx, 2, -4, 18, 8, 3);
+        ctx.fill();
+      }
+      ctx.restore();
+      // HP bar
+      const bw = 36;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.fillRect(d.x - bw / 2, d.y - 26, bw, 5);
+      ctx.fillStyle = d.kind === 'turret' ? '#38bdf8' : '#fbbf24';
+      ctx.fillRect(d.x - bw / 2 + 1, d.y - 25, (bw - 2) * hpRatio, 3);
+    }
+    ctx.restore();
+  }
+
+  private drawMapPings(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null
+  ): void {
+    const pings = pruneExpiredPings(hazards?.pings, Date.now());
+    if (pings.length === 0) return;
+    ctx.save();
+    for (const p of pings) {
+      const meta = MAP_PING_META[p.kind];
+      const pulse = (Math.sin(time * 6) + 1) * 0.5;
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 3;
+      ctx.globalAlpha = 0.45 + pulse * 0.45;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 20 + pulse * 24, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
+      const txt = `${meta.short} · ${p.playerName}`;
+      const tw = ctx.measureText(txt).width + 14;
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.9)';
+      this.roundRect(ctx, p.x - tw / 2, p.y - 44, tw, 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = meta.color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, p.x, p.y - 33);
+    }
     ctx.restore();
   }
 

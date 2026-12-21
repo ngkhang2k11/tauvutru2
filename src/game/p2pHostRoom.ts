@@ -86,27 +86,49 @@ import {
   useConsumableItem,
 } from '../shared/inventory';
 import {
+  DEFAULT_ROOM_SETTINGS,
+  PING_DURATION_MS,
+  UPGRADE_CATALOG,
+  activateDisinfectFog,
+  applyMissionCombo,
+  applyUpgradePurchase,
+  assignCrewSpecialties,
+  canActivateFog,
+  canPlaceDefense,
+  canPurchaseUpgrade,
+  createMapPing,
+  getDefaultSettingsForMode,
+  placeShipDefense,
+  pruneExpiredPings,
+  sanitizeRoomSettings,
+} from '../shared/enhancements';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
   PLAYER_RADIUS,
   SUIT_COLORS,
   type ChatMessage,
   type ClientToServerMessage,
+  type CrewSpecialty,
   type DeadBody,
+  type DefenseKind,
   type DoorLockEntry,
   type EjectionResult,
   type EmergencySabotageState,
   type EmoteId,
   type GameMode,
   type ItemType,
+  type MapPingKind,
   type MatchEndState,
   type MeetingState,
   type PlayerRole,
   type PlayerState,
   type RepairRoundState,
   type RoomId,
+  type RoomSettings,
   type ServerToClientMessage,
   type ShipHazardState,
+  type ShipUpgrades,
   type SocialState,
 } from '../shared/types';
 
@@ -206,21 +228,29 @@ export class P2PHostRoom {
   private matchEnd: MatchEndState | null = null;
   private rolesAssigned = false;
   private gameMode: GameMode;
+  private settings: RoomSettings;
+  private specialties = new Map<string, CrewSpecialty>();
+  private lastFlashlightDrainAt = 0;
 
   constructor(
     code: string,
     hostId: string,
     transport: HostRoomTransport,
     now = Date.now(),
-    gameMode: GameMode = 'classic'
+    gameMode: GameMode = 'classic',
+    settings?: Partial<RoomSettings>
   ) {
     this.code = code;
     this.hostId = hostId;
     this.transport = transport;
     this.matchStartedAt = now;
     this.gameMode = safeGameMode(gameMode);
-    this.repairs = createRepairRound(now, { roundNumber: 1 });
-    this.hazards = createInitialHazards(now, this.gameMode);
+    this.settings = sanitizeRoomSettings(settings, this.gameMode);
+    this.repairs = createRepairRound(now, {
+      roundNumber: 1,
+      count: this.settings.faultsPerRound,
+    });
+    this.hazards = createInitialHazards(now, this.gameMode, this.settings);
     this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
   }
 
@@ -339,11 +369,13 @@ export class P2PHostRoom {
     const p = this.players.get(playerId);
     if (!p || p.isBot) return;
     const role = this.roles.get(playerId) ?? 'crew';
+    const specialty = role === 'crew' ? this.specialties.get(playerId) : undefined;
     this.transport.sendTo(playerId, {
       type: 'role_assigned',
       role,
       fellowImpostorIds: this.getFellowImpostorIds(playerId),
       killCooldownUntil: role === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
+      ...(specialty ? { specialty } : {}),
     });
   }
 
@@ -361,6 +393,13 @@ export class P2PHostRoom {
     }
     this.roles = assignRoles(ids, Math.random, humanIds, undefined, this.gameMode);
     this.rolesAssigned = true;
+    this.specialties =
+      this.gameMode === 'classic'
+        ? assignCrewSpecialties(ids, this.roles, Math.random)
+        : new Map();
+    for (const [id, p] of this.players) {
+      p.specialty = this.specialties.get(id);
+    }
     this.killCooldowns.clear();
     for (const [id, role] of this.roles) {
       if (role === 'impostor') {
@@ -550,14 +589,23 @@ export class P2PHostRoom {
     }
   }
 
-  private performFullRestart(now: number, nextMode?: GameMode): void {
+  private performFullRestart(now: number, nextMode?: GameMode, nextSettings?: Partial<RoomSettings>): void {
     if (nextMode) {
       this.gameMode = safeGameMode(nextMode);
     }
+    if (nextSettings) {
+      this.settings = sanitizeRoomSettings(nextSettings, this.gameMode);
+    } else if (nextMode) {
+      this.settings = { ...getDefaultSettingsForMode(this.gameMode), ...DEFAULT_ROOM_SETTINGS, ...this.settings };
+      this.settings = sanitizeRoomSettings(this.settings, this.gameMode);
+    }
     this.matchStartedAt = now;
     this.pendingBotRefills = 0;
-    this.repairs = createRepairRound(now, { roundNumber: 1 });
-    this.hazards = createInitialHazards(now, this.gameMode);
+    this.repairs = createRepairRound(now, {
+      roundNumber: 1,
+      count: this.settings.faultsPerRound,
+    });
+    this.hazards = createInitialHazards(now, this.gameMode, this.settings);
     this.deadBodies = [];
     this.doorLocks = {};
     this.lastVentAt.clear();
@@ -580,6 +628,9 @@ export class P2PHostRoom {
       player.roomId = getRoomAtPoint(spawn.x, spawn.y);
       player.vitals = createInitialVitals();
       player.inventory = [];
+      player.missionCombo = 0;
+      player.comboExpiresAt = 0;
+      player.currentTask = undefined;
       this.resetBotBrain(player.id, spawn.x, spawn.y, now);
       if (!player.isBot) {
         this.transport.sendTo(player.id, {
@@ -679,7 +730,11 @@ export class P2PHostRoom {
    */
   private yieldBotsForIncomingHuman(now: number): PlayerRole {
     const { humans, bots } = this.getCounts();
-    const yieldCount = howManyBotsShouldYield(humans, bots, getTargetCrewCount(this.gameMode));
+    const yieldCount = howManyBotsShouldYield(
+      humans,
+      bots,
+      getTargetCrewCount(this.gameMode, this.settings.targetCrewCount)
+    );
     if (yieldCount <= 0) return 'crew';
 
     let inheritedRole: PlayerRole = 'crew';
@@ -699,7 +754,11 @@ export class P2PHostRoom {
 
   private ensureInitialBots(now: number): void {
     const { humans, bots } = this.getCounts();
-    const needed = howManyBotsToAdd(humans, bots, getTargetCrewCount(this.gameMode));
+    const needed = howManyBotsToAdd(
+      humans,
+      bots,
+      getTargetCrewCount(this.gameMode, this.settings.targetCrewCount)
+    );
     for (let i = 0; i < needed; i++) {
       this.spawnBot(now, false);
     }
@@ -715,6 +774,7 @@ export class P2PHostRoom {
       const existing = this.players.get(playerId)!;
       this.repairs = resolveRoundStatus(this.repairs, Date.now());
       const role = this.roles.get(playerId) ?? 'crew';
+      const specialty = role === 'crew' ? this.specialties.get(playerId) : undefined;
       this.transport.sendTo(playerId, {
         type: 'room_joined',
         roomCode: this.code,
@@ -729,6 +789,8 @@ export class P2PHostRoom {
         killCooldownUntil: role === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
         isHost,
         gameMode: this.gameMode,
+        settings: this.settings,
+        ...(specialty ? { specialty } : {}),
       });
       return true;
     }
@@ -794,6 +856,7 @@ export class P2PHostRoom {
     }
 
     const myRole = this.roles.get(playerId) ?? 'crew';
+    const mySpecialty = myRole === 'crew' ? this.specialties.get(playerId) : undefined;
     this.transport.sendTo(playerId, {
       type: 'room_joined',
       roomCode: this.code,
@@ -808,6 +871,8 @@ export class P2PHostRoom {
       killCooldownUntil: myRole === 'impostor' ? this.killCooldowns.get(playerId) ?? 0 : 0,
       isHost,
       gameMode: this.gameMode,
+      settings: this.settings,
+      ...(mySpecialty ? { specialty: mySpecialty } : {}),
     });
 
     this.transport.broadcast({ type: 'player_joined', player: playerState }, playerId);
@@ -983,25 +1048,59 @@ export class P2PHostRoom {
         }
 
         if (res.changed) {
+          const combo = applyMissionCombo(player, now);
+          player.missionCombo = combo.nextCombo;
+          player.comboExpiresAt = combo.comboExpiresAt;
+          const roomName = getRoomById(REPAIR_STATION_MAP.get(msg.stationId)?.roomId)?.shortName ?? 'trạm';
+          player.currentTask = `Vừa sửa ${roomName}`;
+
+          const isEngineer = player.specialty === 'engineer';
+          const engBonus = isEngineer ? 20 : 0;
+          const saveTool = combo.toolSave || (isEngineer && Math.random() < 0.5);
+
           const wrench = getActiveItemByType(player.inventory, 'repair_wrench');
           if (wrench) {
-            const c = consumeItemDurability(player.inventory, wrench.id, 1);
-            player.inventory = c.inventory;
-            this.emitInventoryToPlayer(player);
+            if (!saveTool) {
+              const c = consumeItemDurability(player.inventory, wrench.id, 1);
+              player.inventory = c.inventory;
+              this.emitInventoryToPlayer(player);
+              if (c.brokeItem && !player.isBot) {
+                this.transport.sendTo(player.id, {
+                  type: 'hazard_state',
+                  hazards: this.hazards,
+                  event: { id: makeId(), kind: 'item_broken', message: `${c.brokeItem.name} đã hỏng!`, timestamp: now },
+                });
+              }
+            }
             const curV = player.vitals ?? createInitialVitals();
             player.vitals = { ...curV, stamina: Math.min(100, curV.stamina + 15) };
-            this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 30 };
+            this.hazards = {
+              ...this.hazards,
+              crewScore: this.hazards.crewScore + 30 + combo.bonusScore + engBonus,
+            };
             if (!player.isBot) {
               this.transport.sendTo(player.id, { type: 'player_vitals', playerId: player.id, vitals: player.vitals });
             }
-            if (c.brokeItem && !player.isBot) {
-              this.transport.sendTo(player.id, {
-                type: 'hazard_state',
-                hazards: this.hazards,
-                event: { id: makeId(), kind: 'item_broken', message: `${c.brokeItem.name} đã hỏng!`, timestamp: now },
-              });
-            }
+          } else if (combo.bonusScore > 0 || engBonus > 0) {
+            this.hazards = {
+              ...this.hazards,
+              crewScore: this.hazards.crewScore + combo.bonusScore + engBonus,
+            };
           }
+
+          if (combo.nextCombo >= 2) {
+            this.transport.broadcast({
+              type: 'hazard_state',
+              hazards: this.hazards,
+              event: {
+                id: makeId(),
+                kind: 'combo_bonus',
+                message: `${player.name} chuỗi x${combo.nextCombo}! (+${combo.bonusScore} điểm · tăng tốc${combo.toolSave ? ' · bền công cụ' : ''})`,
+                timestamp: now,
+              },
+            });
+          }
+
           this.transport.broadcast({
             type: 'repair_state',
             repairs: this.repairs,
@@ -1024,7 +1123,7 @@ export class P2PHostRoom {
       case 'restart_match': {
         if (!this.players.has(senderId)) return;
         if (!this.matchEnd && this.repairs.status !== 'failed') return;
-        this.performFullRestart(now, msg.gameMode);
+        this.performFullRestart(now, msg.gameMode, msg.settings);
         break;
       }
 
@@ -1351,7 +1450,11 @@ export class P2PHostRoom {
         let eventMessage = `${player.name} hoàn thành: ${mission.shortName}!`;
 
         const currentVitals = player.vitals ?? createInitialVitals();
-        const updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
+        let updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
+        if (player.specialty === 'medic' && mission.type === 'heal') {
+          const healGain = Math.max(0, updatedVitals.hp - currentVitals.hp);
+          updatedVitals = { ...updatedVitals, hp: Math.min(100, currentVitals.hp + Math.round(healGain * 1.5)) };
+        }
         player.vitals = updatedVitals;
         if (!player.isBot) {
           this.transport.sendTo(player.id, {
@@ -1360,6 +1463,12 @@ export class P2PHostRoom {
             vitals: updatedVitals,
           });
         }
+
+        const combo = applyMissionCombo(player, now);
+        player.missionCombo = combo.nextCombo;
+        player.comboExpiresAt = combo.comboExpiresAt;
+        player.currentTask = mission.shortName;
+        const isMechanic = player.specialty === 'mechanic';
 
         switch (mission.type) {
           case 'recharge_shield':
@@ -1397,7 +1506,7 @@ export class P2PHostRoom {
             break;
           case 'heal':
             hz = { ...hz, crewScore: hz.crewScore + 90, oxygenLevel: Math.min(100, hz.oxygenLevel + 6) };
-            eventMessage = `${player.name} dùng 1 Bộ y tế sơ cứu (+6% O₂)!`;
+            eventMessage = `${player.name} dùng 1 Bộ y tế sơ cứu (+6% O₂${player.specialty === 'medic' ? ' · Bác sĩ +50% máu' : ''})!`;
             break;
           case 'oxygen_garden':
             hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 16) };
@@ -1473,16 +1582,23 @@ export class P2PHostRoom {
           }
           case 'collect_asteroid': {
             const drill = getActiveItemByType(player.inventory, 'mining_drill');
+            const mechExtra = isMechanic ? 1 : 0;
+            const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
             if (drill) {
-              const c = consumeItemDurability(player.inventory, drill.id, 1);
-              player.inventory = c.inventory;
-              this.emitInventoryToPlayer(player);
-              const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
-              hz = { ...hz, crewScore: hz.crewScore + 70, resources: { ...r, rawOre: Math.min(30, r.rawOre + 2) } };
-              eventMessage = `${player.name} dùng Khoan TT thu +5 Quặng thiên thạch thô!`;
+              if (!combo.toolSave) {
+                const c = consumeItemDurability(player.inventory, drill.id, 1);
+                player.inventory = c.inventory;
+                this.emitInventoryToPlayer(player);
+              }
+              hz = { ...hz, crewScore: hz.crewScore + 70, resources: { ...r, rawOre: Math.min(30, r.rawOre + 2 + mechExtra) } };
+              eventMessage = `${player.name} dùng Khoan TT thu +${5 + mechExtra} Quặng thiên thạch thô!`;
             } else {
-              hz = { ...hz, crewScore: hz.crewScore + 55 };
-              eventMessage = `${player.name} thu thập +3 Quặng thiên thạch thô!`;
+              hz = {
+                ...hz,
+                crewScore: hz.crewScore + 55,
+                ...(mechExtra > 0 ? { resources: { ...r, rawOre: Math.min(30, r.rawOre + mechExtra) } } : {}),
+              };
+              eventMessage = `${player.name} thu thập +${3 + mechExtra} Quặng thiên thạch thô!`;
             }
             break;
           }
@@ -1490,10 +1606,31 @@ export class P2PHostRoom {
             hz = { ...hz, crewScore: hz.crewScore + 60 };
             eventMessage = `${player.name} nhận hàng tàu tiếp tế (+2 Kiện, +2 Lương, +2 Y tế)!`;
             break;
-          case 'refine_ore':
-            hz = { ...hz, crewScore: hz.crewScore + 70 };
-            eventMessage = `${player.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
+          case 'refine_ore': {
+            const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
+            hz = {
+              ...hz,
+              crewScore: hz.crewScore + 70,
+              ...(isMechanic
+                ? {
+                    resources: {
+                      ...r,
+                      crystals: Math.min(30, r.crystals + 1),
+                      engineOil: Math.min(30, r.engineOil + 1),
+                    },
+                  }
+                : {}),
+            };
+            eventMessage = isMechanic
+              ? `${player.name} (Thợ máy) điều chế quặng → +3 Tinh thể, +3 Dầu, +6 Đạn!`
+              : `${player.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
             break;
+          }
+        }
+
+        if (combo.bonusScore > 0) {
+          hz = { ...hz, crewScore: hz.crewScore + combo.bonusScore };
+          eventMessage += ` · Chuỗi x${combo.nextCombo} (+${combo.bonusScore}đ)`;
         }
 
         this.hazards = hz;
@@ -1593,6 +1730,112 @@ export class P2PHostRoom {
         this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
         break;
       }
+
+      case 'place_defense': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        const kind: DefenseKind = msg.kind === 'turret' ? 'turret' : 'barricade';
+        const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : player.roomId;
+        if (!roomId) return;
+        const check = canPlaceDefense(this.hazards, kind);
+        if (!check.ok) {
+          if (!player.isBot && check.reason) this.transport.sendTo(player.id, { type: 'error', message: check.reason });
+          return;
+        }
+        const roomInfo = getRoomById(roomId);
+        const px = Number.isFinite(msg.x) ? Number(msg.x) : roomInfo?.waypointX ?? player.x;
+        const py = Number.isFinite(msg.y) ? Number(msg.y) : roomInfo?.waypointY ?? player.y;
+        this.hazards = placeShipDefense(this.hazards, kind, roomId, px, py, player.name, makeId());
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'defense_placed',
+            message: `${player.name} đã dựng ${kind === 'turret' ? 'Ụ súng tự động' : 'Rào chắn'} tại ${roomInfo?.shortName ?? roomId}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'activate_fog': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : player.roomId;
+        if (!roomId) return;
+        const check = canActivateFog(this.hazards, roomId);
+        if (!check.ok) {
+          if (!player.isBot && check.reason) this.transport.sendTo(player.id, { type: 'error', message: check.reason });
+          return;
+        }
+        this.hazards = activateDisinfectFog(this.hazards, roomId, player.name, now, makeId());
+        const roomInfo = getRoomById(roomId);
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'fog_activated',
+            message: `${player.name} kích hoạt phun sương khử trùng tại ${roomInfo?.shortName ?? roomId}! (Zombie chậm 58%)`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'upgrade_ship': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
+        const upgradeKey = msg.upgrade as keyof ShipUpgrades;
+        if (!(upgradeKey in UPGRADE_CATALOG)) return;
+        const check = canPurchaseUpgrade(this.hazards, upgradeKey);
+        if (!check.ok) {
+          if (!player.isBot && check.reason) this.transport.sendTo(player.id, { type: 'error', message: check.reason });
+          return;
+        }
+        this.hazards = applyUpgradePurchase(this.hazards, upgradeKey);
+        const meta = UPGRADE_CATALOG[upgradeKey];
+        const lv = this.hazards.upgrades?.[upgradeKey] ?? 1;
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'upgrade_done',
+            message: `${player.name} đã nâng cấp ${meta.name} lên Cấp ${lv}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'send_ping': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || this.matchEnd) return;
+        const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : player.roomId;
+        if (!roomId) return;
+        const validKinds = new Set<MapPingKind>(['zombie', 'need_oil', 'on_my_way', 'help']);
+        const kind: MapPingKind = validKinds.has(msg.kind as MapPingKind) ? (msg.kind as MapPingKind) : 'help';
+        const roomInfo = getRoomById(roomId);
+        const px = Number.isFinite(msg.x) ? Number(msg.x) : roomInfo?.waypointX ?? player.x;
+        const py = Number.isFinite(msg.y) ? Number(msg.y) : roomInfo?.waypointY ?? player.y;
+        const ping = createMapPing(kind, roomId, player, now, makeId(), px, py);
+        const existing = pruneExpiredPings(this.hazards.pings, now).slice(-4);
+        this.hazards = { ...this.hazards, pings: [...existing, ping] };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'ping_sent',
+            message: `${player.name}: ${ping.label} (${roomInfo?.shortName ?? roomId})`,
+            timestamp: now,
+          },
+        });
+        void PING_DURATION_MS;
+        break;
+      }
     }
   }
 
@@ -1607,7 +1850,7 @@ export class P2PHostRoom {
     if (
       !this.isRosterLocked(now) &&
       this.pendingBotRefills > 0 &&
-      howManyBotsToAdd(humans, bots, getTargetCrewCount(this.gameMode)) > 0 &&
+      howManyBotsToAdd(humans, bots, getTargetCrewCount(this.gameMode, this.settings.targetCrewCount)) > 0 &&
       now >= this.nextBotSpawnAt
     ) {
       this.pendingBotRefills = Math.max(0, this.pendingBotRefills - 1);
@@ -1823,17 +2066,100 @@ export class P2PHostRoom {
 
     // Only living players interact with zombies & vitals drift
     const livingPlayers = Array.from(this.players.values()).filter((p) => !p.isDead);
-    const obTick = tickOutbreakAndZombies(this.hazards, livingPlayers, now, 1, Math.random, this.gameMode);
+    const closedRoomsNow = getClosedRoomSet(this.doorLocks, now);
+    const obTick = tickOutbreakAndZombies(
+      this.hazards,
+      livingPlayers,
+      now,
+      1,
+      Math.random,
+      this.gameMode,
+      closedRoomsNow
+    );
     if (
       obTick.zombiePrepTriggered ||
       obTick.leveledUpNests.length > 0 ||
       obTick.spreadNests.length > 0 ||
       obTick.newlySpawnedZombies > 0 ||
       obTick.attacks.length > 0 ||
-      (this.hazards.outbreak?.zombies.length ?? 0) > 0
+      obTick.bashedRooms.length > 0 ||
+      obTick.brokenDefenses.length > 0 ||
+      obTick.turretShots.length > 0 ||
+      (this.hazards.outbreak?.zombies.length ?? 0) > 0 ||
+      (this.hazards.outbreak?.acidPools?.length ?? 0) > 0 ||
+      (this.hazards.outbreak?.fogZones?.length ?? 0) > 0
     ) {
       this.hazards = obTick.state;
       hzChanged = true;
+    }
+
+    // Reopen doors bashed open by Tank zombies
+    if (obTick.bashedRooms.length > 0) {
+      let doorChanged = false;
+      for (const rid of obTick.bashedRooms) {
+        if (this.doorLocks[rid]) {
+          delete this.doorLocks[rid];
+          doorChanged = true;
+        }
+      }
+      if (doorChanged) this.broadcastSocialState();
+      const rn = getRoomById(obTick.bashedRooms[0])?.shortName ?? obTick.bashedRooms[0];
+      this.transport.broadcast({
+        type: 'hazard_state',
+        hazards: this.hazards,
+        event: {
+          id: makeId(),
+          kind: 'door_bashed',
+          message: `Zombie Tăng đã húc gãy cửa phòng ${rn}!`,
+          timestamp: now,
+        },
+      });
+      hzChanged = false;
+    }
+
+    if (obTick.brokenDefenses.length > 0) {
+      const def = obTick.brokenDefenses[0];
+      const rn = getRoomById(def.roomId)?.shortName ?? def.roomId;
+      this.transport.broadcast({
+        type: 'hazard_state',
+        hazards: this.hazards,
+        event: {
+          id: makeId(),
+          kind: 'defense_broken',
+          message: `${def.kind === 'turret' ? 'Ụ súng' : 'Rào chắn'} tại ${rn} đã bị phá hủy!`,
+          timestamp: now,
+        },
+      });
+      hzChanged = false;
+    }
+
+    // Prune expired pings
+    if (this.hazards.pings && this.hazards.pings.length > 0) {
+      const activePings = pruneExpiredPings(this.hazards.pings, now);
+      if (activePings.length !== this.hazards.pings.length) {
+        this.hazards = { ...this.hazards, pings: activePings };
+        hzChanged = true;
+      }
+    }
+
+    // Drain flashlight battery slowly during blackout
+    if (this.hazards.powerOutage && now - this.lastFlashlightDrainAt >= 3000) {
+      this.lastFlashlightDrainAt = now;
+      for (const p of livingPlayers) {
+        const fl = getActiveItemByType(p.inventory, 'flashlight');
+        if (fl) {
+          const c = consumeItemDurability(p.inventory, fl.id, 1);
+          p.inventory = c.inventory;
+          this.emitInventoryToPlayer(p);
+          if (c.brokeItem && !p.isBot) {
+            this.transport.sendTo(p.id, {
+              type: 'hazard_state',
+              hazards: this.hazards,
+              event: { id: makeId(), kind: 'item_broken', message: `${c.brokeItem.name} đã hết pin!`, timestamp: now },
+            });
+          }
+        }
+      }
     }
 
     if (obTick.zombiePrepTriggered) {

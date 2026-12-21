@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Backpack,
+  Camera,
   Check,
   Copy,
   DoorClosed,
@@ -26,6 +27,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { CREW_SPECIALTY_META } from '../shared/enhancements';
 import { INVENTORY_MAX_SLOTS, ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import { FAULT_TYPE_META } from '../shared/repairs';
 import { getRoomById } from '../shared/shipLayout';
@@ -35,6 +37,7 @@ import {
   SUIT_COLORS,
   type ActiveRepairTask,
   type ChatMessage,
+  type CrewSpecialty,
   type DeadBody,
   type EmoteId,
   type GameMode,
@@ -96,6 +99,9 @@ interface GameHudProps {
   gameMode?: GameMode;
   inventory?: InventoryItem[];
   onOpenInventory?: () => void;
+  selfSpecialty?: CrewSpecialty | null;
+  onOpenCctv?: () => void;
+  onOpenUpgrades?: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -145,6 +151,9 @@ export function GameHud({
   gameMode = 'classic',
   inventory = [],
   onOpenInventory,
+  selfSpecialty = null,
+  onOpenCctv,
+  onOpenUpgrades,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
@@ -152,6 +161,13 @@ export function GameHud({
   const [copied, setCopied] = useState(false);
 
   const isImpostor = role === 'impostor' && gameMode === 'classic';
+  const selfPlayer = players.find((p) => p.id === selfId);
+  const activeCombo =
+    selfPlayer && (selfPlayer.missionCombo ?? 0) >= 2 && (selfPlayer.comboExpiresAt ?? 0) > nowMs
+      ? selfPlayer.missionCombo ?? 0
+      : 0;
+  const effectiveSpecialty = selfSpecialty ?? selfPlayer?.specialty ?? null;
+  const isMedic = effectiveSpecialty === 'medic' && !isImpostor;
   const equippedWeapon = getBestAntiZombieWeapon(inventory);
   const hasWeaponOrSpray = Boolean(equippedWeapon) || (selfVitals?.antivirusCharges ?? 0) > 0;
   const zombiePrepActive =
@@ -245,6 +261,24 @@ export function GameHud({
                 'Phi hành đoàn'
               )}
             </span>
+            {effectiveSpecialty && !isImpostor && gameMode === 'classic' && (
+              <span
+                className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                style={{
+                  borderColor: `${CREW_SPECIALTY_META[effectiveSpecialty].color}80`,
+                  color: CREW_SPECIALTY_META[effectiveSpecialty].color,
+                  backgroundColor: 'rgba(15,23,42,0.75)',
+                }}
+                title={CREW_SPECIALTY_META[effectiveSpecialty].desc}
+              >
+                {CREW_SPECIALTY_META[effectiveSpecialty].name}
+              </span>
+            )}
+            {activeCombo >= 2 && (
+              <span className="font-mono-num rounded border border-amber-400/60 bg-amber-950/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                Chuỗi x{activeCombo}
+              </span>
+            )}
             {gameMode !== 'classic' && (
               <span
                 data-testid="mode-badge"
@@ -477,6 +511,32 @@ export function GameHud({
         {/* Top-Right: Minimap (tablet/desktop) + Compact Controls */}
         <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-2">
           <div className="flex items-center gap-1 sm:gap-1.5">
+            {onOpenCctv && (
+              <button
+                type="button"
+                onClick={onOpenCctv}
+                aria-label="Mở camera an ninh (CCTV)"
+                title="Camera an ninh CCTV [B]"
+                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:text-white"
+              >
+                <Camera className="h-4 w-4" />
+                <span className="hidden sm:inline">CCTV</span>
+              </button>
+            )}
+
+            {onOpenUpgrades && (
+              <button
+                type="button"
+                onClick={onOpenUpgrades}
+                aria-label="Mở nâng cấp & phòng thủ"
+                title="Nâng cấp & Phòng thủ [U]"
+                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:text-white"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span className="hidden text-[10px] text-slate-400 sm:inline">[U]</span>
+              </button>
+            )}
+
             {onOpenInventory && (
               <button
                 type="button"
@@ -630,7 +690,23 @@ export function GameHud({
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
                         {p.isDead ? 'Đã bị loại' : rm ? rm.name : 'Hành lang'}
+                        {!p.isDead && p.specialty && gameMode === 'classic'
+                          ? ` · ${CREW_SPECIALTY_META[p.specialty].name}`
+                          : ''}
                       </div>
+                      {!p.isDead && p.currentTask && (
+                        <div className="truncate text-[10px] text-cyan-300/85">
+                          Việc: {p.currentTask}
+                        </div>
+                      )}
+                      {!p.isDead && isMedic && (
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-emerald-400"
+                            style={{ width: `${Math.max(0, Math.min(100, p.vitals?.hp ?? 100))}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
                     <span className="font-mono-num text-[10px] text-slate-400">
                       {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}

@@ -3,6 +3,7 @@ import { getRoomAtPoint, isPositionClear, moveWithCollision } from './physics';
 import { ROOMS } from './shipLayout';
 import {
   SHIP_SCALE,
+  type AcidPool,
   type GameMode,
   type IncomingAsteroid,
   type OutbreakState,
@@ -10,10 +11,13 @@ import {
   type PlayerVitals,
   type RoomId,
   type RoomMissionType,
+  type RoomSettings,
+  type ShipDefense,
   type ShipHazardState,
   type ShipResources,
   type VirusNest,
   type ZombieState,
+  type ZombieVariant,
 } from './types';
 
 export const HITS_PER_SHIELD_LAYER = 2;
@@ -106,6 +110,58 @@ export function getZombieStatsForLevel(level: number): {
   };
 }
 
+function rollZombieVariant(level: number, rng: () => number): ZombieVariant {
+  const r = rng();
+  if (level >= 5) {
+    if (r < 0.24) return 'runner';
+    if (r < 0.44) return 'tank';
+    if (r < 0.64) return 'spitter';
+    return 'normal';
+  }
+  if (level >= 3) {
+    if (r < 0.25) return 'runner';
+    if (r < 0.4) return 'spitter';
+    if (r < 0.5) return 'tank';
+    return 'normal';
+  }
+  return r < 0.22 ? 'runner' : 'normal';
+}
+
+function scaleZombieForVariant(
+  base: { level: number; maxHp: number; speed: number; damage: number },
+  variant: ZombieVariant,
+  settings?: RoomSettings
+): { level: number; variant: ZombieVariant; maxHp: number; speed: number; damage: number } {
+  const speedMul = settings?.zombieSpeedMul ?? 1;
+  const diff = settings?.difficulty ?? 'normal';
+  const hpMul = diff === 'easy' ? 0.85 : diff === 'hard' ? 1.25 : 1;
+  const dmgMul = diff === 'easy' ? 0.75 : diff === 'hard' ? 1.35 : 1;
+  let maxHp = base.maxHp;
+  let speed = base.speed;
+  let damage = base.damage;
+
+  if (variant === 'runner') {
+    maxHp = Math.max(1, Math.round(maxHp * 0.75));
+    speed = Math.round(speed * 1.48);
+    damage = Math.round(damage * 0.85);
+  } else if (variant === 'tank') {
+    maxHp = Math.max(4, Math.round(maxHp * 2.4));
+    speed = Math.round(speed * 0.74);
+    damage = Math.round(damage * 1.45);
+  } else if (variant === 'spitter') {
+    maxHp = Math.max(2, Math.round(maxHp * 1.1));
+    speed = Math.round(speed * 0.92);
+    damage = Math.round(damage * 0.9);
+  }
+  return {
+    level: base.level,
+    variant,
+    maxHp: Math.max(1, Math.round(maxHp * hpMul)),
+    speed: Math.max(60, Math.round(speed * speedMul)),
+    damage: Math.max(4, Math.round(damage * dmgMul)),
+  };
+}
+
 export function createInitialResources(): ShipResources {
   return {
     rawOre: 0,
@@ -136,8 +192,13 @@ export function createInitialOutbreak(): OutbreakState {
   };
 }
 
-export function createInitialHazards(now: number, gameMode: GameMode = 'classic'): ShipHazardState {
+export function createInitialHazards(
+  now: number,
+  gameMode: GameMode = 'classic',
+  settings?: RoomSettings
+): ShipHazardState {
   const isZombie = gameMode === 'zombie';
+  const prepMs = settings?.zombiePrepSec ? settings.zombiePrepSec * 1000 : ZOMBIE_PREP_DURATION_MS;
   return {
     shieldLayers: INITIAL_SHIELD_LAYERS,
     maxShieldLayers: MAX_SHIELD_LAYERS,
@@ -159,11 +220,17 @@ export function createInitialHazards(now: number, gameMode: GameMode = 'classic'
     outbreak: isZombie
       ? {
           ...createInitialOutbreak(),
-          prepEndsAt: now + ZOMBIE_PREP_DURATION_MS,
+          prepEndsAt: now + prepMs,
           started: false,
           maxNestLevel: 0,
+          acidPools: [],
+          fogZones: [],
         }
-      : createInitialOutbreak(),
+      : { ...createInitialOutbreak(), acidPools: [], fogZones: [] },
+    defenses: [],
+    upgrades: { backupBattery: 0, moveSpeed: 0, oxygenRegen: 0, flashlightBoost: 0 },
+    pings: [],
+    ...(settings ? { settings } : {}),
   };
 }
 
@@ -389,7 +456,11 @@ export function tickShipPower(
   let nextOut = wasOut;
 
   if (res.engineOil <= 0) {
-    nextLevel = Math.max(0, Math.round((curLevel - POWER_DRAIN_NO_OIL_PER_SEC * dt) * 10) / 10);
+    const batLv = state.upgrades?.backupBattery ?? 0;
+    const diff = state.settings?.difficulty ?? 'normal';
+    const diffMul = diff === 'easy' ? 0.75 : diff === 'hard' ? 1.3 : 1;
+    const drainMul = Math.max(0.28, (1 - batLv * 0.22) * diffMul);
+    nextLevel = Math.max(0, Math.round((curLevel - POWER_DRAIN_NO_OIL_PER_SEC * drainMul * dt) * 10) / 10);
     if (nextLevel <= 0) {
       nextLevel = 0;
       nextOut = true;
@@ -401,13 +472,20 @@ export function tickShipPower(
     }
   }
 
-  if (nextLevel === curLevel && nextOut === wasOut) {
+  // Passive oxygen regen from ship upgrade
+  const o2RegenLv = state.upgrades?.oxygenRegen ?? 0;
+  const nextO2 = o2RegenLv > 0
+    ? Math.min(100, Math.round((state.oxygenLevel + o2RegenLv * 0.45 * dt) * 10) / 10)
+    : state.oxygenLevel;
+
+  if (nextLevel === curLevel && nextOut === wasOut && nextO2 === state.oxygenLevel) {
     return { state, turnedOff: false, turnedOn: false };
   }
 
   return {
     state: {
       ...state,
+      oxygenLevel: nextO2,
       powerLevel: nextLevel,
       powerOutage: nextOut,
     },
@@ -687,13 +765,15 @@ export function spawnZombieOutbreakNest(
     revealed: options?.revealed ?? true,
   };
 
-  const zStats = getZombieStatsForLevel(lv);
+  const baseStats = getZombieStatsForLevel(lv);
   const burst = options?.initialZombieBurst ?? Math.min(6, Math.max(1, lv));
   const zombies: ZombieState[] = [...outbreak.zombies];
   for (let i = 0; i < burst && zombies.length < ZOMBIE_MAX_ACTIVE_ZOMBIES; i++) {
     const ang = (Math.PI * 2 * i) / Math.max(1, burst) + rng() * 0.4;
     const dist = 34 + rng() * 44;
     const zPos = moveWithCollision(loc.x, loc.y, Math.cos(ang) * dist, Math.sin(ang) * dist, ZOMBIE_RADIUS);
+    const variant = i === 0 ? 'normal' : rollZombieVariant(lv, rng);
+    const zStats = scaleZombieForVariant(baseStats, variant, state.settings);
     zombies.push({
       id: `zmb_lv${lv}_${now}_${i}_${Math.floor(rng() * 999)}`,
       nestId,
@@ -704,6 +784,7 @@ export function spawnZombieOutbreakNest(
       hp: zStats.maxHp,
       maxHp: zStats.maxHp,
       level: zStats.level,
+      variant: zStats.variant,
       speed: zStats.speed,
       damage: zStats.damage,
       lastAttackAt: 0,
@@ -753,12 +834,24 @@ export interface ZombieAttackEvent {
   playerId: string;
   zombieId: string;
   damage: number;
+  fromAcid?: boolean;
+}
+
+export interface TurretShotEvent {
+  defenseId: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  killed: boolean;
 }
 
 /**
  * Advances active virus nests (prep trigger in zombie mode, level-up 1..10,
  * lower-level nest spreading, periodic zombie summoning) and zombie chase AI
  * using wall-sliding collision (`moveWithCollision`) so zombies stay on ship floors.
+ * Also processes Zombie variants (runner, tank door-bashing, spitter acid pools),
+ * room-wide disinfect fog zones, barricades, and auto-turrets.
  */
 export function tickOutbreakAndZombies(
   state: ShipHazardState,
@@ -766,7 +859,8 @@ export function tickOutbreakAndZombies(
   now: number,
   dtSec: number,
   rng: () => number = Math.random,
-  gameMode: GameMode = 'classic'
+  gameMode: GameMode = 'classic',
+  closedRooms?: ReadonlySet<RoomId>
 ): {
   state: ShipHazardState;
   attacks: ZombieAttackEvent[];
@@ -774,12 +868,18 @@ export function tickOutbreakAndZombies(
   zombiePrepTriggered?: VirusNest | null;
   leveledUpNests: VirusNest[];
   spreadNests: VirusNest[];
+  bashedRooms: RoomId[];
+  brokenDefenses: ShipDefense[];
+  turretShots: TurretShotEvent[];
 } {
   let workingState = state;
   let outbreak = workingState.outbreak ?? createInitialOutbreak();
   let zombiePrepTriggered: VirusNest | null = null;
   const leveledUpNests: VirusNest[] = [];
   const spreadNests: VirusNest[] = [];
+  const bashedRooms: RoomId[] = [];
+  const brokenDefenses: ShipDefense[] = [];
+  const turretShots: TurretShotEvent[] = [];
 
   // Zombie mode 3-minute prep countdown -> spawn initial Level-5 nest in a random room
   if (gameMode === 'zombie' && !outbreak.started && outbreak.prepEndsAt) {
@@ -791,6 +891,9 @@ export function tickOutbreakAndZombies(
         zombiePrepTriggered: null,
         leveledUpNests: [],
         spreadNests: [],
+        bashedRooms: [],
+        brokenDefenses: [],
+        turretShots: [],
       };
     }
     const excluded = new Set<RoomId>(['lounge', 'medbay']);
@@ -813,6 +916,9 @@ export function tickOutbreakAndZombies(
       zombiePrepTriggered,
       leveledUpNests,
       spreadNests,
+      bashedRooms,
+      brokenDefenses,
+      turretShots,
     };
   }
 
@@ -846,10 +952,12 @@ export function tickOutbreakAndZombies(
     // Spawn zombies (faster & stronger & more zombies per wave at higher level)
     if (now >= n.nextSpawnAt && zombies.length < maxZombiesCap) {
       const burst = isZombieMode ? getNestSpawnBurstCount(n.level) : 1;
-      const zStats = getZombieStatsForLevel(n.level);
+      const baseStats = getZombieStatsForLevel(n.level);
       for (let k = 0; k < burst && zombies.length < maxZombiesCap; k++) {
         const ang = rng() * Math.PI * 2;
         const pos = moveWithCollision(n.x, n.y, Math.cos(ang) * (32 + rng() * 20), Math.sin(ang) * (32 + rng() * 20), ZOMBIE_RADIUS);
+        const variant = rollZombieVariant(n.level, rng);
+        const zStats = scaleZombieForVariant(baseStats, variant, workingState.settings);
         zombies.push({
           id: `zmb_${now}_${k}_${Math.floor(rng() * 9999)}`,
           nestId: n.id,
@@ -860,6 +968,7 @@ export function tickOutbreakAndZombies(
           hp: zStats.maxHp,
           maxHp: zStats.maxHp,
           level: zStats.level,
+          variant: zStats.variant,
           speed: zStats.speed,
           damage: zStats.damage,
           lastAttackAt: 0,
@@ -917,11 +1026,13 @@ export function tickOutbreakAndZombies(
     spreadNests.push(childNest);
     if (lv > maxNestLevel) maxNestLevel = lv;
 
-    const zStats = getZombieStatsForLevel(lv);
+    const baseStats = getZombieStatsForLevel(lv);
     const initialCount = Math.min(2, lv);
     for (let i = 0; i < initialCount && zombies.length < maxZombiesCap; i++) {
       const ang = rng() * Math.PI * 2;
       const pos = moveWithCollision(loc.x, loc.y, Math.cos(ang) * 32, Math.sin(ang) * 32, ZOMBIE_RADIUS);
+      const variant = rollZombieVariant(lv, rng);
+      const zStats = scaleZombieForVariant(baseStats, variant, workingState.settings);
       zombies.push({
         id: `zmb_sp_${now}_${i}_${Math.floor(rng() * 9999)}`,
         nestId: childNest.id,
@@ -932,6 +1043,7 @@ export function tickOutbreakAndZombies(
         hp: zStats.maxHp,
         maxHp: zStats.maxHp,
         level: zStats.level,
+        variant: zStats.variant,
         speed: zStats.speed,
         damage: zStats.damage,
         lastAttackAt: 0,
@@ -942,6 +1054,16 @@ export function tickOutbreakAndZombies(
 
   const attacks: ZombieAttackEvent[] = [];
   const chaseRange = isZombieMode ? 1450 : 820;
+
+  // Prune expired fog zones & acid pools
+  const fogZones = (outbreak.fogZones ?? []).filter((f) => f.expiresAt > now);
+  const fogRoomSet = new Set<RoomId>(fogZones.map((f) => f.roomId));
+  let acidPools: AcidPool[] = (outbreak.acidPools ?? []).filter((a) => a.expiresAt > now);
+
+  // Clone defenses for mutation
+  let defenses: ShipDefense[] = (workingState.defenses ?? []).map((d) => ({ ...d }));
+  let zombiesDefeatedDelta = 0;
+  let scoreDelta = 0;
 
   const moveAlongWaypoints = (z: ZombieState, step: number): number => {
     const wps = z.waypoints;
@@ -977,7 +1099,36 @@ export function tickOutbreakAndZombies(
     }
     const zSpeed = z.speed ?? ZOMBIE_SPEED;
     const zDamage = z.damage ?? ZOMBIE_ATTACK_DAMAGE;
-    const step = Math.min(dtSec, 1.5) * zSpeed;
+    const inFog = Boolean(z.roomId && fogRoomSet.has(z.roomId));
+    const nearBarricade = defenses.find(
+      (d) => d.kind === 'barricade' && d.hp > 0 && Math.hypot(d.x - z.x, d.y - z.y) <= 72
+    );
+    const fogMul = inFog ? 0.42 : 1;
+    const barMul = nearBarricade ? 0.25 : 1;
+    const step = Math.min(dtSec, 1.5) * zSpeed * fogMul * barMul;
+
+    // Tank zombies can bash down closed doors
+    if (
+      z.variant === 'tank' &&
+      closedRooms &&
+      closedRooms.size > 0 &&
+      z.roomId &&
+      closedRooms.has(z.roomId) &&
+      now - (z.lastDoorBashAt ?? 0) >= 6000
+    ) {
+      z.lastDoorBashAt = now;
+      if (!bashedRooms.includes(z.roomId)) bashedRooms.push(z.roomId);
+    }
+
+    // Barricade takes hits from nearby zombie
+    if (nearBarricade && now - z.lastAttackAt >= ZOMBIE_ATTACK_COOLDOWN_MS) {
+      z.lastAttackAt = now;
+      nearBarricade.hp = Math.max(0, nearBarricade.hp - (z.variant === 'tank' ? 2 : 1));
+      if (nearBarricade.hp <= 0) {
+        brokenDefenses.push({ ...nearBarricade });
+      }
+      continue;
+    }
 
     // Find nearest living player on the ship
     let target: PlayerState | null = null;
@@ -991,6 +1142,24 @@ export function tickOutbreakAndZombies(
         bestDist = d;
         target = p;
       }
+    }
+
+    // Spitter zombies spit acid pools when reasonably close to a target
+    if (
+      z.variant === 'spitter' &&
+      target &&
+      bestDist <= 280 &&
+      acidPools.length < 14 &&
+      now - (z.lastSpitAt ?? 0) >= 8500
+    ) {
+      z.lastSpitAt = now;
+      acidPools.push({
+        id: `acid_${now}_${Math.floor(rng() * 9999)}`,
+        x: Math.round(target.x + (rng() - 0.5) * 32),
+        y: Math.round(target.y + (rng() - 0.5) * 32),
+        radius: 56,
+        expiresAt: now + 14_000,
+      });
     }
 
     if (target && bestDist <= chaseRange) {
@@ -1102,20 +1271,74 @@ export function tickOutbreakAndZombies(
     }
   }
 
+  // Remove broken barricades/turrets
+  defenses = defenses.filter((d) => d.hp > 0);
+
+  // Auto-turrets fire at nearest zombie in range
+  for (const def of defenses) {
+    if (def.kind !== 'turret') continue;
+    if (now - (def.lastFiredAt ?? 0) < 1100) continue;
+    let bestIdx = -1;
+    let bestDist = 340;
+    for (let zi = 0; zi < zombies.length; zi++) {
+      const d = Math.hypot(zombies[zi].x - def.x, zombies[zi].y - def.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestIdx = zi;
+      }
+    }
+    if (bestIdx >= 0) {
+      def.lastFiredAt = now;
+      const targetZ = zombies[bestIdx];
+      targetZ.hp -= 1;
+      const killed = targetZ.hp <= 0;
+      turretShots.push({
+        defenseId: def.id,
+        fromX: def.x,
+        fromY: def.y,
+        toX: targetZ.x,
+        toY: targetZ.y,
+        killed,
+      });
+      if (killed) {
+        zombiesDefeatedDelta += 1;
+        scoreDelta += 35 + (targetZ.level ?? 1) * 5;
+        zombies.splice(bestIdx, 1);
+      }
+    }
+  }
+
+  // Acid pool damage ticks against players standing in acid
+  for (const p of players) {
+    if (p.isDead) continue;
+    const hitPool = acidPools.find((pool) => Math.hypot(p.x - pool.x, p.y - pool.y) <= pool.radius);
+    if (hitPool) {
+      attacks.push({ playerId: p.id, zombieId: hitPool.id, damage: 4, fromAcid: true });
+    }
+  }
+
   return {
     attacks,
     newlySpawnedZombies,
     zombiePrepTriggered,
     leveledUpNests,
     spreadNests,
+    bashedRooms,
+    brokenDefenses,
+    turretShots,
     state: {
       ...workingState,
+      crewScore: workingState.crewScore + scoreDelta,
+      defenses,
       outbreak: {
         ...outbreak,
         active: nextNests.length > 0 || zombies.length > 0,
         nests: nextNests,
         zombies,
+        zombiesDefeated: outbreak.zombiesDefeated + zombiesDefeatedDelta,
         maxNestLevel,
+        acidPools,
+        fogZones,
       },
     },
   };

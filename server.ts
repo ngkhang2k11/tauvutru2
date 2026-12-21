@@ -94,28 +94,49 @@ import {
   useConsumableItem,
 } from './src/shared/inventory';
 import {
+  DEFAULT_ROOM_SETTINGS,
+  UPGRADE_CATALOG,
+  activateDisinfectFog,
+  applyMissionCombo,
+  applyUpgradePurchase,
+  assignCrewSpecialties,
+  canActivateFog,
+  canPlaceDefense,
+  canPurchaseUpgrade,
+  createMapPing,
+  getDefaultSettingsForMode,
+  placeShipDefense,
+  pruneExpiredPings,
+  sanitizeRoomSettings,
+} from './src/shared/enhancements';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
   PLAYER_RADIUS,
   SUIT_COLORS,
   type ChatMessage,
   type ClientToServerMessage,
+  type CrewSpecialty,
   type DeadBody,
+  type DefenseKind,
   type DoorLockEntry,
   type EjectionResult,
   type EmergencySabotageState,
   type EmoteId,
   type GameMode,
   type ItemType,
+  type MapPingKind,
   type MatchEndState,
   type MeetingState,
   type PlayerRole,
   type PlayerState,
   type RepairRoundState,
   type RoomId,
+  type RoomSettings,
   type RtcSignalPayload,
   type ServerToClientMessage,
   type ShipHazardState,
+  type ShipUpgrades,
   type SocialState,
 } from './src/shared/types';
 
@@ -193,6 +214,9 @@ interface RoomRecord {
   matchEnd: MatchEndState | null;
   rolesAssigned: boolean;
   gameMode: GameMode;
+  settings: RoomSettings;
+  specialties: Map<string, CrewSpecialty>;
+  lastFlashlightDrainAt: number;
 }
 
 function isRosterLockedInRoom(room: RoomRecord, now: number): boolean {
@@ -317,11 +341,13 @@ function sendRoleToEntry(room: RoomRecord, playerId: string): void {
   const entry = room.players.get(playerId);
   if (!entry || !entry.client) return;
   const role = room.roles.get(playerId) ?? 'crew';
+  const specialty = role === 'crew' ? room.specialties.get(playerId) : undefined;
   send(entry.client.ws, {
     type: 'role_assigned',
     role,
     fellowImpostorIds: getFellowImpostorIds(room, playerId),
     killCooldownUntil: role === 'impostor' ? room.killCooldowns.get(playerId) ?? 0 : 0,
+    ...(specialty ? { specialty } : {}),
   });
 }
 
@@ -333,6 +359,13 @@ function assignMatchRolesInRoom(room: RoomRecord, now: number): void {
   }
   room.roles = assignRoles(ids, Math.random, humanIds, undefined, room.gameMode);
   room.rolesAssigned = true;
+  room.specialties =
+    room.gameMode === 'classic'
+      ? assignCrewSpecialties(ids, room.roles, Math.random)
+      : new Map();
+  for (const [id, entry] of room.players) {
+    entry.state.specialty = room.specialties.get(id);
+  }
   room.killCooldowns.clear();
   for (const [id, role] of room.roles) {
     if (role === 'impostor') {
@@ -519,14 +552,30 @@ function finishMeetingInRoom(room: RoomRecord, now: number): void {
   }
 }
 
-function performFullRestartInRoom(room: RoomRecord, now: number, nextMode?: GameMode): void {
+function performFullRestartInRoom(
+  room: RoomRecord,
+  now: number,
+  nextMode?: GameMode,
+  nextSettings?: Partial<RoomSettings>
+): void {
   if (nextMode) {
     room.gameMode = safeGameMode(nextMode);
   }
+  if (nextSettings) {
+    room.settings = sanitizeRoomSettings(nextSettings, room.gameMode);
+  } else if (nextMode) {
+    room.settings = sanitizeRoomSettings(
+      { ...getDefaultSettingsForMode(room.gameMode), ...DEFAULT_ROOM_SETTINGS, ...room.settings },
+      room.gameMode
+    );
+  }
   room.matchStartedAt = now;
   room.pendingBotRefills = 0;
-  room.repairs = createRepairRound(now, { roundNumber: 1 });
-  room.hazards = createInitialHazards(now, room.gameMode);
+  room.repairs = createRepairRound(now, {
+    roundNumber: 1,
+    count: room.settings.faultsPerRound,
+  });
+  room.hazards = createInitialHazards(now, room.gameMode, room.settings);
   room.deadBodies = [];
   room.doorLocks = {};
   room.lastVentAt.clear();
@@ -549,6 +598,9 @@ function performFullRestartInRoom(room: RoomRecord, now: number, nextMode?: Game
     entry.state.roomId = getRoomAtPoint(spawn.x, spawn.y);
     entry.state.vitals = createInitialVitals();
     entry.state.inventory = [];
+    entry.state.missionCombo = 0;
+    entry.state.comboExpiresAt = 0;
+    entry.state.currentTask = undefined;
     resetBotBrainInRoom(room, entry.state.id, spawn.x, spawn.y, now);
     send(entry.client?.ws, {
       type: 'player_vitals',
@@ -591,7 +643,11 @@ function removeBotFromRoom(room: RoomRecord, botId: string): void {
 
 function yieldBotsForHumanInRoom(room: RoomRecord, now: number): PlayerRole {
   const { humans, bots } = getRoomCounts(room);
-  const yieldCount = howManyBotsShouldYield(humans, bots, getTargetCrewCount(room.gameMode));
+  const yieldCount = howManyBotsShouldYield(
+    humans,
+    bots,
+    getTargetCrewCount(room.gameMode, room.settings.targetCrewCount)
+  );
   if (yieldCount <= 0) return 'crew';
 
   let inheritedRole: PlayerRole = 'crew';
@@ -744,7 +800,11 @@ function joinRoomInternal(
   // Populate smart AI crewmates immediately for newly created rooms
   if (isHost && room.botBrains.size === 0) {
     const counts = getRoomCounts(room);
-    const needed = howManyBotsToAdd(counts.humans, counts.bots, getTargetCrewCount(room.gameMode));
+    const needed = howManyBotsToAdd(
+      counts.humans,
+      counts.bots,
+      getTargetCrewCount(room.gameMode, room.settings.targetCrewCount)
+    );
     for (let i = 0; i < needed; i++) {
       spawnBotInRoom(room, now, false);
     }
@@ -755,6 +815,7 @@ function joinRoomInternal(
 
   room.repairs = resolveRoundStatus(room.repairs, now);
   const myRole = room.roles.get(client.id) ?? 'crew';
+  const mySpecialty = myRole === 'crew' ? room.specialties.get(client.id) : undefined;
   send(client.ws, {
     type: 'room_joined',
     roomCode: room.code,
@@ -769,6 +830,8 @@ function joinRoomInternal(
     killCooldownUntil: myRole === 'impostor' ? room.killCooldowns.get(client.id) ?? 0 : 0,
     isHost,
     gameMode: room.gameMode,
+    settings: room.settings,
+    ...(mySpecialty ? { specialty: mySpecialty } : {}),
   });
 
   broadcast(room, { type: 'player_joined', player: playerState }, client.id);
@@ -815,6 +878,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         typeof msg.preferredCode === 'string' ? normalizeRoomCode(msg.preferredCode) : '';
       let code = preferred.length === 6 && !rooms.has(preferred) ? preferred : generateRoomCode();
       const gameMode = safeGameMode(msg.gameMode);
+      const settings = sanitizeRoomSettings(msg.settings, gameMode);
       const room: RoomRecord = {
         code,
         hostId: client.id,
@@ -826,8 +890,8 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         matchStartedAt: now,
         pendingBotRefills: 0,
         chat: [],
-        repairs: createRepairRound(now, { roundNumber: 1 }),
-        hazards: createInitialHazards(now, gameMode),
+        repairs: createRepairRound(now, { roundNumber: 1, count: settings.faultsPerRound }),
+        hazards: createInitialHazards(now, gameMode, settings),
         createdAt: now,
         roles: new Map(),
         killCooldowns: new Map(),
@@ -841,6 +905,9 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         matchEnd: null,
         rolesAssigned: false,
         gameMode,
+        settings,
+        specialties: new Map(),
+        lastFlashlightDrainAt: 0,
       };
       rooms.set(code, room);
       joinRoomInternal(client, room, msg.name, msg.colorId, true);
@@ -1015,22 +1082,53 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         broadcastSocialState(room);
       }
       if (res.changed) {
+        const combo = applyMissionCombo(entry.state, now);
+        entry.state.missionCombo = combo.nextCombo;
+        entry.state.comboExpiresAt = combo.comboExpiresAt;
+        const roomName = getRoomById(REPAIR_STATION_MAP.get(msg.stationId)?.roomId)?.shortName ?? 'trạm';
+        entry.state.currentTask = `Vừa sửa ${roomName}`;
+        const isEngineer = entry.state.specialty === 'engineer';
+        const engBonus = isEngineer ? 20 : 0;
+        const saveTool = combo.toolSave || (isEngineer && Math.random() < 0.5);
+
         const wrench = getActiveItemByType(entry.state.inventory, 'repair_wrench');
         if (wrench) {
-          const c = consumeItemDurability(entry.state.inventory, wrench.id, 1);
-          entry.state.inventory = c.inventory;
-          sendInventoryToEntry(room, entry.state.id);
+          if (!saveTool) {
+            const c = consumeItemDurability(entry.state.inventory, wrench.id, 1);
+            entry.state.inventory = c.inventory;
+            sendInventoryToEntry(room, entry.state.id);
+            if (c.brokeItem) {
+              send(entry.client?.ws, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: { id: crypto.randomUUID(), kind: 'item_broken', message: `${c.brokeItem.name} đã hỏng!`, timestamp: now },
+              });
+            }
+          }
           const curV = entry.state.vitals ?? createInitialVitals();
           entry.state.vitals = { ...curV, stamina: Math.min(100, curV.stamina + 15) };
-          room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 30 };
+          room.hazards = {
+            ...room.hazards,
+            crewScore: room.hazards.crewScore + 30 + combo.bonusScore + engBonus,
+          };
           send(entry.client?.ws, { type: 'player_vitals', playerId: entry.state.id, vitals: entry.state.vitals });
-          if (c.brokeItem) {
-            send(entry.client?.ws, {
-              type: 'hazard_state',
-              hazards: room.hazards,
-              event: { id: crypto.randomUUID(), kind: 'item_broken', message: `${c.brokeItem.name} đã hỏng!`, timestamp: now },
-            });
-          }
+        } else if (combo.bonusScore > 0 || engBonus > 0) {
+          room.hazards = {
+            ...room.hazards,
+            crewScore: room.hazards.crewScore + combo.bonusScore + engBonus,
+          };
+        }
+        if (combo.nextCombo >= 2) {
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: room.hazards,
+            event: {
+              id: crypto.randomUUID(),
+              kind: 'combo_bonus',
+              message: `${entry.state.name} chuỗi x${combo.nextCombo}! (+${combo.bonusScore} điểm · tăng tốc${combo.toolSave ? ' · bền công cụ' : ''})`,
+              timestamp: now,
+            },
+          });
         }
         broadcast(room, {
           type: 'repair_state',
@@ -1059,7 +1157,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const room = rooms.get(client.roomCode);
       if (!room || !entryIsInRoom(room, client.id)) return;
       if (!room.matchEnd && room.repairs.status !== 'failed') return;
-      performFullRestartInRoom(room, now, msg.gameMode);
+      performFullRestartInRoom(room, now, msg.gameMode, msg.settings);
       break;
     }
 
@@ -1386,13 +1484,23 @@ function handleClientMessage(client: ClientRecord, data: string): void {
 
       // Apply personal survival stat refills (Máu, Độ no, Thể lực, Thuốc kháng virus)
       const currentVitals = entry.state.vitals ?? createInitialVitals();
-      const updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
+      let updatedVitals = applyMissionRewardsToVitals(currentVitals, mission.type);
+      if (entry.state.specialty === 'medic' && mission.type === 'heal') {
+        const healGain = Math.max(0, updatedVitals.hp - currentVitals.hp);
+        updatedVitals = { ...updatedVitals, hp: Math.min(100, currentVitals.hp + Math.round(healGain * 1.5)) };
+      }
       entry.state.vitals = updatedVitals;
       send(entry.client?.ws, {
         type: 'player_vitals',
         playerId: entry.state.id,
         vitals: updatedVitals,
       });
+
+      const combo = applyMissionCombo(entry.state, now);
+      entry.state.missionCombo = combo.nextCombo;
+      entry.state.comboExpiresAt = combo.comboExpiresAt;
+      entry.state.currentTask = mission.shortName;
+      const isMechanic = entry.state.specialty === 'mechanic';
 
       switch (mission.type) {
         case 'recharge_shield':
@@ -1534,16 +1642,23 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         }
         case 'collect_asteroid': {
           const drill = getActiveItemByType(entry.state.inventory, 'mining_drill');
+          const mechExtra = isMechanic ? 1 : 0;
+          const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
           if (drill) {
-            const c = consumeItemDurability(entry.state.inventory, drill.id, 1);
-            entry.state.inventory = c.inventory;
-            sendInventoryToEntry(room, entry.state.id);
-            const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
-            hz = { ...hz, crewScore: hz.crewScore + 70, resources: { ...r, rawOre: Math.min(30, r.rawOre + 2) } };
-            eventMessage = `${entry.state.name} dùng Khoan TT thu +5 Quặng thiên thạch thô!`;
+            if (!combo.toolSave) {
+              const c = consumeItemDurability(entry.state.inventory, drill.id, 1);
+              entry.state.inventory = c.inventory;
+              sendInventoryToEntry(room, entry.state.id);
+            }
+            hz = { ...hz, crewScore: hz.crewScore + 70, resources: { ...r, rawOre: Math.min(30, r.rawOre + 2 + mechExtra) } };
+            eventMessage = `${entry.state.name} dùng Khoan TT thu +${5 + mechExtra} Quặng thiên thạch thô!`;
           } else {
-            hz = { ...hz, crewScore: hz.crewScore + 55 };
-            eventMessage = `${entry.state.name} thu thập +3 Quặng thiên thạch thô!`;
+            hz = {
+              ...hz,
+              crewScore: hz.crewScore + 55,
+              ...(mechExtra > 0 ? { resources: { ...r, rawOre: Math.min(30, r.rawOre + mechExtra) } } : {}),
+            };
+            eventMessage = `${entry.state.name} thu thập +${3 + mechExtra} Quặng thiên thạch thô!`;
           }
           break;
         }
@@ -1551,10 +1666,31 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           hz = { ...hz, crewScore: hz.crewScore + 60 };
           eventMessage = `${entry.state.name} nhận hàng tàu tiếp tế (+2 Kiện, +2 Lương, +2 Y tế)!`;
           break;
-        case 'refine_ore':
-          hz = { ...hz, crewScore: hz.crewScore + 70 };
-          eventMessage = `${entry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
+        case 'refine_ore': {
+          const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
+          hz = {
+            ...hz,
+            crewScore: hz.crewScore + 70,
+            ...(isMechanic
+              ? {
+                  resources: {
+                    ...r,
+                    crystals: Math.min(30, r.crystals + 1),
+                    engineOil: Math.min(30, r.engineOil + 1),
+                  },
+                }
+              : {}),
+          };
+          eventMessage = isMechanic
+            ? `${entry.state.name} (Thợ máy) điều chế quặng → +3 Tinh thể, +3 Dầu, +6 Đạn!`
+            : `${entry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
           break;
+        }
+      }
+
+      if (combo.bonusScore > 0) {
+        hz = { ...hz, crewScore: hz.crewScore + combo.bonusScore };
+        eventMessage += ` · Chuỗi x${combo.nextCombo} (+${combo.bonusScore}đ)`;
       }
 
       room.hazards = hz;
@@ -1661,6 +1797,123 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const res = spawnIncomingAsteroid(room.hazards, now);
       room.hazards = res.state;
       broadcast(room, { type: 'hazard_state', hazards: room.hazards });
+      break;
+    }
+
+    case 'place_defense': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const kind: DefenseKind = msg.kind === 'turret' ? 'turret' : 'barricade';
+      const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : entry.state.roomId;
+      if (!roomId) return;
+      const check = canPlaceDefense(room.hazards, kind);
+      if (!check.ok) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      const roomInfo = getRoomById(roomId);
+      const px = Number.isFinite(msg.x) ? Number(msg.x) : roomInfo?.waypointX ?? entry.state.x;
+      const py = Number.isFinite(msg.y) ? Number(msg.y) : roomInfo?.waypointY ?? entry.state.y;
+      room.hazards = placeShipDefense(room.hazards, kind, roomId, px, py, entry.state.name, crypto.randomUUID());
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'defense_placed',
+          message: `${entry.state.name} đã dựng ${kind === 'turret' ? 'Ụ súng tự động' : 'Rào chắn'} tại ${roomInfo?.shortName ?? roomId}!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'activate_fog': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : entry.state.roomId;
+      if (!roomId) return;
+      const check = canActivateFog(room.hazards, roomId);
+      if (!check.ok) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      room.hazards = activateDisinfectFog(room.hazards, roomId, entry.state.name, now, crypto.randomUUID());
+      const roomInfo = getRoomById(roomId);
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'fog_activated',
+          message: `${entry.state.name} kích hoạt phun sương khử trùng tại ${roomInfo?.shortName ?? roomId}! (Zombie chậm 58%)`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'upgrade_ship': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const upgradeKey = msg.upgrade as keyof ShipUpgrades;
+      if (!(upgradeKey in UPGRADE_CATALOG)) return;
+      const check = canPurchaseUpgrade(room.hazards, upgradeKey);
+      if (!check.ok) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      room.hazards = applyUpgradePurchase(room.hazards, upgradeKey);
+      const meta = UPGRADE_CATALOG[upgradeKey];
+      const lv = room.hazards.upgrades?.[upgradeKey] ?? 1;
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'upgrade_done',
+          message: `${entry.state.name} đã nâng cấp ${meta.name} lên Cấp ${lv}!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'send_ping': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd) return;
+      const roomId = typeof msg.roomId === 'string' && VALID_ROOM_IDS.has(msg.roomId as RoomId) ? (msg.roomId as RoomId) : entry.state.roomId;
+      if (!roomId) return;
+      const validKinds = new Set<MapPingKind>(['zombie', 'need_oil', 'on_my_way', 'help']);
+      const kind: MapPingKind = validKinds.has(msg.kind as MapPingKind) ? (msg.kind as MapPingKind) : 'help';
+      const roomInfo = getRoomById(roomId);
+      const px = Number.isFinite(msg.x) ? Number(msg.x) : roomInfo?.waypointX ?? entry.state.x;
+      const py = Number.isFinite(msg.y) ? Number(msg.y) : roomInfo?.waypointY ?? entry.state.y;
+      const ping = createMapPing(kind, roomId, entry.state, now, crypto.randomUUID(), px, py);
+      const existing = pruneExpiredPings(room.hazards.pings, now).slice(-4);
+      room.hazards = { ...room.hazards, pings: [...existing, ping] };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'ping_sent',
+          message: `${entry.state.name}: ${ping.label} (${roomInfo?.shortName ?? roomId})`,
+          timestamp: now,
+        },
+      });
       break;
     }
   }
@@ -2200,17 +2453,98 @@ async function startServer(): Promise<void> {
 
       // Tick virus nests summoning, leveling, spreading & zombies chasing players
       const playerList = Array.from(room.players.values()).map((p) => p.state).filter((p) => !p.isDead);
-      const obTick = tickOutbreakAndZombies(room.hazards, playerList, now, 1, Math.random, room.gameMode);
+      const closedRoomsNow = getClosedRoomSet(room.doorLocks, now);
+      const obTick = tickOutbreakAndZombies(
+        room.hazards,
+        playerList,
+        now,
+        1,
+        Math.random,
+        room.gameMode,
+        closedRoomsNow
+      );
       if (
         obTick.zombiePrepTriggered ||
         obTick.leveledUpNests.length > 0 ||
         obTick.spreadNests.length > 0 ||
         obTick.newlySpawnedZombies > 0 ||
         obTick.attacks.length > 0 ||
-        (room.hazards.outbreak?.zombies.length ?? 0) > 0
+        obTick.bashedRooms.length > 0 ||
+        obTick.brokenDefenses.length > 0 ||
+        obTick.turretShots.length > 0 ||
+        (room.hazards.outbreak?.zombies.length ?? 0) > 0 ||
+        (room.hazards.outbreak?.acidPools?.length ?? 0) > 0 ||
+        (room.hazards.outbreak?.fogZones?.length ?? 0) > 0
       ) {
         room.hazards = obTick.state;
         hzChanged = true;
+      }
+
+      if (obTick.bashedRooms.length > 0) {
+        let doorChanged = false;
+        for (const rid of obTick.bashedRooms) {
+          if (room.doorLocks[rid]) {
+            delete room.doorLocks[rid];
+            doorChanged = true;
+          }
+        }
+        if (doorChanged) broadcastSocialState(room);
+        const rn = getRoomById(obTick.bashedRooms[0])?.shortName ?? obTick.bashedRooms[0];
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'door_bashed',
+            message: `Zombie Tăng đã húc gãy cửa phòng ${rn}!`,
+            timestamp: now,
+          },
+        });
+        hzChanged = false;
+      }
+
+      if (obTick.brokenDefenses.length > 0) {
+        const def = obTick.brokenDefenses[0];
+        const rn = getRoomById(def.roomId)?.shortName ?? def.roomId;
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'defense_broken',
+            message: `${def.kind === 'turret' ? 'Ụ súng' : 'Rào chắn'} tại ${rn} đã bị phá hủy!`,
+            timestamp: now,
+          },
+        });
+        hzChanged = false;
+      }
+
+      if (room.hazards.pings && room.hazards.pings.length > 0) {
+        const activePings = pruneExpiredPings(room.hazards.pings, now);
+        if (activePings.length !== room.hazards.pings.length) {
+          room.hazards = { ...room.hazards, pings: activePings };
+          hzChanged = true;
+        }
+      }
+
+      if (room.hazards.powerOutage && now - room.lastFlashlightDrainAt >= 3000) {
+        room.lastFlashlightDrainAt = now;
+        for (const entry of room.players.values()) {
+          if (entry.state.isDead) continue;
+          const fl = getActiveItemByType(entry.state.inventory, 'flashlight');
+          if (fl) {
+            const c = consumeItemDurability(entry.state.inventory, fl.id, 1);
+            entry.state.inventory = c.inventory;
+            sendInventoryToEntry(room, entry.state.id);
+            if (c.brokeItem && entry.client) {
+              send(entry.client.ws, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: { id: crypto.randomUUID(), kind: 'item_broken', message: `${c.brokeItem.name} đã hết pin!`, timestamp: now },
+              });
+            }
+          }
+        }
       }
 
       if (obTick.zombiePrepTriggered) {
@@ -2411,7 +2745,7 @@ async function startServer(): Promise<void> {
       if (
         !isRosterLockedInRoom(room, now) &&
         room.pendingBotRefills > 0 &&
-        howManyBotsToAdd(humans, bots, getTargetCrewCount(room.gameMode)) > 0 &&
+        howManyBotsToAdd(humans, bots, getTargetCrewCount(room.gameMode, room.settings.targetCrewCount)) > 0 &&
         now >= room.nextBotSpawnAt
       ) {
         room.pendingBotRefills = Math.max(0, room.pendingBotRefills - 1);
