@@ -772,7 +772,8 @@ export function tickBoardingSimulation(
   players: Map<string, PlayerState>,
   now: number,
   dtSec: number,
-  idGen: () => string
+  idGen: () => string,
+  busyRescueBotIds?: Set<string>
 ): BoardingTickEvents {
   const result: BoardingTickEvents = {
     movedPlayers: [],
@@ -1140,6 +1141,14 @@ export function tickBoardingSimulation(
   const humanLeader = allAllies.find((a) => !a.isBot && !a.isDowned) ?? allAllies.find((a) => !a.isBot);
   const allyAnyOnEnemy = allAllies.some((a) => !a.isBot && a.shipId === 'enemy');
   const downedOnEnemy = allAllies.filter((a) => a.isDowned && a.shipId === 'enemy');
+  const carryingAllyOnK8Ids = new Set<string>();
+  for (const down of allAllies) {
+    if (down.isDowned && !down.isDead && (down.shipId ?? 'k8') === 'k8') {
+      for (const cid of down.carrierIds ?? []) {
+        carryingAllyOnK8Ids.add(cid);
+      }
+    }
+  }
   const friendlyRescueClaim = new Map<string, string>(); // botId -> downedId
   // Assign up to 2 nearest living friendly bots on 'enemy' ship to IMMEDIATELY rescue every downed teammate!
   for (const down of downedOnEnemy) {
@@ -1210,6 +1219,11 @@ export function tickBoardingSimulation(
       }
     }
 
+    // Never let boarding AI hijack a bot on K-8 that is carrying or assigned to rescue a downed teammate to Medbay!
+    if (shipId === 'k8' && (carryingAllyOnK8Ids.has(bot.id) || busyRescueBotIds?.has(bot.id))) {
+      continue;
+    }
+
     // HIGHEST PRIORITY: If assigned to rescue a downed teammate on the enemy ship, sprint to carry them home to K-8 Medbay!
     const rescueTargetId = friendlyRescueClaim.get(bot.id);
     if (rescueTargetId && shipId === 'enemy') {
@@ -1249,19 +1263,32 @@ export function tickBoardingSimulation(
         }
         const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
         if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
-          // Cross BOTH rescuer & downed teammate across the far end of the bridge onto Tàu K-8!
+          // Cross BOTH rescuer & downed teammate safely INSIDE K-8's airlock floor for smooth Medbay handoff!
+          const botLand = clampToWalkable(
+            SHIP_AIRLOCK.portalX + (myIdx % 2 === 0 ? -24 : 24),
+            SHIP_AIRLOCK.portalY,
+            SHIP_AIRLOCK.portalX,
+            SHIP_AIRLOCK.portalY
+          );
+          const downLand = clampToWalkable(
+            SHIP_AIRLOCK.portalX,
+            SHIP_AIRLOCK.portalY + 18,
+            SHIP_AIRLOCK.portalX,
+            SHIP_AIRLOCK.portalY
+          );
           bot.shipId = 'k8';
-          bot.x = BOARDING_BRIDGE.centerX + (myIdx % 2 === 0 ? -24 : 24);
-          bot.y = BOARDING_BRIDGE.landingY;
+          bot.x = botLand.x;
+          bot.y = botLand.y;
           bot.roomId = getRoomAtPoint(bot.x, bot.y);
           downed.shipId = 'k8';
-          downed.x = BOARDING_BRIDGE.centerX;
-          downed.y = BOARDING_BRIDGE.landingY + 18;
+          downed.x = downLand.x;
+          downed.y = downLand.y;
           downed.vx = 0;
           downed.vy = 0;
           downed.isMoving = false;
           downed.roomId = getRoomAtPoint(downed.x, downed.y);
           downed.carrierIds = [bot.id];
+          carryingAllyOnK8Ids.add(bot.id);
           result.movedPlayers.push(bot, downed);
           result.damagedPlayers.push(downed);
           result.events.push(`🏥 AI ${bot.name} đã khiêng ${downed.name} qua cầu về Tàu K-8 — tiếp tục đưa vào Phòng khám!`);
@@ -1306,9 +1333,15 @@ export function tickBoardingSimulation(
           result.events.push(`🚪 AI ${bot.name} mở cửa cầu để quay về chăm sóc Tàu K-8!`);
         }
         if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+          const botLand = clampToWalkable(
+            SHIP_AIRLOCK.portalX + ((myIdx % 3) - 1) * 24,
+            SHIP_AIRLOCK.portalY,
+            SHIP_AIRLOCK.portalX,
+            SHIP_AIRLOCK.portalY
+          );
           bot.shipId = 'k8';
-          bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
-          bot.y = BOARDING_BRIDGE.landingY;
+          bot.x = botLand.x;
+          bot.y = botLand.y;
           bot.roomId = getRoomAtPoint(bot.x, bot.y);
           result.movedPlayers.push(bot);
           result.events.push(`🔧 AI ${bot.name} đã về Tàu K-8 làm công việc thường lệ & sửa chữa!`);
@@ -1439,9 +1472,15 @@ export function tickBoardingSimulation(
             result.events.push(`🚪 AI ${bot.name} mở cửa thoát hiểm để rút về Tàu K-8!`);
           }
           if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+            const botLand = clampToWalkable(
+              SHIP_AIRLOCK.portalX + ((myIdx % 3) - 1) * 24,
+              SHIP_AIRLOCK.portalY,
+              SHIP_AIRLOCK.portalX,
+              SHIP_AIRLOCK.portalY
+            );
             bot.shipId = 'k8';
-            bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
-            bot.y = BOARDING_BRIDGE.landingY;
+            bot.x = botLand.x;
+            bot.y = botLand.y;
             bot.roomId = getRoomAtPoint(bot.x, bot.y);
             result.movedPlayers.push(bot);
             result.events.push(`↩ AI ${bot.name} máu yếu (${hpNow}/${MAX_BOARDING_HP} HP) đã rút qua cầu về Phòng khám Tàu K-8!`);

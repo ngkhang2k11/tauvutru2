@@ -4263,7 +4263,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       // Prune dead/downed/missing carriers
       const validCarriers = (target.carrierIds ?? []).filter((cid) => {
         const ce = room.players.get(cid);
-        return Boolean(ce && !ce.state.isDead && !ce.state.isDowned);
+        return Boolean(ce && !ce.state.isDead && !ce.state.isDowned && (ce.state.shipId ?? 'k8') === (target.shipId ?? 'k8'));
       });
       if (validCarriers.length !== (target.carrierIds ?? []).length) {
         target.carrierIds = validCarriers;
@@ -4326,8 +4326,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
             .sort((a, b) => {
               const aDoc = a.state.job === 'doctor' ? 420 : 0;
               const bDoc = b.state.job === 'doctor' ? 420 : 0;
-              const distA = Math.hypot(a.state.x - target.x, a.state.y - target.y) + aDoc;
-              const distB = Math.hypot(b.state.x - target.x, b.state.y - target.y) + bDoc;
+              const aBoarder = a.state.boardingRole === 'boarder' ? 180 : 0;
+              const bBoarder = b.state.boardingRole === 'boarder' ? 180 : 0;
+              const distA = Math.hypot(a.state.x - target.x, a.state.y - target.y) + aDoc + aBoarder;
+              const distB = Math.hypot(b.state.x - target.x, b.state.y - target.y) + bDoc + bBoarder;
               return distA - distB;
             })
             .slice(0, needCount);
@@ -4454,11 +4456,14 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
               },
             };
             const reviveHp = getReviveHp(bot.job);
+            const reviveHp5 = Math.max(1, Math.min(MAX_BOARDING_HP, Math.ceil((reviveHp / 100) * MAX_BOARDING_HP)));
             bot.credits = (bot.credits ?? INITIAL_CREDITS) + DOCTOR_REVIVE_PAY;
             target.isDowned = false;
             target.downedAt = undefined;
             target.carrierIds = [];
             target.treatmentProgress = 0;
+            target.hp5 = reviveHp5;
+            target.maxHp5 = MAX_BOARDING_HP;
             room.rescuePaths.delete(bot.id);
             const tv = target.vitals ?? createInitialVitals();
             target.vitals = {
@@ -4474,6 +4479,8 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
               isDowned: false,
               carrierIds: [],
               treatmentProgress: 0,
+              hp5: target.hp5,
+              maxHp5: target.maxHp5,
             });
             broadcast(room, {
               type: 'player_vitals',
@@ -5098,7 +5105,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     for (const e of room.players.values()) {
       prevShipIds.set(e.state.id, e.state.shipId ?? 'k8');
     }
-    const bTick = tickBoardingSimulation(room.hazards, stateMap, now, dtSec, () => crypto.randomUUID());
+    const bTick = tickBoardingSimulation(room.hazards, stateMap, now, dtSec, () => crypto.randomUUID(), busyRescueBots);
     for (const mp of bTick.movedPlayers) {
       batchedMoves.push({
         playerId: mp.id,

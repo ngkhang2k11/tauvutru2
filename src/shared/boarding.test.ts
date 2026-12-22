@@ -292,7 +292,16 @@ test('friendly boarder AI immediately carries downed ally on enemy ship to airlo
   assert.equal(boarding.airlockOpen, true, 'rescuer auto-opens airlock if closed');
   assert.equal(human.shipId, 'k8', 'downed player is brought back onto K-8');
   assert.equal(rescuer.shipId, 'k8', 'rescuer crosses back onto K-8 with downed player');
+  assert.ok(human.y >= 0 && rescuer.y >= 0, 'both land inside walkable K-8 airlock floor (not negative bridge Y)');
   assert.ok((human.carrierIds ?? []).includes(rescuer.id), 'rescuer keeps carrying player for handoff to K-8 medbay');
+
+  // Verify subsequent ticks do NOT hijack the carrying rescuer back across the bridge onto the enemy ship
+  for (let extra = 0; extra < 15; extra++) {
+    tickBoardingSimulation(hazards, playersMap, 9000 + extra * 200, 0.2, () => `r_${++seq}`);
+  }
+  assert.equal(rescuer.shipId, 'k8', 'carrying rescuer stays on K-8 to hand off downed player to medbay');
+  assert.equal(human.shipId, 'k8', 'downed player remains on K-8');
+  assert.ok((human.carrierIds ?? []).includes(rescuer.id), 'rescuer remains attached on K-8');
 });
 
 test('projectiles stop at ship walls and do not damage targets behind walls', () => {

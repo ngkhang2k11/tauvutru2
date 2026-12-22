@@ -4395,7 +4395,7 @@ export class P2PHostRoom {
       for (const target of downedPlayers) {
         const validCarriers = (target.carrierIds ?? []).filter((cid) => {
           const c = this.players.get(cid);
-          return Boolean(c && !c.isDead && !c.isDowned);
+          return Boolean(c && !c.isDead && !c.isDowned && (c.shipId ?? 'k8') === (target.shipId ?? 'k8'));
         });
         if (validCarriers.length !== (target.carrierIds ?? []).length) {
           target.carrierIds = validCarriers;
@@ -4452,8 +4452,14 @@ export class P2PHostRoom {
                   this.roles.get(p.id) !== 'impostor'
               )
               .sort((a, b) => {
-                const aScore = Math.hypot(a.x - target.x, a.y - target.y) + (a.job === 'doctor' ? 420 : 0);
-                const bScore = Math.hypot(b.x - target.x, b.y - target.y) + (b.job === 'doctor' ? 420 : 0);
+                const aScore =
+                  Math.hypot(a.x - target.x, a.y - target.y) +
+                  (a.job === 'doctor' ? 420 : 0) +
+                  (a.boardingRole === 'boarder' ? 180 : 0);
+                const bScore =
+                  Math.hypot(b.x - target.x, b.y - target.y) +
+                  (b.job === 'doctor' ? 420 : 0) +
+                  (b.boardingRole === 'boarder' ? 180 : 0);
                 return aScore - bScore;
               })
               .slice(0, needCount);
@@ -4584,11 +4590,14 @@ export class P2PHostRoom {
                   },
                 };
                 const reviveHp = getReviveHp(bot.job);
+                const reviveHp5 = Math.max(1, Math.min(MAX_BOARDING_HP, Math.ceil((reviveHp / 100) * MAX_BOARDING_HP)));
                 bot.credits = (bot.credits ?? INITIAL_CREDITS) + DOCTOR_REVIVE_PAY;
                 target.isDowned = false;
                 target.downedAt = undefined;
                 target.carrierIds = [];
                 target.treatmentProgress = 0;
+                target.hp5 = reviveHp5;
+                target.maxHp5 = MAX_BOARDING_HP;
                 const tv = target.vitals ?? createInitialVitals();
                 target.vitals = {
                   ...tv,
@@ -4604,6 +4613,8 @@ export class P2PHostRoom {
                   isDowned: false,
                   carrierIds: [],
                   treatmentProgress: 0,
+                  hp5: target.hp5,
+                  maxHp5: target.maxHp5,
                 });
                 this.transport.broadcast({
                   type: 'player_vitals',
@@ -4822,7 +4833,7 @@ export class P2PHostRoom {
       for (const p of this.players.values()) {
         prevShipIds.set(p.id, p.shipId ?? 'k8');
       }
-      const bTick = tickBoardingSimulation(this.hazards, this.players, now, dtSec, makeId);
+      const bTick = tickBoardingSimulation(this.hazards, this.players, now, dtSec, makeId, busyRescueBots);
       for (const mp of bTick.movedPlayers) {
         batchedMoves.push({
           playerId: mp.id,
