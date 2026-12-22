@@ -82,10 +82,27 @@ import {
   getMoraleValue,
 } from '../shared/voyageSystems';
 import {
+  ARMORY_UPGRADE_CATALOG,
+  ARMORY_UPGRADE_KEYS,
+  BOSS_BATTLESHIP_WINS_UNLOCK,
+  BRIDGE_CAPTURE_SECONDS,
+  PRISONER_RANSOM_OPTIONS,
+  SQUAD_ROLE_META,
+  cycleSquadRole,
+  getArmoryUpgradeCost,
+  isNearBrigZone,
+} from '../shared/tacticalBoarding';
+import {
+  PRISONER_RECRUIT_COST,
+  getRankForPoints,
+} from '../shared/crewProgress';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
   SUIT_COLORS,
   type ActiveRepairTask,
+  type ArmoryUpgrades,
+  type BoardingSquadRole,
   type ChatMessage,
   type CrewJobId,
   type CrewSpecialty,
@@ -102,6 +119,7 @@ import {
   type ShipHazardState,
   type SocialState,
   type SubRole,
+  type TacticalDeployableKind,
 } from '../shared/types';
 import { MinimapCanvas } from './MinimapCanvas';
 import { RepairAlertBoard } from './RepairAlertBoard';
@@ -206,6 +224,17 @@ interface GameHudProps {
   onBoardingSabotage?: () => void;
   onBoardingLoot?: () => void;
   onBoardingRetreat?: () => void;
+  onSetSquadRole?: (botId: string, role: BoardingSquadRole) => void;
+  onDeployTactical?: (kind: TacticalDeployableKind) => void;
+  onShipCaptureDecision?: (choice: 'salvage' | 'escort') => void;
+  onCarryEnemyPrisoner?: (enemyId?: string) => void;
+  onLockPrisonerBrig?: () => void;
+  onRansomPrisoner?: (prisonerId: string, choice: 'credits' | 'supplies' | 'intel' | 'recruit') => void;
+  onUpgradeArmory?: (key: keyof ArmoryUpgrades) => void;
+  onStabilizeWeather?: () => void;
+  onSpawnBossBattle?: () => void;
+  onTriggerCounterRaid?: () => void;
+  onSetPerfMode?: (perfMode: 'normal' | 'eco') => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -310,8 +339,20 @@ export const GameHud = memo(function GameHud({
   onBoardingSabotage,
   onBoardingLoot,
   onBoardingRetreat,
+  onSetSquadRole,
+  onDeployTactical,
+  onShipCaptureDecision,
+  onCarryEnemyPrisoner,
+  onLockPrisonerBrig,
+  onRansomPrisoner,
+  onUpgradeArmory,
+  onStabilizeWeather,
+  onSpawnBossBattle,
+  onTriggerCounterRaid,
+  onSetPerfMode,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
+  const [dismissedReportId, setDismissedReportId] = useState<string | null>(null);
   const [quickMenu, setQuickMenu] = useState<'none' | 'shift' | 'ai' | 'checkup' | 'armory'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -358,6 +399,49 @@ export const GameHud = memo(function GameHud({
       : 0;
   const effectiveSpecialty = selfSpecialty ?? selfPlayer?.specialty ?? null;
   const effectiveJob = selfJob ?? selfPlayer?.job;
+  const activeBoarding = hazards?.boarding ?? null;
+  const enemySurrendered = Boolean(
+    boardingActive && (activeBoarding?.enemyShip?.surrendered || activeBoarding?.phase === 'surrendered')
+  );
+  const isBossBattle = Boolean(
+    boardingActive && (activeBoarding?.isBossBattle || activeBoarding?.enemyShip?.isBoss)
+  );
+  const bridgeCaptureSec = activeBoarding?.bridgeCaptureProgress ?? 0;
+  const activeWeather =
+    activeBoarding?.weather && !activeBoarding.weather.resolved && nowMs < activeBoarding.weather.endsAt
+      ? activeBoarding.weather
+      : null;
+  const friendlyBoarders = boardingActive
+    ? players.filter((p) => p.isBot && !p.isDead)
+    : [];
+  const mineCount = inventory.filter((i) => i.type === 'laser_mine' && i.durability > 0).length;
+  const smokeCount = inventory.filter((i) => i.type === 'smoke_bomb' && i.durability > 0).length;
+  const prisoners = hazards?.prisoners ?? [];
+  const boardingWins = hazards?.boardingWins ?? 0;
+  const escortCount = hazards?.escortFleet?.length ?? 0;
+  const carryingEnemyId = selfPlayer?.carryingEnemyId ?? null;
+  const nearBrig = selfPlayer ? isNearBrigZone(selfPlayer.x, selfPlayer.y, selfPlayer.shipId ?? 'k8') : false;
+  const nearDownedEnemy =
+    boardingActive && selfPlayer && !carryingEnemyId
+      ? activeBoarding?.enemyShip?.crew.find(
+          (en) =>
+            en.isDowned &&
+            !en.inBrig &&
+            !en.capturedByPlayerId &&
+            en.shipId === (selfPlayer.shipId ?? 'k8') &&
+            Math.hypot(en.x - selfPlayer.x, en.y - selfPlayer.y) <= 95
+        ) ?? null
+      : null;
+  const armoryUpgrades = selfPlayer?.armoryUpgrades;
+  const shipResources = hazards?.resources;
+  const perfMode = hazards?.settings?.perfMode ?? 'normal';
+  const counterRaidThreat = hazards?.counterRaidThreat ?? 0;
+  const battleReport =
+    !boardingActive &&
+    activeBoarding?.lastBattleReport &&
+    activeBoarding.lastBattleReport.id !== dismissedReportId
+      ? activeBoarding.lastBattleReport
+      : null;
   const selfJobMeta = getJobMeta(effectiveJob);
   const isMedic = (effectiveSpecialty === 'medic' || effectiveJob === 'doctor') && !isImpostor;
   const equippedWeapon = getBestAntiZombieWeapon(inventory);
@@ -550,46 +634,239 @@ export const GameHud = memo(function GameHud({
         )}
 
         {/* Top-Center (single responsive stack: boarding status + emergency sabotage + ejection + repair countdown + shield strip) */}
-        {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive) && (
+        {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive || prisoners.length > 0) && (
           <div className="pointer-events-none fixed top-[64px] left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1 sm:top-3">
             {boardingActive && (
-              <div
-                data-testid="boarding-status-banner"
-                className={`pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border px-3 py-1.5 text-[11px] font-bold shadow-xl backdrop-blur-md ${
-                  selfShipId === 'enemy'
-                    ? 'border-rose-400/90 bg-rose-950/92 text-rose-100'
-                    : 'border-sky-400/80 bg-slate-950/92 text-sky-100'
-                }`}
-              >
-                <span className="flex items-center gap-1 font-extrabold text-amber-300">
-                  <Swords className="h-3.5 w-3.5" />
-                  {selfShipId === 'enemy' ? `ĐANG TRÊN ${enemyShipName ?? 'TÀU ĐỊCH'}` : `ÁP SÁT ${enemyShipName ?? 'TÀU ĐỊCH'}`}
-                </span>
-                <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200 font-mono-num">
-                  Vỏ địch {enemyHullHp}/{enemyMaxHullHp}
-                </span>
-                <span className="rounded bg-rose-900/70 px-1.5 py-0.5 text-rose-200 font-mono-num">
-                  Địch: {enemyAliveCount} sống · {enemyDownedCount} gục
-                </span>
-                <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200 font-mono-num">
-                  HP: {selfHp5}/10
-                </span>
-                <span className="hidden lg:inline text-[10px] text-slate-300">
-                  {selfShipId === 'enemy'
-                    ? 'Đánh phá [E] · Cướp [F] · Bắn [Space] · Về cửa [O]'
-                    : airlockOpen
-                    ? 'Cửa ra/vào đã MỞ — đi qua cầu đổ bộ sang tàu địch!'
-                    : 'Lấy súng ở Phòng Vũ khí → ra Cửa ra/vào mở [O]'}
-                </span>
-                {onBoardingRetreat && (
+              <>
+                <div
+                  data-testid="boarding-status-banner"
+                  className={`pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-bold shadow-xl backdrop-blur-md ${
+                    isBossBattle
+                      ? 'border-amber-400/95 bg-rose-950/95 text-amber-100'
+                      : selfShipId === 'enemy'
+                      ? 'border-rose-400/90 bg-rose-950/92 text-rose-100'
+                      : 'border-sky-400/80 bg-slate-950/92 text-sky-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-1 font-extrabold text-amber-300">
+                    <Swords className="h-3.5 w-3.5" />
+                    {isBossBattle ? 'BOSS · ' : ''}
+                    {selfShipId === 'enemy' ? `ĐANG TRÊN ${enemyShipName ?? 'TÀU ĐỊCH'}` : `ÁP SÁT ${enemyShipName ?? 'TÀU ĐỊCH'}`}
+                  </span>
+                  <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                    Vỏ địch {enemyHullHp}/{enemyMaxHullHp}
+                  </span>
+                  <span className="rounded bg-rose-900/70 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                    Địch: {enemyAliveCount} sống · {enemyDownedCount} gục
+                  </span>
+                  <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200 font-mono-num">
+                    HP: {selfHp5}/10
+                  </span>
+                  {bridgeCaptureSec > 0 && !enemySurrendered && (
+                    <span className="rounded border border-emerald-400/60 bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200 font-mono-num">
+                      Chiếm Buồng lái {bridgeCaptureSec.toFixed(1)}/{BRIDGE_CAPTURE_SECONDS}s
+                    </span>
+                  )}
+                  {hazards?.enemyIntelActive && (
+                    <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">
+                      Bản đồ địch
+                    </span>
+                  )}
+                  {onBoardingRetreat && (
+                    <button
+                      type="button"
+                      data-testid="boarding-retreat-btn"
+                      onClick={onBoardingRetreat}
+                      className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                    >
+                      Rút lui & Thu đồng đội
+                    </button>
+                  )}
+                </div>
+
+                {/* Tactical Strip: Squad Roles + Mines/Smoke + Active Weather */}
+                {!selfIsDead && !enemySurrendered && (
+                  <div className="pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/88 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg backdrop-blur-md">
+                    {onDeployTactical && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onDeployTactical('laser_mine')}
+                          className="rounded border border-rose-400/60 bg-rose-500/20 px-2 py-0.5 text-rose-100 hover:bg-rose-500/35"
+                        >
+                          Đặt mìn{mineCount > 0 ? ` (${mineCount})` : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeployTactical('smoke_bomb')}
+                          className="rounded border border-slate-400/60 bg-slate-600/35 px-2 py-0.5 text-slate-100 hover:bg-slate-500/45"
+                        >
+                          Bom khói{smokeCount > 0 ? ` (${smokeCount})` : ''}
+                        </button>
+                      </>
+                    )}
+                    {onSetSquadRole &&
+                      friendlyBoarders.map((bot) => {
+                        const currentRole = bot.squadRole ?? (bot.boardingRole === 'stay_behind' ? 'caretaker' : 'assault');
+                        const meta = SQUAD_ROLE_META[currentRole];
+                        const nextRole = cycleSquadRole(currentRole);
+                        return (
+                          <button
+                            key={bot.id}
+                            type="button"
+                            onClick={() => onSetSquadRole(bot.id, nextRole)}
+                            title={`Đổi vai trò ${bot.name} (${meta.label}) sang ${SQUAD_ROLE_META[nextRole].label}`}
+                            className="flex items-center gap-1 rounded border border-slate-600/80 bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-100 hover:border-sky-400/70"
+                          >
+                            <span className="max-w-[68px] truncate">{bot.name.split(' ').slice(-1)[0]}</span>
+                            <span
+                              className="rounded px-1 font-bold text-slate-950"
+                              style={{ backgroundColor: meta.color }}
+                            >
+                              {meta.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    {activeWeather && (
+                      <div className="flex items-center gap-1.5 rounded border border-amber-400/70 bg-amber-950/85 px-2 py-0.5 text-amber-200 animate-pulse">
+                        <span>{activeWeather.title}</span>
+                        {onStabilizeWeather && (
+                          <button
+                            type="button"
+                            onClick={onStabilizeWeather}
+                            className="rounded bg-amber-400 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-amber-300"
+                          >
+                            Ổn định
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Surrender Capture Decision Banner */}
+                {enemySurrendered && onShipCaptureDecision && (
+                  <div className="pointer-events-auto flex max-w-[95vw] flex-wrap items-center justify-center gap-2 rounded-xl border-2 border-emerald-400 bg-[#06231a]/95 px-4 py-2.5 text-xs font-bold text-emerald-100 shadow-2xl">
+                    <span className="font-display text-sm font-extrabold text-emerald-300">
+                      {enemyShipName ?? 'Tàu địch'} ĐÃ ĐẦU HÀNG!
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onShipCaptureDecision('salvage')}
+                      className="rounded-lg border border-amber-200 bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                    >
+                      Tháo rã (Tài nguyên hiếm)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onShipCaptureDecision('escort')}
+                      className="rounded-lg border border-sky-200 bg-sky-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 active:scale-95"
+                    >
+                      Thu giữ làm tàu hộ tống ({escortCount}/3)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Prisoner Brig Ransom Strip (visible whenever prisoners are held on K-8) */}
+            {prisoners.length > 0 && onRansomPrisoner && !enemySurrendered && (
+              <div className="pointer-events-auto flex max-w-[95vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2.5 py-1 text-[10px] font-semibold text-violet-100 shadow-lg">
+                <span className="font-bold text-violet-200">Phòng Giam ({prisoners.length} tù binh):</span>
+                {prisoners.slice(0, 2).map((pr) => (
+                  <span key={pr.id} className="flex items-center gap-1 rounded bg-slate-950/60 px-1.5 py-0.5">
+                    <span className="max-w-[74px] truncate text-white">{pr.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRansomPrisoner(pr.id, 'credits')}
+                      className="rounded bg-amber-500/85 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-amber-400"
+                    >
+                      +{PRISONER_RANSOM_OPTIONS.credits.credits}🪙
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRansomPrisoner(pr.id, 'supplies')}
+                      className="rounded bg-emerald-500/85 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                    >
+                      Vật tư
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRansomPrisoner(pr.id, 'intel')}
+                      className="rounded bg-sky-500/85 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-sky-400"
+                    >
+                      Bản đồ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRansomPrisoner(pr.id, 'recruit')}
+                      className="rounded bg-violet-400 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-violet-300"
+                      title={`Chiêu hàng tốn ${PRISONER_RECRUIT_COST.credits}🪙`}
+                    >
+                      Chiêu hàng ({PRISONER_RECRUIT_COST.credits}🪙)
+                    </button>
+                  </span>
+                ))}
+                {onTriggerCounterRaid && !boardingActive && counterRaidThreat >= 20 && (
                   <button
                     type="button"
-                    data-testid="boarding-retreat-btn"
-                    onClick={onBoardingRetreat}
-                    className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                    onClick={onTriggerCounterRaid}
+                    className="rounded border border-rose-300 bg-rose-600 px-2 py-0.5 text-[9px] font-extrabold text-white hover:bg-rose-500 animate-pulse"
                   >
-                    Rút lui & Thu đồng đội
+                    Địch phản công ({counterRaidThreat}%)
                   </button>
+                )}
+              </div>
+            )}
+
+            {/* Post-Battle Report Chart Card */}
+            {battleReport && (
+              <div className="pointer-events-auto hud-surface w-[min(340px,94vw)] rounded-xl border border-amber-400/70 bg-slate-950/95 p-3 text-xs text-slate-100 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between border-b border-slate-700/70 pb-1.5">
+                  <div>
+                    <div className="font-display text-xs font-extrabold text-amber-300">
+                      BÁO CÁO GIAO TRANH · {battleReport.outcome === 'captured' ? 'THU GIỮ' : battleReport.outcome === 'salvaged' ? 'THÁO RÃ' : battleReport.outcome === 'victory' ? 'THẮNG LỢI' : 'RÚT LUI'}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      {battleReport.enemyShipName} · {battleReport.durationSec}s · Hạ {battleReport.enemiesDowned} địch · Phá {battleReport.sabotageCount} trạm
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedReportId(battleReport.id)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    aria-label="Đóng báo cáo giao tranh"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {battleReport.entries.length === 0 ? (
+                  <div className="py-1 text-center text-[11px] text-slate-400">Chưa ghi nhận sát thương.</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {(() => {
+                      const maxDmg = Math.max(1, ...battleReport.entries.map((e) => e.damageDealt));
+                      return battleReport.entries.slice(0, 5).map((e) => (
+                        <div key={e.id} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="truncate font-bold text-white">
+                              {e.name} {e.isBot ? '(AI)' : ''}
+                            </span>
+                            <span className="font-mono text-amber-200">
+                              {e.damageDealt} dmg · {e.kills} hạ{e.minesTriggered > 0 ? ` · ${e.minesTriggered} mìn` : ''}
+                            </span>
+                          </div>
+                          <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className={`h-full rounded-full ${e.isBot ? 'bg-sky-400' : 'bg-amber-400'}`}
+                              style={{ width: `${Math.round((e.damageDealt / maxDmg) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ));
+                    })()}
+                  </div>
                 )}
               </div>
             )}
@@ -1044,6 +1321,21 @@ export const GameHud = memo(function GameHud({
               </button>
             )}
 
+            {onSetPerfMode && (
+              <button
+                type="button"
+                onClick={() => onSetPerfMode(perfMode === 'eco' ? 'normal' : 'eco')}
+                title="Bật chế độ Tiết kiệm để giảm số AI và chống lag"
+                className={`hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                  perfMode === 'eco'
+                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-200'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <span>{perfMode === 'eco' ? '🍃 Eco' : '⚡ Chuẩn'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setPanel((p) => (p === 'crew' ? 'none' : 'crew'))}
@@ -1227,52 +1519,110 @@ export const GameHud = memo(function GameHud({
               )}
             </div>
           ) : (
-            <div className="space-y-1.5">
-              {ARMORY_WEAPON_RACK.map((w) => {
-                const owned = inventory.some((it) => it.type === w.type && it.durability > 0);
-                return (
+            <div className="max-h-[65vh] space-y-2.5 overflow-y-auto pr-0.5">
+              <div className="space-y-1.5">
+                {ARMORY_WEAPON_RACK.map((w) => {
+                  const owned = inventory.some((it) => it.type === w.type && it.durability > 0);
+                  return (
+                    <button
+                      key={w.type}
+                      type="button"
+                      onClick={() => {
+                        onTakeArmoryWeapon?.(w.type);
+                        setQuickMenu('none');
+                      }}
+                      className="flex w-full items-start justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 py-2 text-left transition hover:border-sky-400/70 hover:bg-sky-950/35"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white">{w.name}</div>
+                        <div className="text-[10px] text-slate-400">{w.desc}</div>
+                      </div>
+                      <span className="shrink-0 rounded border border-sky-400/40 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                        {owned ? 'Nạp lại' : 'Lấy'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {onUpgradeArmory && (
+                <div className="border-t border-slate-700/80 pt-2">
+                  <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold text-amber-300">
+                    <span>NÂNG CẤP VŨ KHÍ & GIÁP</span>
+                    <span className="font-mono text-slate-300">
+                      {selfCredits}🪙 · Q:{shipResources?.rawOre ?? 0} · TT:{shipResources?.crystals ?? 0}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {ARMORY_UPGRADE_KEYS.map((key) => {
+                      const meta = ARMORY_UPGRADE_CATALOG[key];
+                      const lv = armoryUpgrades?.[key] ?? 0;
+                      const cost = getArmoryUpgradeCost(armoryUpgrades, key);
+                      const canAfford =
+                        cost !== null &&
+                        selfCredits >= cost.credits &&
+                        (shipResources?.rawOre ?? 0) >= cost.rawOre &&
+                        (shipResources?.crystals ?? 0) >= cost.crystals;
+                      return (
+                        <div
+                          key={key}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 py-1.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-white">
+                              <span className="truncate">{meta.name}</span>
+                              <span className="rounded bg-slate-800 px-1 font-mono text-[9px] text-sky-300">
+                                Lv.{lv}/{meta.maxLv}
+                              </span>
+                            </div>
+                            <div className="text-[9px] text-slate-400">
+                              {cost
+                                ? `${cost.credits}🪙 · ${cost.rawOre} Quặng${cost.crystals > 0 ? ` · ${cost.crystals} TT` : ''}`
+                                : 'Đã đạt tối đa'}
+                            </div>
+                          </div>
+                          {cost ? (
+                            <button
+                              type="button"
+                              disabled={!canAfford}
+                              onClick={() => onUpgradeArmory(key)}
+                              className="shrink-0 rounded border border-amber-300/60 bg-amber-500 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              Nâng
+                            </button>
+                          ) : (
+                            <span className="shrink-0 text-[10px] font-bold text-emerald-300">MAX</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {onSpawnBossBattle && !boardingActive && (
+                <div className="border-t border-slate-700/80 pt-2">
                   <button
-                    key={w.type}
                     type="button"
                     onClick={() => {
-                      onTakeArmoryWeapon?.(w.type);
+                      onSpawnBossBattle();
                       setQuickMenu('none');
                     }}
-                    className="flex w-full items-start justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 py-2 text-left transition hover:border-sky-400/70 hover:bg-sky-950/35"
+                    className="flex w-full items-center justify-between rounded-lg border border-rose-400/70 bg-rose-950/80 px-2.5 py-2 text-left text-xs font-bold text-rose-100 hover:bg-rose-900/90"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white">{w.name}</div>
-                      <div className="text-[10px] text-slate-400">{w.desc}</div>
-                    </div>
-                    <span className="shrink-0 rounded border border-sky-400/40 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
-                      {owned ? 'Nạp lại' : 'Lấy'}
+                    <span>Triệu hồi Boss Chiến hạm</span>
+                    <span className="font-mono text-[10px] text-amber-300">
+                      {boardingWins}/{BOSS_BATTLESHIP_WINS_UNLOCK} thắng
                     </span>
                   </button>
-                );
-              })}
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Event confirmation/alert toast */}
-      {repairToast && (
-        <div
-          role="status"
-          data-testid="hud-toast"
-          className={`pointer-events-none fixed top-16 left-1/2 z-30 max-w-[90vw] -translate-x-1/2 rounded-lg border px-3.5 py-2 text-center text-xs font-semibold shadow-xl sm:top-20 ${
-            toastTone === 'rose'
-              ? 'border-rose-400/80 bg-[#240d14]/94 text-rose-100'
-              : toastTone === 'cyan'
-              ? 'border-cyan-400/80 bg-[#071f28]/94 text-cyan-100'
-              : toastTone === 'sky'
-              ? 'border-sky-400/80 bg-[#091c2b]/94 text-sky-100'
-              : 'border-emerald-400/75 bg-[#0b1c19]/92 text-emerald-200'
-          }`}
-        >
-          {repairToast}
-        </div>
-      )}
+      {/* Floating action notification toast removed per user request */}
 
       {/* Optional Slide-Over Crew / Chat Drawer */}
       {panel !== 'none' && (
@@ -1320,6 +1670,14 @@ export const GameHud = memo(function GameHud({
                           {p.name}
                           {p.id === selfId ? ' (Bạn)' : ''}
                         </span>
+                        {!p.isDead && (
+                          <span
+                            className="shrink-0 rounded px-1 text-[9px] font-bold text-slate-950"
+                            style={{ backgroundColor: getRankForPoints(p.rankPoints ?? 0).color }}
+                          >
+                            {getRankForPoints(p.rankPoints ?? 0).shortLabel}
+                          </span>
+                        )}
                         {p.isDead && <Skull className="h-3 w-3 shrink-0 text-sky-300" />}
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
@@ -1355,9 +1713,27 @@ export const GameHud = memo(function GameHud({
                         </div>
                       )}
                     </div>
-                    <span className="font-mono-num text-[10px] text-slate-400">
-                      {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
-                    </span>
+                    <div className="flex shrink-0 flex-col items-end gap-1">
+                      <span className="font-mono-num text-[10px] text-slate-400">
+                        {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
+                      </span>
+                      {p.isBot && !p.isDead && onSetSquadRole && (() => {
+                        const curRole = p.squadRole ?? (p.boardingRole === 'stay_behind' ? 'caretaker' : 'assault');
+                        const meta = SQUAD_ROLE_META[curRole];
+                        const nextRole = cycleSquadRole(curRole);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onSetSquadRole(p.id, nextRole)}
+                            title={`Chế độ: ${meta.label} — bấm đổi sang ${SQUAD_ROLE_META[nextRole].label}`}
+                            className="rounded px-1.5 py-0.5 text-[9px] font-bold text-slate-950 transition hover:brightness-110 active:scale-95"
+                            style={{ backgroundColor: meta.color }}
+                          >
+                            {meta.badge} {meta.shortLabel}
+                          </button>
+                        );
+                      })()}
+                    </div>
                   </li>
                 );
               })}
@@ -1696,14 +2072,36 @@ export const GameHud = memo(function GameHud({
             </button>
           )}
 
-          {!selfIsDead && !selfIsDowned && currentRoomId === 'armory' && onTakeArmoryWeapon && (
+          {!selfIsDead && !selfIsDowned && nearDownedEnemy && onCarryEnemyPrisoner && (
+            <button
+              type="button"
+              onClick={() => onCarryEnemyPrisoner(nearDownedEnemy.id)}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-violet-200 bg-violet-600 px-4 py-2 text-sm font-extrabold text-white shadow-lg transition-transform hover:bg-violet-500 active:scale-95"
+            >
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>Bắt tù binh ({nearDownedEnemy.name})</span>
+            </button>
+          )}
+
+          {!selfIsDead && !selfIsDowned && carryingEnemyId && nearBrig && onLockPrisonerBrig && (
+            <button
+              type="button"
+              onClick={onLockPrisonerBrig}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-violet-200 bg-violet-500 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-lg transition-transform hover:bg-violet-400 active:scale-95 animate-pulse"
+            >
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>Nhốt vào Phòng Giam</span>
+            </button>
+          )}
+
+          {!selfIsDead && !selfIsDowned && currentRoomId === 'armory' && (onTakeArmoryWeapon || onUpgradeArmory) && (
             <button
               type="button"
               onClick={() => setQuickMenu((m) => (m === 'armory' ? 'none' : 'armory'))}
               className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-sky-200 bg-sky-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(2,132,199,0.45)] transition-transform hover:bg-sky-500 active:scale-95"
             >
               <Swords className="h-4 w-4 shrink-0" />
-              <span>Lấy vũ khí đổ bộ</span>
+              <span>Vũ khí & Nâng cấp</span>
             </button>
           )}
 

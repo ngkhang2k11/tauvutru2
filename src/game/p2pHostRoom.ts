@@ -48,6 +48,17 @@ import {
   sanitizeChatText,
   sanitizePlayerName,
 } from '../shared/physics';
+import {
+  COUNTER_RAID_NAMES,
+  ECO_TARGET_CREW_CLASSIC,
+  ECO_TARGET_CREW_ZOMBIE,
+  ESCORT_FORMATION_META,
+  PRISONER_RECRUIT_COST,
+  awardRankPoints,
+  bumpCounterRaidThreat,
+  getEscortUpgradeCost,
+  getSoftAiCap,
+} from '../shared/crewProgress';
 import { canUseVentTravel } from '../shared/vents';
 import {
   FAULT_TYPE_META,
@@ -102,6 +113,18 @@ import {
   syncVitalsFromHp5,
   tickBoardingSimulation,
 } from '../shared/boarding';
+import {
+  ARMORY_UPGRADE_CATALOG,
+  PRISONER_RANSOM_OPTIONS,
+  SQUAD_ROLE_META,
+  addEscortShip,
+  addPrisonerToBrig,
+  applySalvageReward,
+  createDeployable,
+  createInitialArmoryUpgrades,
+  getArmoryUpgradeCost,
+  isNearBrigZone,
+} from '../shared/tacticalBoarding';
 import {
   EMERGENCY_COOLDOWN_SEC,
   INITIAL_EMERGENCY_COOLDOWN_SEC,
@@ -172,6 +195,7 @@ import {
   getJobRepairBonusSec,
   isValidJobId,
   pickBalancedBotJob,
+  REPAIR_SPECIALIST_JOBS,
 } from '../shared/jobs';
 import {
   CARRY_RANGE,
@@ -2699,7 +2723,10 @@ export class P2PHostRoom {
       case 'drone_action': {
         const player = this.players.get(senderId);
         if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
-        const kind: DroneKind = msg.kind === 'repair' || msg.kind === 'collector' || msg.kind === 'scout' ? msg.kind : 'repair';
+        const kind: DroneKind =
+          msg.kind === 'repair' || msg.kind === 'collector' || msg.kind === 'scout' || msg.kind === 'medic'
+            ? msg.kind
+            : 'repair';
         const voyage = ensureVoyageState(this.hazards, now);
         const res = { ...this.hazards.resources };
         if (msg.action === 'build') {
@@ -3636,7 +3663,7 @@ export class P2PHostRoom {
         const player = this.players.get(senderId);
         if (!player || player.isDead || player.isDowned || this.matchEnd || this.meeting?.active) return;
         const boarding = ensureBoardingState(this.hazards);
-        if (firePlayerBoardingAttack(boarding, player, msg.angle, makeId)) {
+        if (firePlayerBoardingAttack(boarding, player, msg.angle, makeId, now, Boolean(this.hazards.enemyIntelActive))) {
           this.hazards = { ...this.hazards, boarding: { ...boarding } };
           this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
         }
@@ -3722,14 +3749,18 @@ export class P2PHostRoom {
         this.hazards = {
           ...this.hazards,
           crewScore: this.hazards.crewScore + (ret.victory ? 120 : 25),
+          boardingWins: (this.hazards.boardingWins ?? 0) + (ret.victory ? 1 : 0),
           boarding: { ...boarding },
         };
         for (const p of this.players.values()) {
+          p.carryingEnemyId = null;
           this.transport.broadcast({
             type: 'player_rescue_state',
             playerId: p.id,
             shipId: p.shipId,
             boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+            carryingEnemyId: null,
             isDowned: p.isDowned,
             carrierIds: p.carrierIds,
             x: p.x,
@@ -3762,11 +3793,522 @@ export class P2PHostRoom {
         });
         break;
       }
+
+      case 'set_squad_role': {
+        const bot = this.players.get(msg.botId);
+        if (!bot || !bot.isBot) return;
+        const meta = SQUAD_ROLE_META[msg.role];
+        if (!meta) return;
+        const isCaretaker = msg.role === 'caretaker';
+        bot.squadRole = msg.role;
+        bot.boardingRole = isCaretaker ? 'stay_behind' : 'boarder';
+        let promotedJob: 'mechanic' | undefined;
+        if (isCaretaker && (!bot.job || (!REPAIR_SPECIALIST_JOBS.has(bot.job) && bot.job !== 'doctor'))) {
+          bot.job = 'mechanic';
+          promotedJob = 'mechanic';
+          const brain = this.botBrains.get(bot.id);
+          if (brain) brain.specialty = 'repair';
+        }
+        this.transport.broadcast({
+          type: 'player_rescue_state',
+          playerId: bot.id,
+          boardingRole: bot.boardingRole,
+          squadRole: msg.role,
+          ...(promotedJob ? { job: promotedJob } : {}),
+        });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'squad_role_changed',
+            message: promotedJob
+              ? `${meta.badge} AI ${bot.name} chuyển chế độ ${meta.label} (nhận việc Thợ sửa chữa)!`
+              : `${meta.badge} AI ${bot.name} chuyển vai trò: ${meta.label}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'deploy_tactical': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || player.isDowned) return;
+        const boarding = ensureBoardingState(this.hazards);
+        if (!boarding.active) {
+          if (!player.isBot) {
+            this.transport.sendTo(player.id, { type: 'error', message: 'Chỉ dùng mìn/bom khói khi đang giao tranh đổ bộ!' });
+          }
+          return;
+        }
+        const invItem = getActiveItemByType(player.inventory, msg.kind);
+        if (invItem) {
+          const consumed = consumeItemDurability(player.inventory, invItem.id, 1);
+          player.inventory = consumed.inventory;
+          this.emitInventoryToPlayer(player);
+        } else {
+          if (msg.kind === 'laser_mine' && this.hazards.ammoCount < 2) {
+            if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Cần chế tạo Mìn laser [I] hoặc có ≥ 2 Đạn!' });
+            return;
+          }
+          if (msg.kind === 'smoke_bomb' && this.hazards.resources.engineOil < 1) {
+            if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Cần chế tạo Bom khói [I] hoặc có ≥ 1 Dầu động cơ!' });
+            return;
+          }
+          if (msg.kind === 'laser_mine') this.hazards.ammoCount -= 2;
+          else this.hazards.resources.engineOil -= 1;
+        }
+        const dep = createDeployable(msg.kind, player.shipId ?? 'k8', 'ally', player.id, player.x, player.y, now, makeId);
+        boarding.deployables = [...(boarding.deployables ?? []), dep];
+        this.hazards = { ...this.hazards, boarding: { ...boarding } };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'tactical_deployed',
+            message:
+              msg.kind === 'laser_mine'
+                ? `💣 ${player.name} đã đặt Mìn laser chặn đường!`
+                : `💨 ${player.name} đã tung Bom khói che tầm nhìn (9s)!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'ship_capture_decision': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const boarding = ensureBoardingState(this.hazards);
+        if (!boarding.active || !boarding.enemyShip || !boarding.enemyShip.surrendered) return;
+        const isBoss = Boolean(boarding.enemyShip.isBoss);
+        const shipName = boarding.enemyShip.name;
+        if (msg.choice === 'salvage') {
+          const rew = applySalvageReward(this.hazards, isBoss);
+          player.credits = (player.credits ?? INITIAL_CREDITS) + rew.credits;
+          this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, credits: player.credits });
+        } else {
+          addEscortShip(this.hazards, shipName, isBoss, now, makeId);
+        }
+        retreatFromBoarding(boarding, this.players.values(), now);
+        if (boarding.lastBattleReport) {
+          boarding.lastBattleReport.outcome = msg.choice === 'salvage' ? 'salvaged' : 'captured';
+        }
+        const rankGain = awardRankPoints(player, isBoss ? 80 : 40);
+        bumpCounterRaidThreat(this.hazards, isBoss ? 35 : 22);
+        this.hazards = {
+          ...this.hazards,
+          crewScore: this.hazards.crewScore + (isBoss ? 350 : 180),
+          boardingWins: (this.hazards.boardingWins ?? 0) + 1,
+          enemyIntelActive: false,
+          boarding: { ...boarding },
+        };
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, rankPoints: rankGain.points });
+        for (const p of this.players.values()) {
+          p.carryingEnemyId = null;
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+            carryingEnemyId: null,
+            isDowned: p.isDowned,
+            x: p.x,
+            y: p.y,
+            roomId: p.roomId,
+          });
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: msg.choice === 'salvage' ? 'ship_salvaged' : 'ship_captured',
+            message:
+              msg.choice === 'salvage'
+                ? `⚙ Đã tháo rã ${shipName} — thu về rất nhiều tài nguyên hiếm & tiền lương!`
+                : `🚀 Đã thu giữ ${shipName} làm tàu hộ tống bắn yểm trợ ngoài vũ trụ!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'carry_enemy_prisoner': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || player.isDowned) return;
+        const boarding = ensureBoardingState(this.hazards);
+        if (!boarding.active || !boarding.enemyShip) return;
+        if (player.carryingEnemyId) {
+          const old = boarding.enemyShip.crew.find((e) => e.id === player.carryingEnemyId);
+          if (old) old.capturedByPlayerId = null;
+          player.carryingEnemyId = null;
+          this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, carryingEnemyId: null });
+          this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
+          return;
+        }
+        const target = boarding.enemyShip.crew.find(
+          (e) =>
+            e.isDowned &&
+            !e.inBrig &&
+            (!msg.enemyId || e.id === msg.enemyId) &&
+            e.shipId === (player.shipId ?? 'k8') &&
+            Math.hypot(e.x - player.x, e.y - player.y) <= 135
+        );
+        if (!target) {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Không có địch bị gục gần bạn để bắt làm tù binh.' });
+          return;
+        }
+        target.capturedByPlayerId = player.id;
+        player.carryingEnemyId = target.id;
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, carryingEnemyId: target.id });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'prisoner_captured',
+            message: `⛓ ${player.name} đã xốc tù binh ${target.name} — khiêng về Phòng Giam Cánh Tây!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'lock_prisoner_brig': {
+        const player = this.players.get(senderId);
+        if (!player || !player.carryingEnemyId) return;
+        if (!isNearBrigZone(player.x, player.y, player.shipId ?? 'k8')) {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Hãy khiêng tù binh vào Phòng Giam Cánh Tây!' });
+          return;
+        }
+        const boarding = ensureBoardingState(this.hazards);
+        const enemy = boarding.enemyShip?.crew.find((e) => e.id === player.carryingEnemyId);
+        if (!enemy) return;
+        enemy.inBrig = true;
+        enemy.capturedByPlayerId = null;
+        player.carryingEnemyId = null;
+        const pris = addPrisonerToBrig(this.hazards, enemy, boarding.enemyShip?.name ?? 'Tàu địch', now);
+        bumpCounterRaidThreat(this.hazards, 30);
+        const rankRes = awardRankPoints(player, 28);
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, carryingEnemyId: null, rankPoints: rankRes.points });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards },
+          event: {
+            id: makeId(),
+            kind: 'prisoner_captured',
+            message: `🔒 Đã nhốt tù binh ${pris.name} vào Phòng Giam Cánh Tây! Có thể chuộc hoặc chiêu hàng!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'ransom_prisoner': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const list = this.hazards.prisoners ?? [];
+        const idx = list.findIndex((p) => p.id === msg.prisonerId);
+        if (idx < 0) return;
+        const [pris] = list.splice(idx, 1);
+        this.hazards.prisoners = [...list];
+        if (msg.choice === 'recruit') {
+          if ((player.credits ?? INITIAL_CREDITS) < PRISONER_RECRUIT_COST.credits) {
+            if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: `Cần ${PRISONER_RECRUIT_COST.credits}🪙 để chiêu hàng tù binh!` });
+            return;
+          }
+          player.credits = (player.credits ?? INITIAL_CREDITS) - PRISONER_RECRUIT_COST.credits;
+          const softCap = getSoftAiCap(this.settings.perfMode);
+          const { bots } = this.getCounts();
+          let recruitedNote = `${pris.name} đã gia nhập Tàu K-8 làm đồng minh!`;
+          if (bots < softCap) {
+            const spawned = this.spawnBot(now, true);
+            if (spawned) {
+              spawned.name = pris.name;
+              spawned.colorId = pris.colorId;
+              spawned.job = pris.role === 'engineer' ? 'mechanic' : pris.role === 'medic' ? 'doctor' : 'patroller';
+              this.transport.broadcast({ type: 'player_updated', playerId: spawned.id, name: spawned.name, colorId: spawned.colorId });
+            }
+          } else {
+            this.hazards.ammoCount = Math.min(99, this.hazards.ammoCount + 6);
+            recruitedNote = `${pris.name} đã đầu hàng & bàn giao +6 Đạn (giữ giới hạn AI chống lag)!`;
+          }
+          const rankRes = awardRankPoints(player, 30);
+          this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, credits: player.credits, rankPoints: rankRes.points });
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: { ...this.hazards },
+            event: { id: makeId(), kind: 'prisoner_recruited', message: `🤝 ${recruitedNote}`, timestamp: now },
+          });
+          break;
+        }
+        const opt = PRISONER_RANSOM_OPTIONS[msg.choice];
+        if (msg.choice === 'credits') {
+          player.credits = (player.credits ?? INITIAL_CREDITS) + opt.credits;
+        } else if (msg.choice === 'supplies') {
+          const r = this.hazards.resources;
+          r.rawOre = Math.min(99, r.rawOre + 3);
+          r.crystals = Math.min(99, r.crystals + 2);
+          r.spareParts = Math.min(99, (r.spareParts ?? 0) + 2);
+          r.medkits = Math.min(99, r.medkits + 2);
+        } else {
+          player.credits = (player.credits ?? INITIAL_CREDITS) + opt.credits;
+          this.hazards.enemyIntelActive = true;
+        }
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, credits: player.credits });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards },
+          event: {
+            id: makeId(),
+            kind: 'prisoner_ransomed',
+            message: `💰 Đã xử lý tù binh ${pris.name} (${opt.label})!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'upgrade_armory': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead) return;
+        if (player.roomId !== 'armory') {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Hãy vào Phòng vũ khí để nâng cấp súng & giáp!' });
+          return;
+        }
+        const cur = player.armoryUpgrades ?? createInitialArmoryUpgrades();
+        const cost = getArmoryUpgradeCost(cur, msg.key);
+        if (cost.maxed) {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Hạng mục này đã đạt cấp tối đa!' });
+          return;
+        }
+        const credits = player.credits ?? INITIAL_CREDITS;
+        if (credits < cost.credits || this.hazards.resources.rawOre < cost.rawOre || this.hazards.resources.crystals < cost.crystals) {
+          if (!player.isBot) {
+            this.transport.sendTo(player.id, {
+              type: 'error',
+              message: `Cần ${cost.credits}🪙 · ${cost.rawOre} Quặng · ${cost.crystals} Tinh thể.`,
+            });
+          }
+          return;
+        }
+        player.credits = credits - cost.credits;
+        this.hazards.resources.rawOre -= cost.rawOre;
+        this.hazards.resources.crystals -= cost.crystals;
+        player.armoryUpgrades = { ...cur, [msg.key]: cost.nextLv };
+        const meta = ARMORY_UPGRADE_CATALOG[msg.key];
+        this.transport.broadcast({
+          type: 'player_rescue_state',
+          playerId: player.id,
+          credits: player.credits,
+          armoryUpgrades: player.armoryUpgrades,
+        });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards },
+          event: {
+            id: makeId(),
+            kind: 'armory_upgraded',
+            message: `⚡ ${player.name} nâng cấp ${meta.name} lên Lv.${cost.nextLv}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'stabilize_weather': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead) return;
+        const boarding = ensureBoardingState(this.hazards);
+        if (!boarding.weather) return;
+        const wTitle = boarding.weather.title;
+        boarding.weather = null;
+        boarding.nextWeatherAt = now + 30000;
+        this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 35, boarding: { ...boarding } };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'weather_incident',
+            message: `✅ ${player.name} đã ổn định sự cố ${wTitle}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'spawn_boss_battle': {
+        const docked = dockEnemyShip(this.hazards, this.players.values(), now, 'ĐẠI CHIẾN HẠM HỦY DIỆT (BOSS)', 260, true);
+        this.hazards = { ...this.hazards, boarding: { ...docked.boarding } };
+        for (const p of this.players.values()) {
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'boss_spawned',
+            message: '☠ ĐẠI CHIẾN HẠM BOSS đã áp sát! Có cửa thép khóa & tháp pháo tự động bên trong!',
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'set_escort_formation': {
+        this.hazards = { ...this.hazards, escortFormation: msg.formation };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'escort_formation',
+            message: `🛡 Đội hình Hộ tống chuyển sang: ${ESCORT_FORMATION_META[msg.formation].label}`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'upgrade_escort': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const fleet = this.hazards.escortFleet ?? [];
+        const target = fleet.find((e) => e.id === msg.escortId);
+        if (!target) return;
+        const cost = getEscortUpgradeCost(target);
+        if (!cost) {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: 'Tàu hộ tống đã đạt cấp tối đa (Lv.3)!' });
+          return;
+        }
+        const r = this.hazards.resources;
+        if ((player.credits ?? INITIAL_CREDITS) < cost.credits || r.rawOre < cost.rawOre || r.crystals < cost.crystals) {
+          if (!player.isBot) this.transport.sendTo(player.id, { type: 'error', message: `Cần ${cost.credits}🪙, ${cost.rawOre} Quặng, ${cost.crystals} TT!` });
+          return;
+        }
+        player.credits = (player.credits ?? INITIAL_CREDITS) - cost.credits;
+        r.rawOre -= cost.rawOre;
+        r.crystals -= cost.crystals;
+        target.level = (target.level ?? 1) + 1;
+        target.power = Math.min(3, target.power + 1);
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, credits: player.credits });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards, escortFleet: [...fleet] },
+          event: { id: makeId(), kind: 'escort_upgraded', message: `⬆ Đã nâng cấp ${target.name} lên Lv.${target.level}!`, timestamp: now },
+        });
+        break;
+      }
+
+      case 'helm_sos_rescued': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const r = this.hazards.resources;
+        r.rawOre = Math.min(99, r.rawOre + 3);
+        r.crystals = Math.min(99, r.crystals + 2);
+        r.medkits = Math.min(99, r.medkits + 1);
+        player.credits = (player.credits ?? INITIAL_CREDITS) + 75;
+        const voyage = ensureVoyageState(this.hazards, now);
+        voyage.rescuedCount = (voyage.rescuedCount ?? 0) + 1;
+        const rankRes = awardRankPoints(player, 35);
+        this.transport.broadcast({ type: 'player_rescue_state', playerId: player.id, credits: player.credits, rankPoints: rankRes.points });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards, crewScore: this.hazards.crewScore + 120, voyage: { ...voyage } },
+          event: { id: makeId(), kind: 'sos_rescued', message: `🆘 Giải cứu thành công ${msg.shipName ?? 'tàu bị nạn'}! +75🪙 · +3 Quặng · +2 TT · +35 XP cấp bậc!`, timestamp: now },
+        });
+        break;
+      }
+
+      case 'trigger_counter_raid': {
+        if (this.hazards.boarding?.active) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Đang có giao tranh đổ bộ!' });
+          return;
+        }
+        const name = COUNTER_RAID_NAMES[Math.floor(Math.random() * COUNTER_RAID_NAMES.length)];
+        const docked = dockEnemyShip(this.hazards, this.players.values(), now, name, 130, false, true);
+        this.hazards = { ...this.hazards, counterRaidThreat: 0, boarding: { ...docked.boarding } };
+        for (const p of this.players.values()) {
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: { id: makeId(), kind: 'counter_raid', message: `🚨 ${name} đang đột kích Tàu K-8 để giải cứu tù binh! Mau thủ Phòng Giam Cánh Tây!`, timestamp: now },
+        });
+        break;
+      }
+
+      case 'set_perf_mode': {
+        const nextMode: 'normal' | 'eco' = msg.perfMode === 'eco' ? 'eco' : 'normal';
+        const targetCrew =
+          nextMode === 'eco'
+            ? this.gameMode === 'zombie'
+              ? ECO_TARGET_CREW_ZOMBIE
+              : ECO_TARGET_CREW_CLASSIC
+            : getTargetCrewCount(this.gameMode);
+        this.settings = { ...this.settings, perfMode: nextMode, targetCrewCount: targetCrew };
+        if (nextMode === 'eco') {
+          const botIds = Array.from(this.players.values())
+            .filter((p) => p.isBot && !p.isDead && !p.isDowned)
+            .map((p) => p.id);
+          const { humans } = this.getCounts();
+          const maxBots = Math.max(2, targetCrew - humans);
+          let toRemove = botIds.length - maxBots;
+          for (const id of botIds) {
+            if (toRemove <= 0) break;
+            if (this.players.delete(id)) {
+              this.botBrains.delete(id);
+              this.roles.delete(id);
+              this.transport.broadcast({ type: 'player_left', playerId: id });
+              toRemove--;
+            }
+          }
+        }
+        this.hazards = { ...this.hazards, settings: { ...this.settings } };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'perf_mode_changed',
+            message:
+              nextMode === 'eco'
+                ? `🍃 Đã bật Chế độ Tiết kiệm (tối đa ${targetCrew} thành viên, giảm tải AI & hiệu ứng).`
+                : `⚡ Đã bật Chế độ Chuẩn (mục tiêu ${targetCrew} thành viên).`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
     }
   }
 
   private tickBots(now: number): void {
-    const dtSec = Math.max(0.05, Math.min(0.4, (now - this.lastBotTickAt) / 1000));
+    const minStepMs = this.settings.perfMode === 'eco' ? 460 : 210;
+    if (now - this.lastBotTickAt < minStepMs) return;
+    const dtSec = Math.max(0.05, Math.min(0.45, (now - this.lastBotTickAt) / 1000));
     this.lastBotTickAt = now;
     if (this.repairs.status === 'failed' || this.matchEnd) return;
 
@@ -4190,6 +4732,7 @@ export class P2PHostRoom {
         if (
           p.shipId === 'enemy' ||
           (p.boardingRole === 'boarder' &&
+            p.squadRole !== 'caretaker' &&
             boardingRef?.airlockOpen &&
             (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
             (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))
@@ -4853,6 +5396,18 @@ export class P2PHostRoom {
           event: { id: makeId(), kind: 'ping_sent', message: droneTick.scoutAlert.label, timestamp: now },
         });
         hzChanged = false;
+      }
+      if (droneTick.medicHealTick) {
+        for (const p of this.players.values()) {
+          if (p.isDead || p.isDowned || (p.shipId ?? 'k8') !== 'k8') continue;
+          const curHp = p.vitals?.hp ?? 100;
+          if (curHp < 100) {
+            const nextHp = Math.min(100, curHp + droneTick.medicHealTick.amount);
+            p.vitals = { ...(p.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 3 }), hp: nextHp };
+            if (typeof p.hp5 === 'number') p.hp5 = Math.min(p.maxHp5 ?? MAX_BOARDING_HP, Math.ceil(nextHp / 10));
+          }
+        }
+        hzChanged = true;
       }
     }
 

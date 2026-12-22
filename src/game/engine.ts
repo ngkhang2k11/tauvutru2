@@ -34,6 +34,8 @@ import {
   SHIP_SCALE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type ArmoryUpgrades,
+  type BoardingSquadRole,
   type CrewJobId,
   type DeadBody,
   type EmoteId,
@@ -649,6 +651,10 @@ export class ShipGameEngine {
     hp5?: number;
     maxHp5?: number;
     boardingRole?: 'stay_behind' | 'boarder';
+    squadRole?: BoardingSquadRole;
+    armoryUpgrades?: ArmoryUpgrades;
+    carryingEnemyId?: string | null;
+    rankPoints?: number;
   }): void {
     const p = this.players.get(payload.playerId);
     if (!p) return;
@@ -670,6 +676,10 @@ export class ShipGameEngine {
     if (payload.hp5 !== undefined) p.hp5 = payload.hp5;
     if (payload.maxHp5 !== undefined) p.maxHp5 = payload.maxHp5;
     if (payload.boardingRole !== undefined) p.boardingRole = payload.boardingRole;
+    if (payload.squadRole !== undefined) p.squadRole = payload.squadRole;
+    if (payload.armoryUpgrades !== undefined) p.armoryUpgrades = { ...payload.armoryUpgrades };
+    if (payload.carryingEnemyId !== undefined) p.carryingEnemyId = payload.carryingEnemyId;
+    if (payload.rankPoints !== undefined) p.rankPoints = payload.rankPoints;
     if (payload.x !== undefined && payload.y !== undefined) {
       if (payload.playerId === this.selfId) {
         p.x = payload.x;

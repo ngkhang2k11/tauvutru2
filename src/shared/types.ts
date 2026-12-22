@@ -214,7 +214,9 @@ export type ItemType =
   | 'med_injector'
   | 'ration_pack'
   | 'mining_drill'
-  | 'flashlight';
+  | 'flashlight'
+  | 'laser_mine'
+  | 'smoke_bomb';
 
 export interface InventoryItem {
   id: string;
@@ -299,6 +301,14 @@ export interface PlayerState {
   boardingRole?: 'stay_behind' | 'boarder';
   /** Cooldown timestamp for nano_shield hit absorption */
   nanoShieldReadyAt?: number;
+  /** Assigned boarding squad role when boarding an enemy ship */
+  squadRole?: BoardingSquadRole;
+  /** Per-player Armory weapon & nano armor upgrade levels */
+  armoryUpgrades?: ArmoryUpgrades;
+  /** Downed enemy unit ID currently being carried back to K-8 Brig */
+  carryingEnemyId?: string | null;
+  /** Career rank experience points */
+  rankPoints?: number;
 }
 
 // --- Special Crew Roles, Selectable Careers (0-1 per room) & Room Custom Settings ---
@@ -338,6 +348,8 @@ export interface RoomSettings {
   zombiePrepSec: number; // 60..240
   faultsPerRound: number; // 3..8
   difficulty: DifficultyLevel;
+  /** Eco mode trims AI count, tick rate & heavy canvas effects to prevent lag */
+  perfMode?: 'normal' | 'eco';
 }
 
 // --- Social Deduction (Impostors, Ghosts, Doors, Emergency Sabotage, Meetings) ---
@@ -747,10 +759,143 @@ export interface ShipHazardState {
   voyage?: VoyageState;
   /** Live ship airlock door & dual-ship 5-HP boarding battle state */
   boarding?: BoardingState;
+  /** Captured enemy ships flying as K-8 escort wingmen in space combat */
+  escortFleet?: EscortShip[];
+  /** Active formation for captured escort wingmen */
+  escortFormation?: EscortFormation;
+  /** Captured enemy prisoners locked in K-8 West Wing Brig */
+  prisoners?: CapturedPrisoner[];
+  /** Total boarding battles won (unlocks/tracks Boss Command Battleship) */
+  boardingWins?: number;
+  /** True when prisoner interrogation revealed enemy ship intel */
+  enemyIntelActive?: boolean;
+  /** 0..100 retaliation threat built by wins & held prisoners (triggers counter-raids) */
+  counterRaidThreat?: number;
 }
 
 export type ShipSide = 'k8' | 'enemy';
 export type EnemyCrewRole = 'defender' | 'engineer' | 'medic' | 'counter_boarder';
+export type BoardingSquadRole = 'assault' | 'guard' | 'medic' | 'caretaker';
+
+export interface ArmoryUpgrades {
+  laserDamage: number; // 0..3 (+damage & projectile speed)
+  shieldPierce: number; // 0..3 (pierces nano shield & cover reduction)
+  fireCooldown: number; // 0..3 (faster laser fire rate)
+  magCapacity: number; // 0..3 (+4 mag capacity & faster reload)
+  nanoArmor: number; // 0..3 (shorter nano shield CD & extra armor pips)
+}
+
+export type TacticalCoverKind = 'sandbag' | 'console' | 'crate';
+
+export interface TacticalCover {
+  id: string;
+  shipId: ShipSide | 'both';
+  kind: TacticalCoverKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label?: string;
+}
+
+export type TacticalDeployableKind = 'laser_mine' | 'smoke_bomb';
+
+export interface TacticalDeployable {
+  id: string;
+  kind: TacticalDeployableKind;
+  shipId: ShipSide;
+  team: 'ally' | 'enemy';
+  ownerId: string;
+  x: number;
+  y: number;
+  radius: number;
+  createdAt: number;
+  expiresAt: number;
+  armed?: boolean;
+}
+
+export type EscortFormation = 'defend' | 'assault' | 'harvest';
+
+export interface EscortShip {
+  id: string;
+  name: string;
+  power: number; // 1..3 (boss escort = 3)
+  level?: number; // 1..3 upgrade level
+  capturedAt: number;
+  isBoss?: boolean;
+}
+
+export type CrewRankId = 'rookie' | 'spacer' | 'officer' | 'commander' | 'admiral';
+
+export interface BoardingBattleEntry {
+  id: string;
+  name: string;
+  isBot: boolean;
+  damageDealt: number;
+  kills: number;
+  minesTriggered: number;
+}
+
+export interface BoardingBattleReport {
+  id: string;
+  enemyShipName: string;
+  outcome: 'victory' | 'salvaged' | 'captured' | 'retreated' | 'defeat';
+  durationSec: number;
+  endedAt: number;
+  isBoss?: boolean;
+  isCounterRaid?: boolean;
+  enemiesDowned: number;
+  sabotageCount: number;
+  prisonersCaptured: number;
+  entries: BoardingBattleEntry[];
+}
+
+export interface CapturedPrisoner {
+  id: string;
+  name: string;
+  colorId: string;
+  role: EnemyCrewRole;
+  capturedAt: number;
+  sourceShipName: string;
+}
+
+export type BoardingWeatherKind = 'meteor_shower' | 'magnetic_interference' | 'solar_flare';
+
+export interface BoardingWeatherState {
+  kind: BoardingWeatherKind;
+  title: string;
+  description: string;
+  startedAt: number;
+  endsAt: number;
+  nextTickAt: number;
+  resolved?: boolean;
+}
+
+export interface BossBlastDoor {
+  id: string;
+  roomId: RoomId;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+  broken: boolean;
+}
+
+export interface BossAutoTurret {
+  id: string;
+  roomId: RoomId;
+  label: string;
+  x: number;
+  y: number;
+  facing: number;
+  hp: number;
+  maxHp: number;
+  fireCd: number;
+  destroyed: boolean;
+}
 
 export interface EnemyCrewUnit {
   id: string;
@@ -775,6 +920,12 @@ export interface EnemyCrewUnit {
   treatProgress: number;
   repathAt: number;
   waypoints?: { x: number; y: number }[];
+  coverId?: string | null;
+  peekPhaseUntil?: number;
+  inSmoke?: boolean;
+  capturedByPlayerId?: string | null;
+  inBrig?: boolean;
+  isCommander?: boolean;
 }
 
 export interface BoardingProjectile {
@@ -789,6 +940,8 @@ export interface BoardingProjectile {
   color: string;
   dmg: number;
   life: number;
+  pierceShield?: boolean;
+  fromTurret?: boolean;
 }
 
 export interface EnemyShipState {
@@ -802,12 +955,14 @@ export interface EnemyShipState {
   crew: EnemyCrewUnit[];
   /** Active repair timer per sabotaged room so enemy AI engineers fix faults */
   repairProgress: Partial<Record<RoomId, number>>;
+  isBoss?: boolean;
+  surrendered?: boolean;
 }
 
 export interface BoardingState {
   active: boolean;
   airlockOpen: boolean;
-  phase: 'idle' | 'prep' | 'engaged' | 'victory' | 'retreated';
+  phase: 'idle' | 'prep' | 'engaged' | 'surrendered' | 'victory' | 'retreated';
   startedAt: number;
   enemyShip: EnemyShipState | null;
   projectiles: BoardingProjectile[];
@@ -817,6 +972,30 @@ export interface BoardingState {
   alliesExtractedCount: number;
   lastActionAt?: number;
   lastSummary?: string;
+  /** Placed tactical mines & active smoke bombs */
+  deployables?: TacticalDeployable[];
+  /** Holding enemy Bridge (helm) 0..10 seconds triggers surrender */
+  bridgeCaptureProgress?: number;
+  /** Active space weather incident during boarding battle */
+  weather?: BoardingWeatherState | null;
+  /** Timestamp for next space weather event during battle */
+  nextWeatherAt?: number;
+  /** Boss battleship breakable steel blast doors */
+  blastDoors?: BossBlastDoor[];
+  /** Boss battleship automated interior turrets */
+  autoTurrets?: BossAutoTurret[];
+  /** Per-player weapon ammo mag & fire cooldown tracking */
+  lastShotAt?: Record<string, number>;
+  magAmmo?: Record<string, number>;
+  reloadingUntil?: Record<string, number>;
+  /** True while this battle is a Boss Command Battleship encounter */
+  isBossBattle?: boolean;
+  /** True while defending K-8 against an enemy prisoner-rescue counter-raid */
+  isCounterRaid?: boolean;
+  /** Live per-unit battle telemetry for post-battle chart */
+  battleStats?: Record<string, BoardingBattleEntry>;
+  /** Summary of the most recently finished boarding battle */
+  lastBattleReport?: BoardingBattleReport | null;
 }
 
 export type VoyageEventKind = 'magnetic_storm' | 'sos_ship' | 'merchant_ship';
@@ -859,7 +1038,7 @@ export interface CampaignState {
   completedChapters: number;
 }
 
-export type DroneKind = 'repair' | 'collector' | 'scout';
+export type DroneKind = 'repair' | 'collector' | 'scout' | 'medic';
 
 export interface ShipDrone {
   id: string;
@@ -959,7 +1138,26 @@ export interface ShipEventNotice {
     | 'boarding_docked'
     | 'boarding_sabotage'
     | 'boarding_loot'
-    | 'boarding_retreated';
+    | 'boarding_retreated'
+    | 'tactical_deployed'
+    | 'mine_detonated'
+    | 'ship_surrendered'
+    | 'ship_salvaged'
+    | 'ship_captured'
+    | 'prisoner_captured'
+    | 'prisoner_ransomed'
+    | 'armory_upgraded'
+    | 'weather_incident'
+    | 'blast_door_broken'
+    | 'turret_destroyed'
+    | 'squad_role_changed'
+    | 'boss_spawned'
+    | 'escort_upgraded'
+    | 'escort_formation'
+    | 'prisoner_recruited'
+    | 'rank_up'
+    | 'counter_raid'
+    | 'perf_mode_changed';
   message: string;
   timestamp: number;
 }
@@ -1042,6 +1240,20 @@ export type ClientToServerMessage =
   | { type: 'boarding_sabotage'; roomId: RoomId }
   | { type: 'boarding_loot'; roomId: RoomId }
   | { type: 'boarding_retreat' }
+  | { type: 'set_squad_role'; botId: string; role: BoardingSquadRole }
+  | { type: 'deploy_tactical'; kind: TacticalDeployableKind }
+  | { type: 'ship_capture_decision'; choice: 'salvage' | 'escort' }
+  | { type: 'carry_enemy_prisoner'; enemyId?: string }
+  | { type: 'lock_prisoner_brig' }
+  | { type: 'ransom_prisoner'; prisonerId: string; choice: 'credits' | 'supplies' | 'intel' | 'recruit' }
+  | { type: 'upgrade_armory'; key: keyof ArmoryUpgrades }
+  | { type: 'stabilize_weather' }
+  | { type: 'spawn_boss_battle' }
+  | { type: 'set_escort_formation'; formation: EscortFormation }
+  | { type: 'upgrade_escort'; escortId: string }
+  | { type: 'helm_sos_rescued'; shipName?: string }
+  | { type: 'trigger_counter_raid' }
+  | { type: 'set_perf_mode'; perfMode: 'normal' | 'eco' }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -1108,6 +1320,10 @@ export type ServerToClientMessage =
       hp5?: number;
       maxHp5?: number;
       boardingRole?: 'stay_behind' | 'boarder';
+      squadRole?: BoardingSquadRole;
+      armoryUpgrades?: ArmoryUpgrades;
+      carryingEnemyId?: string | null;
+      rankPoints?: number;
     }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 

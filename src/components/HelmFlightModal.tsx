@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Navigation, Shield, Sparkles, Users, Wind, X } from 'lucide-react';
-import type { PlayerState, ShipHazardState } from '../shared/types';
+import {
+  ESCORT_FORMATIONS,
+  ESCORT_FORMATION_META,
+  getEscortUpgradeCost,
+} from '../shared/crewProgress';
+import type { EscortFormation, PlayerState, ShipHazardState } from '../shared/types';
 
 export type HelmRole = 'pilot' | 'gunner';
 
@@ -18,6 +23,9 @@ interface HelmFlightModalProps {
   hazards: ShipHazardState | null;
   onCombatEvent: (event: HelmCombatEventPayload) => void;
   onDockEnemyShip?: (shipName: string, maxHullHp: number) => void;
+  onSetEscortFormation?: (formation: EscortFormation) => void;
+  onUpgradeEscort?: (escortId: string) => void;
+  onSosRescued?: (shipName: string) => void;
 }
 
 interface Vec2 {
@@ -62,6 +70,9 @@ interface AllyShip {
   vy: number;
   facing: number;
   fireCd: number;
+  power?: number;
+  isBoss?: boolean;
+  isCaptured?: boolean;
 }
 
 interface Bolt {
@@ -95,9 +106,14 @@ export function HelmFlightModal({
   hazards,
   onCombatEvent,
   onDockEnemyShip,
+  onSetEscortFormation,
+  onUpgradeEscort,
+  onSosRescued,
 }: HelmFlightModalProps) {
   const [stage, setStage] = useState<'setup' | 'flying'>('setup');
   const [role, setRole] = useState<HelmRole>('pilot');
+  const formationRef = useRef<EscortFormation>(hazards?.escortFormation ?? 'defend');
+  formationRef.current = hazards?.escortFormation ?? 'defend';
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>([]);
   const [kills, setKills] = useState(0);
   const [rocksCleared, setRocksCleared] = useState(0);
@@ -232,7 +248,25 @@ export function HelmFlightModal({
     const allyShips: AllyShip[] = [
       { id: 1, name: 'Hộ tống Alpha', x: ARENA_W * 0.36, y: ARENA_H * 0.3, vx: 0, vy: 0, facing: 0, fireCd: 0.7 },
       { id: 2, name: 'Hộ tống Beta', x: ARENA_W * 0.36, y: ARENA_H * 0.7, vx: 0, vy: 0, facing: 0, fireCd: 1.0 },
+      ...(hazards?.escortFleet ?? []).map((es, idx) => ({
+        id: 10 + idx,
+        name: es.name,
+        x: ARENA_W * (0.28 + (idx % 2) * 0.14),
+        y: ARENA_H * (0.2 + ((idx + 1) * 0.22) % 0.6),
+        vx: 0,
+        vy: 0,
+        facing: 0,
+        fireCd: 0.45 + idx * 0.15,
+        power: es.power,
+        isBoss: es.isBoss,
+        isCaptured: true,
+      })),
     ];
+
+    // SOS civilian rescue pod event inside space flight
+    let sosPod: { x: number; y: number; name: string; lifeSec: number; rescueSec: number } | null = null;
+    let nextSosInSec = 14;
+    const SOS_NAMES = ['Tàu Dân Sự Orion-7', 'Khoang Cứu Sinh Sao Mai', 'Tàu Thương Nhân Beta-3'];
 
     const ENEMY_SHIP_NAMES = [
       'Chiến hạm Xích Quỷ',
@@ -601,30 +635,86 @@ export function HelmFlightModal({
         setDockTarget(null);
       }
 
-      // --- UPDATE ALLIED ESCORT FIGHTERS ---
+      // --- UPDATE SOS RESCUE POD ---
+      if (!sosPod) {
+        nextSosInSec -= dt;
+        if (nextSosInSec <= 0) {
+          sosPod = {
+            x: 130 + Math.random() * (ARENA_W - 260),
+            y: 90 + Math.random() * (ARENA_H - 180),
+            name: SOS_NAMES[Math.floor(Math.random() * SOS_NAMES.length)],
+            lifeSec: 28,
+            rescueSec: 0,
+          };
+          nextSosInSec = 32;
+        }
+      } else {
+        sosPod.lifeSec -= dt;
+        const dPod = Math.hypot(sosPod.x - shipX, sosPod.y - shipY);
+        if (dPod <= 115) {
+          sosPod.rescueSec += dt;
+          if (sosPod.rescueSec >= 2.8) {
+            spawnBurst(sosPod.x, sosPod.y, '#34d399', 16);
+            onSosRescued?.(sosPod.name);
+            sosPod = null;
+          }
+        } else {
+          sosPod.rescueSec = Math.max(0, sosPod.rescueSec - dt * 0.6);
+        }
+        if (sosPod && sosPod.lifeSec <= 0) {
+          spawnBurst(sosPod.x, sosPod.y, '#fb7185', 14);
+          sosPod = null;
+        }
+      }
+
+      // --- UPDATE ALLIED ESCORT FIGHTERS (follows active escortFormation!) ---
+      const formation = formationRef.current;
       for (let i = 0; i < allyShips.length; i++) {
         const al = allyShips[i];
-        const orbitAng = now * 0.0008 + i * Math.PI;
-        const targetX = shipX + Math.cos(orbitAng) * 95;
-        const targetY = shipY + Math.sin(orbitAng) * 78;
-        al.vx += (targetX - al.x) * 3.2 * dt;
-        al.vy += (targetY - al.y) * 3.2 * dt;
+        let nearestEnemy: EnemyShip | null = null;
+        let ndEn = Infinity;
+        for (const en of enemies) {
+          if (en.disabled) continue;
+          const d = Math.hypot(en.x - al.x, en.y - al.y);
+          if (d < ndEn) { ndEn = d; nearestEnemy = en; }
+        }
+        let nearestRock: SpaceAsteroid | null = null;
+        let ndRock = Infinity;
+        for (const rk of rocks) {
+          const d = Math.hypot(rk.x - al.x, rk.y - al.y);
+          if (d < ndRock) { ndRock = d; nearestRock = rk; }
+        }
+
+        const orbitAng = now * 0.0008 + (i * Math.PI * 2) / Math.max(1, allyShips.length);
+        let targetX = shipX + Math.cos(orbitAng) * (al.isBoss ? 120 : 95);
+        let targetY = shipY + Math.sin(orbitAng) * (al.isBoss ? 96 : 78);
+        if (formation === 'assault' && nearestEnemy) {
+          targetX = nearestEnemy.x + Math.cos(orbitAng) * 115;
+          targetY = nearestEnemy.y + Math.sin(orbitAng) * 115;
+        } else if (formation === 'harvest' && nearestRock) {
+          targetX = nearestRock.x + Math.cos(orbitAng) * 95;
+          targetY = nearestRock.y + Math.sin(orbitAng) * 95;
+        }
+
+        al.vx += (targetX - al.x) * (formation === 'assault' ? 3.8 : 3.2) * dt;
+        al.vy += (targetY - al.y) * (formation === 'assault' ? 3.8 : 3.2) * dt;
         al.vx *= Math.pow(0.12, dt);
         al.vy *= Math.pow(0.12, dt);
         al.x = Math.max(20, Math.min(ARENA_W - 20, al.x + al.vx * dt));
         al.y = Math.max(20, Math.min(ARENA_H - 20, al.y + al.vy * dt));
-        let nearest: EnemyShip | null = null;
-        let nd = Infinity;
-        for (const en of enemies) {
-          if (en.disabled) continue;
-          const d = Math.hypot(en.x - al.x, en.y - al.y);
-          if (d < nd) { nd = d; nearest = en; }
-        }
-        al.facing = nearest ? Math.atan2(nearest.y - al.y, nearest.x - al.x) : shipFacing;
+
+        const aimTarget = formation === 'harvest' && nearestRock ? nearestRock : nearestEnemy;
+        const aimDist = formation === 'harvest' && nearestRock ? ndRock : ndEn;
+        al.facing = aimTarget ? Math.atan2(aimTarget.y - al.y, aimTarget.x - al.x) : shipFacing;
         al.fireCd -= dt;
-        if (nearest && nd < 480 && al.fireCd <= 0) {
-          fireBolt(al.x, al.y, al.facing, true, 490);
-          al.fireCd = 0.85 + Math.random() * 0.35;
+        if (aimTarget && aimDist < (al.isBoss ? 560 : 480) && al.fireCd <= 0) {
+          fireBolt(al.x, al.y, al.facing, true, al.isBoss ? 560 : 490);
+          if (al.isBoss) {
+            fireBolt(al.x, al.y, al.facing + 0.09, true, 540);
+            fireBolt(al.x, al.y, al.facing - 0.09, true, 540);
+          }
+          const powerScale = Math.max(0.45, 1 - ((al.power ?? 1) - 1) * 0.2);
+          al.fireCd = (formation === 'assault' ? 0.68 : 0.85 + Math.random() * 0.35) * powerScale;
         }
       }
 
@@ -761,13 +851,47 @@ export function HelmFlightModal({
         ctx.restore();
       }
 
-      // Allied Escort Fighters (BLUE/GREEN names)
+      // SOS Rescue Pod
+      if (sosPod) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.01);
+        ctx.save();
+        ctx.strokeStyle = `rgba(52, 211, 153, ${0.4 + pulse * 0.5})`;
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(sosPod.x, sosPod.y, 44 + pulse * 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#065f46';
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(sosPod.x, sosPod.y, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fef08a';
+        ctx.font = 'bold 11px "Be Vietnam Pro", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`🆘 ${sosPod.name} (${Math.ceil(sosPod.lifeSec)}s)`, sosPod.x, sosPod.y - 24);
+        if (sosPod.rescueSec > 0) {
+          const pct = Math.min(1, sosPod.rescueSec / 2.8);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.fillRect(sosPod.x - 28, sosPod.y + 18, 56, 6);
+          ctx.fillStyle = '#34d399';
+          ctx.fillRect(sosPod.x - 28, sosPod.y + 18, 56 * pct, 6);
+        }
+        ctx.restore();
+      }
+
+      // Allied Escort Fighters (BLUE/GREEN names; GOLD for captured Boss escorts)
       for (const al of allyShips) {
+        const sc = al.isBoss ? 1.25 : 1;
         ctx.save();
         ctx.translate(al.x, al.y);
         ctx.rotate(al.facing);
-        ctx.fillStyle = '#0f766e';
-        ctx.strokeStyle = '#34d399';
+        ctx.scale(sc, sc);
+        ctx.fillStyle = al.isBoss ? '#92400e' : al.isCaptured ? '#1d4ed8' : '#0f766e';
+        ctx.strokeStyle = al.isBoss ? '#fcd34d' : al.isCaptured ? '#93c5fd' : '#34d399';
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.moveTo(11, 0);
@@ -778,10 +902,10 @@ export function HelmFlightModal({
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-        ctx.fillStyle = '#38bdf8';
+        ctx.fillStyle = al.isBoss ? '#fde68a' : al.isCaptured ? '#bae6fd' : '#38bdf8';
         ctx.font = 'bold 10px "Be Vietnam Pro", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(al.name, al.x, al.y - 14);
+        ctx.fillText(al.isBoss ? `★ ${al.name}` : al.name, al.x, al.y - 14 * sc);
       }
 
       // Enemy Raider & Flagship Warships (RED names) + Disabled Docking Ring!
@@ -1052,6 +1176,60 @@ export function HelmFlightModal({
                   </p>
                 )}
               </div>
+
+              {(hazards?.escortFleet?.length ?? 0) > 0 && (
+                <div className="rounded-xl border border-sky-500/35 bg-sky-950/25 p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-sky-200">
+                      Hạm đội hộ tống đã thu giữ ({hazards!.escortFleet!.length}/3)
+                    </span>
+                    {onSetEscortFormation && (
+                      <div className="flex items-center gap-1">
+                        {ESCORT_FORMATIONS.map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => onSetEscortFormation(f)}
+                            className={`rounded border px-2 py-0.5 text-[10px] font-bold transition ${
+                              (hazards?.escortFormation ?? 'defend') === f
+                                ? 'border-sky-300 bg-sky-400 text-slate-950'
+                                : 'border-slate-600 bg-slate-900/70 text-slate-300 hover:border-sky-400'
+                            }`}
+                          >
+                            {ESCORT_FORMATION_META[f].label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    {hazards!.escortFleet!.map((es) => {
+                      const lv = es.level ?? 1;
+                      const cost = getEscortUpgradeCost(es);
+                      return (
+                        <div key={es.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 py-1.5 text-[11px]">
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-white">{es.isBoss ? `★ ${es.name}` : es.name}</div>
+                            <div className="text-[10px] text-sky-300">Lv.{lv}/3 · Lực {es.power}</div>
+                          </div>
+                          {cost && onUpgradeEscort ? (
+                            <button
+                              type="button"
+                              onClick={() => onUpgradeEscort(es.id)}
+                              className="shrink-0 rounded bg-amber-500 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400"
+                              title={`Cần ${cost.credits}🪙 · ${cost.rawOre} Quặng · ${cost.crystals} TT`}
+                            >
+                              Nâng ({cost.credits}🪙)
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-bold text-emerald-300">MAX</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-700/60 bg-[#0d1624] px-4 py-3 sm:px-5">
@@ -1089,6 +1267,29 @@ export function HelmFlightModal({
                 <span className="flex items-center gap-1 text-amber-300">
                   <Sparkles className="h-3.5 w-3.5" /> Hạ: {kills} tàu · {rocksCleared} đá
                 </span>
+                {(hazards?.escortFleet?.length ?? 0) > 0 && (
+                  <span className="rounded border border-sky-400/50 bg-sky-500/20 px-1.5 py-0.5 text-sky-200">
+                    Hộ tống: {hazards!.escortFleet!.length}/3
+                  </span>
+                )}
+                {onSetEscortFormation && (
+                  <span className="flex items-center gap-1">
+                    {ESCORT_FORMATIONS.map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => onSetEscortFormation(f)}
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                          (hazards?.escortFormation ?? 'defend') === f
+                            ? 'border-sky-300 bg-sky-400 text-slate-950'
+                            : 'border-slate-700 bg-slate-900/80 text-slate-300 hover:border-sky-400'
+                        }`}
+                      >
+                        {ESCORT_FORMATION_META[f].shortLabel}
+                      </button>
+                    ))}
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 text-slate-300">
                 <span>

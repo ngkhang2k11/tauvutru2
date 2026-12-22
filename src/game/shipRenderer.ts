@@ -11,6 +11,7 @@ import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/
 import { CORRIDORS, DOORWAYS, PROPS, ROOMS, ROOM_MAP } from '../shared/shipLayout';
 import { VENTS } from '../shared/vents';
 import { getJobMeta } from '../shared/jobs';
+import { getRankForPoints } from '../shared/crewProgress';
 import { DRONE_META, isMagneticStormActive } from '../shared/voyageSystems';
 import {
   AIRLOCK_BRIDGE_LENGTH,
@@ -20,6 +21,12 @@ import {
   SHIP_AIRLOCK,
   getUnitHp5,
 } from '../shared/boarding';
+import {
+  BRIDGE_CAPTURE_SECONDS,
+  K8_BRIG_ZONE,
+  SQUAD_ROLE_META,
+  TACTICAL_COVERS,
+} from '../shared/tacticalBoarding';
 import {
   EMOTES,
   SHIP_SCALE,
@@ -399,6 +406,20 @@ export class ShipRenderer {
     // 9.4b Enemy ship sabotage/loot room overlays when aboard the enemy warship
     if (boardingActive && selfShipId === 'enemy') {
       this.drawEnemyShipOverlays(ctx, time, hazards);
+      this.drawBossStructures(ctx, time, hazards);
+    }
+
+    // 9.4c West Wing Brig (Phòng Giam Cánh Tây) when aboard K-8
+    if (selfShipId === 'k8') {
+      this.drawK8BrigZone(ctx, time, hazards);
+    }
+
+    // 9.4d Tactical Cover blocks (sandbags, consoles, crates) on BOTH ships!
+    this.drawTacticalCovers(ctx, selfShipId, viewMinX, viewMaxX, viewMinY, viewMaxY);
+
+    // 9.4e Placed laser mines
+    if (boardingActive && hazards?.boarding?.deployables) {
+      this.drawTacticalMines(ctx, hazards.boarding.deployables, selfShipId, time);
     }
 
     this.drawVents(ctx, time, selfIsImpostor && !viewerIsDead, nearestVentId, viewMinX, viewMaxX, viewMinY, viewMaxY);
@@ -424,11 +445,12 @@ export class ShipRenderer {
       this.drawPlayer(ctx, p, p.id === selfId, time, viewerIsDead, isFellow, boardingActive);
     }
 
-    // 10.5 Enemy crew units on the SAME ship (RED names + 5 HP pips)
+    // 10.5 Enemy crew units on the SAME ship (RED names + 10 HP pips)
     if (boardingActive && hazards?.boarding?.enemyShip) {
       const visibleEnemies = hazards.boarding.enemyShip.crew
         .filter(
           (en) =>
+            !en.inBrig &&
             en.shipId === selfShipId &&
             en.x >= viewMinX - 80 &&
             en.x <= viewMaxX + 80 &&
@@ -440,6 +462,9 @@ export class ShipRenderer {
         this.drawEnemyCrewUnit(ctx, en, time);
       }
       this.drawBoardingProjectiles(ctx, hazards.boarding.projectiles, selfShipId);
+      if (hazards.boarding.deployables) {
+        this.drawSmokeClouds(ctx, hazards.boarding.deployables, selfShipId, time);
+      }
     }
 
     // 11. Orbiting navigation arrow around self toward selected room
@@ -468,6 +493,44 @@ export class ShipRenderer {
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    // 11.2 Pulsing violet arrow straight to Phòng Giam Cánh Tây when carrying a captured enemy!
+    if (selfPlayer && selfPlayer.carryingEnemyId && !viewerIsDead) {
+      const gx = selfShipId === 'enemy' ? SHIP_AIRLOCK.portalX : K8_BRIG_ZONE.centerX;
+      const gy = selfShipId === 'enemy' ? SHIP_AIRLOCK.portalY : K8_BRIG_ZONE.centerY;
+      const dx = gx - selfPlayer.x;
+      const dy = gy - selfPlayer.y;
+      if (Math.hypot(dx, dy) > 80) {
+        const ang = Math.atan2(dy, dx);
+        const pulse = 0.72 + Math.sin(time * 0.01) * 0.28;
+        ctx.save();
+        ctx.translate(selfPlayer.x + Math.cos(ang) * 78, selfPlayer.y + Math.sin(ang) * 78);
+        ctx.rotate(ang);
+        ctx.globalAlpha = pulse;
+        ctx.fillStyle = '#c084fc';
+        ctx.strokeStyle = '#3b0764';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(18, 0);
+        ctx.lineTo(-10, -11);
+        ctx.lineTo(-5, 0);
+        ctx.lineTo(-10, 11);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.fillStyle = '#f5d0fe';
+      ctx.font = 'bold 12px "Be Vietnam Pro", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        selfShipId === 'enemy' ? '→ Về cửa ra/vào tàu' : '→ Phòng Giam Cánh Tây',
+        selfPlayer.x,
+        selfPlayer.y - 54
+      );
+      ctx.restore();
     }
 
     // 11.5 Helpful pulsing beacon arrow toward Cửa ra/vào tàu during active boarding
@@ -504,6 +567,32 @@ export class ShipRenderer {
       ctx.strokeStyle = `rgba(244, 63, 94, ${borderPulse})`;
       ctx.lineWidth = 8;
       ctx.strokeRect(4, 4, viewportW - 8, viewportH - 8);
+      ctx.restore();
+    }
+
+    // Boarding space weather atmosphere (magnetic interference flicker / meteor sparks)
+    const bWeather = hazards?.boarding?.weather;
+    if (boardingActive && bWeather && Date.now() < bWeather.endsAt) {
+      ctx.save();
+      if (bWeather.kind === 'magnetic_interference') {
+        const flick = Math.sin(time * 27) > 0.65 ? 0.32 : 0.08;
+        ctx.fillStyle = `rgba(15, 23, 42, ${flick})`;
+        ctx.fillRect(0, 0, viewportW, viewportH);
+      } else if (bWeather.kind === 'meteor_shower') {
+        ctx.strokeStyle = 'rgba(251, 146, 60, 0.45)';
+        ctx.lineWidth = 2;
+        for (let m = 0; m < 6; m++) {
+          const px = ((time * 420 + m * 210) % (viewportW + 160)) - 80;
+          const py = ((time * 260 + m * 145) % (viewportH + 160)) - 80;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px - 36, py - 22);
+          ctx.stroke();
+        }
+      } else if (bWeather.kind === 'solar_flare') {
+        ctx.fillStyle = `rgba(245, 158, 11, ${0.06 + 0.05 * Math.sin(time * 3)})`;
+        ctx.fillRect(0, 0, viewportW, viewportH);
+      }
       ctx.restore();
     }
 
@@ -3872,6 +3961,8 @@ export class ShipRenderer {
 
     const jobMeta = getJobMeta(p.job);
     const jobPrefix = jobMeta ? `${jobMeta.icon} ` : '';
+    const rankMeta = getRankForPoints(p.rankPoints ?? 0);
+    const rankPrefix = rankMeta.id !== 'rookie' && !p.isDead && !isDowned ? `${rankMeta.icon} ` : '';
     const hideIdentity = isDisguised && !isSelf && !isFellowImpostor;
     const labelText = p.isDead
       ? `${p.name} (Hồn)`
@@ -3882,8 +3973,8 @@ export class ShipRenderer {
       : isDisguised && isSelf
       ? `${p.name} (Ẩn)`
       : p.isRescued
-      ? `★ ${jobPrefix}${p.name}`
-      : `${jobPrefix}${p.name}`;
+      ? `★ ${rankPrefix}${jobPrefix}${p.name}`
+      : `${rankPrefix}${jobPrefix}${p.name}`;
     ctx.font = '600 13px "Be Vietnam Pro", sans-serif';
     const textW = Math.max(40, this.measureTextCached(ctx, labelText) + 12);
     ctx.fillStyle = isDowned
@@ -3918,10 +4009,26 @@ export class ShipRenderer {
     ctx.textBaseline = 'middle';
     ctx.fillText(labelText, 0, -34);
 
-    // 5-HP segmented pip bar (always visible during boarding, or when damaged)
+    // 10-HP segmented pip bar (always visible during boarding, or when damaged)
     const hp5 = getUnitHp5(p);
     if (boardingActive || hp5 < MAX_BOARDING_HP) {
       this.drawHp5Pips(ctx, 0, -52, hp5, MAX_BOARDING_HP, 'ally');
+    }
+
+    // Compact tactical squad role badge above friendly AI head!
+    if ((boardingActive || p.squadRole === 'caretaker') && p.isBot && p.squadRole && !p.isDead && !isDowned) {
+      const rm = SQUAD_ROLE_META[p.squadRole];
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      const badgeTxt = `${rm.badge} ${rm.shortLabel}`;
+      const bw = 42;
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
+      ctx.strokeStyle = rm.color;
+      ctx.lineWidth = 1.5;
+      this.roundRect(ctx, -bw / 2, -74, bw, 16, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = rm.color;
+      ctx.fillText(badgeTxt, 0, -66);
     }
 
     if (isDowned) {
@@ -4377,6 +4484,206 @@ export class ShipRenderer {
       ctx.arc(pr.x, pr.y, 4.5, 0, Math.PI * 2);
       ctx.fill();
     }
+    ctx.restore();
+  }
+
+  private drawTacticalCovers(
+    ctx: CanvasRenderingContext2D,
+    selfShipId: ShipSide,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
+  ): void {
+    ctx.save();
+    for (const c of TACTICAL_COVERS) {
+      if (c.shipId !== 'both' && c.shipId !== selfShipId) continue;
+      if (c.x + c.w < viewMinX - 40 || c.x > viewMaxX + 40 || c.y + c.h < viewMinY - 40 || c.y > viewMaxY + 40) continue;
+      // Soft drop shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+      this.roundRect(ctx, c.x + 4, c.y + 6, c.w, c.h, 6);
+      ctx.fill();
+      if (c.kind === 'sandbag') {
+        ctx.fillStyle = '#92400e';
+        ctx.strokeStyle = '#fbbf24';
+      } else if (c.kind === 'console') {
+        ctx.fillStyle = '#1e293b';
+        ctx.strokeStyle = '#38bdf8';
+      } else {
+        ctx.fillStyle = '#334155';
+        ctx.strokeStyle = '#94a3b8';
+      }
+      ctx.lineWidth = 2.5;
+      this.roundRect(ctx, c.x, c.y, c.w, c.h, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fillRect(c.x + 5, c.y + 4, Math.max(8, c.w - 10), Math.max(3, c.h * 0.25));
+      ctx.font = '700 9px "Chakra Petch", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.fillText('🛡 CHE', c.x + c.w / 2, c.y + c.h / 2 + 2);
+    }
+    ctx.restore();
+  }
+
+  private drawTacticalMines(
+    ctx: CanvasRenderingContext2D,
+    deployables: NonNullable<ShipHazardState['boarding']>['deployables'],
+    selfShipId: ShipSide,
+    time: number
+  ): void {
+    if (!deployables) return;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 9);
+    ctx.save();
+    for (const d of deployables) {
+      if (d.kind !== 'laser_mine' || d.shipId !== selfShipId) continue;
+      ctx.strokeStyle = `rgba(244, 63, 94, ${0.35 + pulse * 0.45})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 18 + pulse * 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#1f2937';
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pulse > 0.5 ? '#ff2a55' : '#881337';
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawSmokeClouds(
+    ctx: CanvasRenderingContext2D,
+    deployables: NonNullable<ShipHazardState['boarding']>['deployables'],
+    selfShipId: ShipSide,
+    time: number
+  ): void {
+    if (!deployables) return;
+    const now = Date.now();
+    ctx.save();
+    for (const d of deployables) {
+      if (d.kind !== 'smoke_bomb' || d.shipId !== selfShipId || now >= d.expiresAt) continue;
+      const leftRatio = Math.min(1, (d.expiresAt - now) / 2500);
+      const grad = ctx.createRadialGradient(d.x, d.y, 12, d.x, d.y, d.radius);
+      grad.addColorStop(0, `rgba(226, 232, 240, ${0.68 * leftRatio})`);
+      grad.addColorStop(0.65, `rgba(148, 163, 184, ${0.46 * leftRatio})`);
+      grad.addColorStop(1, 'rgba(100, 116, 139, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.radius + Math.sin(time * 2.5) * 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 11px "Chakra Petch", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = `rgba(15, 23, 42, ${0.85 * leftRatio})`;
+      ctx.fillText('KHÓI CHE TẦM NHÌN', d.x, d.y);
+    }
+    ctx.restore();
+  }
+
+  private drawK8BrigZone(ctx: CanvasRenderingContext2D, time: number, hazards: ShipHazardState | null): void {
+    const { x, y, w, h, centerX, centerY } = K8_BRIG_ZONE;
+    const prisoners = hazards?.prisoners ?? [];
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3);
+    ctx.save();
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.72)';
+    ctx.strokeStyle = prisoners.length > 0 ? `rgba(251, 191, 36, ${0.65 + pulse * 0.35})` : 'rgba(148, 163, 184, 0.5)';
+    ctx.lineWidth = 3;
+    this.roundRect(ctx, x, y, w, h, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    // Vertical laser cell bars
+    ctx.strokeStyle = prisoners.length > 0 ? 'rgba(251, 191, 36, 0.35)' : 'rgba(148, 163, 184, 0.2)';
+    ctx.lineWidth = 2;
+    for (let bx = x + 22; bx < x + w - 16; bx += 22) {
+      ctx.beginPath();
+      ctx.moveTo(bx, y + 8);
+      ctx.lineTo(bx, y + h - 8);
+      ctx.stroke();
+    }
+
+    ctx.font = '700 13px "Chakra Petch", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = prisoners.length > 0 ? '#fde68a' : '#cbd5e1';
+    ctx.fillText(`🔒 PHÒNG GIAM (${prisoners.length})`, centerX, centerY - 12);
+    ctx.font = '600 10px "Be Vietnam Pro", sans-serif';
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('Nhốt tù binh · Chuộc quân', centerX, centerY + 8);
+    ctx.restore();
+  }
+
+  private drawBossStructures(ctx: CanvasRenderingContext2D, time: number, hazards: ShipHazardState | null): void {
+    const boarding = hazards?.boarding;
+    if (!boarding?.isBossBattle) return;
+    ctx.save();
+
+    // Draw breakable steel blast doors
+    if (boarding.blastDoors) {
+      for (const door of boarding.blastDoors) {
+        if (door.broken) continue;
+        ctx.fillStyle = '#1e293b';
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 3;
+        this.roundRect(ctx, door.x, door.y, door.w, door.h, 6);
+        ctx.fill();
+        ctx.stroke();
+        const pct = Math.max(0, door.hp / Math.max(1, door.maxHp));
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(door.x + 8, door.y + door.h - 10, door.w - 16, 6);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(door.x + 8, door.y + door.h - 10, (door.w - 16) * pct, 6);
+        ctx.font = '700 10px "Chakra Petch", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fde68a';
+        ctx.fillText(`🔒 ${door.hp}/${door.maxHp}`, door.x + door.w / 2, door.y + 16);
+      }
+    }
+
+    // Draw Boss automated laser turrets
+    if (boarding.autoTurrets) {
+      const pulse = 0.5 + 0.5 * Math.sin(time * 8);
+      for (const tur of boarding.autoTurrets) {
+        if (tur.destroyed) continue;
+        ctx.save();
+        ctx.translate(tur.x, tur.y);
+        ctx.fillStyle = '#334155';
+        ctx.strokeStyle = `rgba(249, 115, 22, ${0.7 + pulse * 0.3})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.rotate(tur.facing);
+        ctx.fillStyle = '#fb923c';
+        ctx.fillRect(6, -5, 18, 4);
+        ctx.fillRect(6, 1, 18, 4);
+        ctx.restore();
+        const pct = Math.max(0, tur.hp / Math.max(1, tur.maxHp));
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(tur.x - 18, tur.y - 30, 36, 5);
+        ctx.fillStyle = '#fb923c';
+        ctx.fillRect(tur.x - 18, tur.y - 30, 36 * pct, 5);
+      }
+    }
+
+    // Bridge capture ring when enemy helm is being captured!
+    const capPct = (boarding.bridgeCaptureProgress ?? 0) / BRIDGE_CAPTURE_SECONDS;
+    const helm = ROOM_MAP.get('helm');
+    if (helm && capPct > 0.01) {
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(helm.waypointX, helm.waypointY, 68, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, capPct));
+      ctx.stroke();
+    }
+
     ctx.restore();
   }
 

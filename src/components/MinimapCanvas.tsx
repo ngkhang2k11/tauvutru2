@@ -4,6 +4,7 @@ import { getSleepDebtHours } from '../shared/dayNight';
 import { canJobRepair, canJobWeldBreach, getJobMeta } from '../shared/jobs';
 import { BLADDER_URGENT_THRESHOLD, getBladderValue } from '../shared/shipHazards';
 import { CORRIDORS, ROOMS, getRoomById } from '../shared/shipLayout';
+import { K8_BRIG_ZONE } from '../shared/tacticalBoarding';
 import {
   SUIT_COLORS,
   WORLD_HEIGHT,
@@ -297,9 +298,41 @@ export const MinimapCanvas = memo(function MinimapCanvas({
       }
     }
 
-    // Navigation line from self to selected target room
+    // West Wing Brig marker (Phòng Giam Cánh Tây)
+    const selfCarryingPrisoner = Boolean(players.find((p) => p.id === selfId)?.carryingEnemyId);
+    const brigCount = hazards?.prisoners?.length ?? 0;
+    const bx = ox + K8_BRIG_ZONE.x * scale;
+    const by = oy + K8_BRIG_ZONE.y * scale;
+    const bw = Math.max(8, K8_BRIG_ZONE.w * scale);
+    const bh = Math.max(6, K8_BRIG_ZONE.h * scale);
+    ctx.save();
+    ctx.fillStyle = selfCarryingPrisoner ? 'rgba(167, 139, 250, 0.55)' : 'rgba(139, 92, 246, 0.28)';
+    ctx.strokeStyle = selfCarryingPrisoner ? '#f5d0fe' : '#a78bfa';
+    ctx.lineWidth = selfCarryingPrisoner ? 2.2 : 1.2;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeRect(bx, by, bw, bh);
+    if (brigCount > 0 || selfCarryingPrisoner) {
+      ctx.fillStyle = '#f5d0fe';
+      ctx.font = 'bold 8px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(brigCount > 0 ? `G${brigCount}` : 'G', bx + bw / 2, by + bh / 2);
+    }
+    ctx.restore();
+
+    // Navigation line from self to selected target room (or Brig when carrying a prisoner!)
     const selfPlayer = players.find((p) => p.id === selfId && !p.isDead);
-    if (selfPlayer && targetRoomId) {
+    if (selfPlayer && selfCarryingPrisoner) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(216, 180, 254, 0.95)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.moveTo(ox + selfPlayer.x * scale, oy + selfPlayer.y * scale);
+      ctx.lineTo(ox + K8_BRIG_ZONE.centerX * scale, oy + K8_BRIG_ZONE.centerY * scale);
+      ctx.stroke();
+      ctx.restore();
+    } else if (selfPlayer && targetRoomId) {
       const target = getRoomById(targetRoomId);
       if (target) {
         ctx.save();

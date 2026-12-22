@@ -4,6 +4,7 @@ import { MAP_PING_META, pruneExpiredPings } from '../shared/enhancements';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, getBrokenTasksByRoom } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, ROOMS } from '../shared/shipLayout';
+import { K8_BRIG_ZONE } from '../shared/tacticalBoarding';
 import { VENTS, VENT_EDGES } from '../shared/vents';
 import { DRONE_META, isMagneticStormActive } from '../shared/voyageSystems';
 import {
@@ -439,6 +440,37 @@ export function ShipMapModal({
                   </g>
                 );
               })}
+              {/* West Wing Brig (Phòng Giam Cánh Tây) */}
+              <g
+                className="cursor-pointer"
+                onClick={() => {
+                  onSelectRoom('main_engine');
+                  onClose();
+                }}
+              >
+                <rect
+                  x={K8_BRIG_ZONE.x}
+                  y={K8_BRIG_ZONE.y}
+                  width={K8_BRIG_ZONE.w}
+                  height={K8_BRIG_ZONE.h}
+                  rx={22}
+                  fill="rgba(139, 92, 246, 0.34)"
+                  stroke="#c084fc"
+                  strokeWidth="14"
+                  strokeDasharray="24 14"
+                />
+                <text
+                  x={K8_BRIG_ZONE.centerX}
+                  y={K8_BRIG_ZONE.centerY + 14}
+                  textAnchor="middle"
+                  fill="#f5d0fe"
+                  fontSize="44"
+                  fontWeight="700"
+                  style={{ fontFamily: '"Be Vietnam Pro", sans-serif' }}
+                >
+                  🔒 Giam{(hazards?.prisoners?.length ?? 0) > 0 ? ` (${hazards!.prisoners!.length})` : ''}
+                </text>
+              </g>
             </svg>
           </div>
 

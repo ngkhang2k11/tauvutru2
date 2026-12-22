@@ -124,9 +124,13 @@ test('docking, sabotage, loot, and 10-HP firing flow work cleanly', () => {
     target.x = human.x + 80;
     target.y = human.y;
     const expectedHp = MAX_BOARDING_HP - shot - 1;
-    firePlayerBoardingAttack(boarding, human, 0, idGen);
+    const shotNow = 3000 + shot * 2600;
+    if (!firePlayerBoardingAttack(boarding, human, 0, idGen, shotNow)) {
+      // Magazine empty triggered reload; retry after reload duration
+      firePlayerBoardingAttack(boarding, human, 0, idGen, shotNow + 2500);
+    }
     for (let step = 0; step < 15; step++) {
-      tickBoardingSimulation(hazards, playersMap, 3000 + shot * 200 + step * 20, 0.05, idGen);
+      tickBoardingSimulation(hazards, playersMap, shotNow + step * 20, 0.05, idGen);
       if (boarding.projectiles.length === 0) break;
     }
     assert.equal(target.hp5, expectedHp);

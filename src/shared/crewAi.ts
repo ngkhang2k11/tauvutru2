@@ -67,13 +67,13 @@ import {
 } from './types';
 
 /** Total players (humans + AI) maintained when a room has few real players. */
-export const MIN_CREW_WITH_BOTS = 12;
+export const MIN_CREW_WITH_BOTS = 9;
 /** Total players (humans + AI) maintained in Zombie mode for intense co-op defense. */
-export const ZOMBIE_MIN_CREW_WITH_BOTS = 14;
+export const ZOMBIE_MIN_CREW_WITH_BOTS = 11;
 /** Delay before a replacement AI joins after a human leaves. */
 export const BOT_REFILL_DELAY_MS = 2500;
-/** Smooth simulation step interval for AI movement/actions. */
-export const BOT_TICK_INTERVAL_MS = 140;
+/** Smooth simulation step interval for AI movement/actions (optimized to prevent lag). */
+export const BOT_TICK_INTERVAL_MS = 220;
 
 const REPAIR_URGENT_MS = 55_000;
 const REPAIR_CRITICAL_MS = 30_000;
@@ -415,7 +415,7 @@ function buildRepairAssignments(
     } else if (
       bot.goalKind === 'idle' ||
       bot.goalKind === 'patrol' ||
-      (isUrgent && bot.goalKind === 'mission')
+      ((isUrgent || p.squadRole === 'caretaker') && bot.goalKind === 'mission')
     ) {
       candidateBots.push(p);
     }
@@ -430,7 +430,7 @@ function buildRepairAssignments(
   for (const p of candidateBots) {
     const bot = brains.get(p.id);
     const jobMeta = getJobMeta(p.job);
-    const specBonus = bot?.specialty === 'repair' ? 0.82 : 1.0;
+    const specBonus = p.squadRole === 'caretaker' ? 0.65 : bot?.specialty === 'repair' ? 0.82 : 1.0;
     for (const task of availableTasks) {
       const st = REPAIR_STATION_MAP.get(task.stationId);
       if (!st) continue;
@@ -793,7 +793,10 @@ function pickBestGoal(
     }
     return false;
   };
-  if (assignedStationId && (repairTimeLeftMs <= REPAIR_URGENT_MS || !isZombieMode || isZombiePrep || bot.specialty === 'repair')) {
+  if (
+    assignedStationId &&
+    (self.squadRole === 'caretaker' || repairTimeLeftMs <= REPAIR_URGENT_MS || !isZombieMode || isZombiePrep || bot.specialty === 'repair')
+  ) {
     if (assignRepair()) return;
   }
 
@@ -1537,8 +1540,8 @@ export function tickCrewBots(
       if (
         assignedRepairId &&
         bot.goalKind !== 'repair' &&
-        (bot.goalKind === 'patrol' || (repairUrgent && bot.goalKind === 'mission')) &&
-        (repairCritical || bot.workingUntil === 0)
+        (bot.goalKind === 'patrol' || ((repairUrgent || self.squadRole === 'caretaker') && bot.goalKind === 'mission')) &&
+        (repairCritical || self.squadRole === 'caretaker' || bot.workingUntil === 0)
       ) {
         const st = REPAIR_STATION_MAP.get(assignedRepairId);
         if (st && !social?.closedRooms.has(st.roomId) && canJobRepair(self.job, st.roomId).ok) {

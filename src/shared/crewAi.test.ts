@@ -72,21 +72,21 @@ test('findShipPath finds valid collision-free paths across the ship', () => {
 });
 
 test('howManyBotsShouldYield and howManyBotsToAdd keep bots yielding to real humans', () => {
-  assert.equal(MIN_CREW_WITH_BOTS, 12);
-  // 1 human -> 11 bots fill room to 12/16
-  assert.equal(howManyBotsToAdd(1, 0), 11);
-  assert.equal(howManyBotsToAdd(1, 11), 0);
+  assert.equal(MIN_CREW_WITH_BOTS, 9);
+  // 1 human -> 8 bots fill room to 9
+  assert.equal(howManyBotsToAdd(1, 0), 8);
+  assert.equal(howManyBotsToAdd(1, 8), 0);
   // 0 humans -> never add bots
   assert.equal(howManyBotsToAdd(0, 0), 0);
 
-  // Human #2 joining 1 human + 11 bots -> 1 bot yields so total stays 12/16
-  assert.equal(howManyBotsShouldYield(1, 11), 1);
-  // Human #12 joining 11 humans + 1 bot -> last bot yields (12 real humans)
-  assert.equal(howManyBotsShouldYield(11, 1), 1);
-  // Edge case: 15 humans + 1 bot (16/16 full) -> human #16 joins, 1 bot yields!
+  // Human #2 joining 1 human + 8 bots -> 1 bot yields so total stays 9
+  assert.equal(howManyBotsShouldYield(1, 8), 1);
+  // Human #9 joining 8 humans + 1 bot -> last bot yields (9 real humans)
+  assert.equal(howManyBotsShouldYield(8, 1), 1);
+  // Edge case: 15 humans + 1 bot -> 1 bot yields!
   assert.equal(howManyBotsShouldYield(15, 1), 1);
-  // 12 humans + 0 bots -> 0 bots to yield
-  assert.equal(howManyBotsShouldYield(12, 0), 0);
+  // 9 humans + 0 bots -> 0 bots to yield
+  assert.equal(howManyBotsShouldYield(9, 0), 0);
 });
 
 test('pickBotIdentity chooses unique names and colors when available', () => {
@@ -296,12 +296,12 @@ test('zombie mode AI prepares gear during prep and targets highest-level nest du
   assert.equal(brains2.get('b1')!.targetId, bigSpawn.spawnedNest.id);
 });
 
-test('zombie mode targets 14 players and spreads bots without dogpiling asteroid_collector', () => {
-  assert.equal(ZOMBIE_MIN_CREW_WITH_BOTS, 14);
-  assert.equal(getTargetCrewCount('zombie'), 14);
-  assert.equal(getTargetCrewCount('classic'), 12);
-  assert.equal(howManyBotsToAdd(1, 0, getTargetCrewCount('zombie')), 13);
-  assert.equal(howManyBotsShouldYield(1, 13, getTargetCrewCount('zombie')), 1);
+test('zombie mode targets 11 players and spreads bots without dogpiling asteroid_collector', () => {
+  assert.equal(ZOMBIE_MIN_CREW_WITH_BOTS, 11);
+  assert.equal(getTargetCrewCount('zombie'), 11);
+  assert.equal(getTargetCrewCount('classic'), 9);
+  assert.equal(howManyBotsToAdd(1, 0, getTargetCrewCount('zombie')), 10);
+  assert.equal(howManyBotsShouldYield(1, 10, getTargetCrewCount('zombie')), 1);
 
   const now = 200000;
   const lounge = getRoomById('lounge')!;

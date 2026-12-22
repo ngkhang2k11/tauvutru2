@@ -199,6 +199,40 @@ export function TitleScreen({
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
+                        <span>Hiệu năng (chống lag AI)</span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSettings((s) => ({ ...s, perfMode: 'normal' }))}
+                            className={`rounded px-2 py-0.5 text-[11px] font-bold transition ${
+                              (settings.perfMode ?? 'normal') === 'normal'
+                                ? 'bg-sky-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            Chuẩn
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettings((s) => ({
+                                ...s,
+                                perfMode: 'eco',
+                                targetCrewCount: Math.min(s.targetCrewCount, gameMode === 'zombie' ? 9 : 7),
+                              }))
+                            }
+                            className={`rounded px-2 py-0.5 text-[11px] font-bold transition ${
+                              settings.perfMode === 'eco'
+                                ? 'bg-emerald-400 text-slate-950'
+                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                            }`}
+                          >
+                            🍃 Tiết kiệm
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
                         <span>Số lỗi / lượt</span>
                         <div className="flex items-center gap-1.5 font-mono">
                           <input

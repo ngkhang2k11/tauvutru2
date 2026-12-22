@@ -368,7 +368,6 @@ export default function App() {
           } else if (event.kind === 'asteroid_impact') {
             sound.playHullImpact();
             engineRef.current?.triggerImpactShake();
-            showRepairToast(event.message, 'rose');
           } else if (
             event.kind === 'outbreak_started' ||
             event.kind === 'zombie_prep_over' ||
@@ -378,38 +377,30 @@ export default function App() {
           ) {
             sound.playOutbreakAlert();
             engineRef.current?.triggerImpactShake();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'zombie_hit' || event.kind === 'item_broken') {
             sound.playZombieHit();
             if (event.kind === 'zombie_hit') {
               engineRef.current?.triggerImpactShake();
             }
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'player_respawn') {
             sound.playRoundFailed();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'nest_destroyed' || event.kind === 'outbreak_cleared') {
             sound.playRoundComplete();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'power_restored') {
             sound.playShieldCharge();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'door_bashed') {
             sound.playDoorBash();
             engineRef.current?.triggerImpactShake();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'fog_activated') {
             sound.playFogHiss();
           } else if (event.kind === 'ping_sent') {
             sound.playPing();
-            showRepairToast(event.message, 'sky');
           } else if (event.kind === 'shield_recharged') {
             sound.playShieldCharge();
             engineRef.current?.triggerShieldFlash();
           } else if (event.kind === 'hull_breach') {
             sound.playHullImpact();
             engineRef.current?.triggerImpactShake();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'helm_hit') {
             sound.playHullImpact();
             engineRef.current?.triggerImpactShake();
@@ -422,7 +413,6 @@ export default function App() {
             event.kind === 'cctv_sabotaged'
           ) {
             sound.playPing();
-            showRepairToast(event.message, event.kind === 'cctv_sabotaged' ? 'rose' : 'cyan');
           } else if (
             event.kind === 'sos_rescued' ||
             event.kind === 'boss_defeated' ||
@@ -432,25 +422,18 @@ export default function App() {
             event.kind === 'morale_boosted'
           ) {
             sound.playRoundComplete();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'merchant_trade' || event.kind === 'boss_hit') {
             sound.playClick();
-            showRepairToast(event.message, 'sky');
           } else if (event.kind === 'sector_advanced') {
             sound.playShieldCharge();
-            showRepairToast(event.message, 'cyan');
           } else if (event.kind === 'player_downed') {
             sound.playOutbreakAlert();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'player_carried') {
             sound.playClick();
-            showRepairToast(event.message, 'sky');
           } else if (event.kind === 'player_revived' || event.kind === 'job_changed' || event.kind === 'salary_paid') {
             sound.playRoundComplete();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'food_bought' || event.kind === 'restroom_used') {
             sound.playShieldCharge();
-            showRepairToast(event.message, 'sky');
           } else if (
             event.kind === 'shift_completed' ||
             event.kind === 'personal_upgrade' ||
@@ -459,28 +442,56 @@ export default function App() {
             event.kind === 'boarding_victory'
           ) {
             sound.playRoundComplete();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'armory_weapon_taken') {
             sound.playShieldCharge();
-            showRepairToast(event.message, 'sky');
           } else if (event.kind === 'boarding_defeat') {
             sound.playHullImpact();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'airlock_toggled') {
             sound.playClick();
-            showRepairToast(event.message, 'cyan');
           } else if (event.kind === 'boarding_docked') {
             sound.playOutbreakAlert();
-            showRepairToast(event.message, 'sky');
           } else if (event.kind === 'boarding_sabotage') {
             sound.playHullImpact();
-            showRepairToast(event.message, 'rose');
           } else if (event.kind === 'boarding_loot' || event.kind === 'boarding_retreated') {
             sound.playRoundComplete();
-            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'ai_command') {
             sound.playClick();
-            showRepairToast(event.message, 'cyan');
+          } else if (
+            event.kind === 'ship_surrendered' ||
+            event.kind === 'ship_salvaged' ||
+            event.kind === 'ship_captured' ||
+            event.kind === 'prisoner_captured' ||
+            event.kind === 'prisoner_ransomed' ||
+            event.kind === 'armory_upgraded'
+          ) {
+            sound.playRoundComplete();
+          } else if (
+            event.kind === 'tactical_deployed' ||
+            event.kind === 'squad_role_changed'
+          ) {
+            sound.playClick();
+          } else if (
+            event.kind === 'mine_detonated' ||
+            event.kind === 'blast_door_broken' ||
+            event.kind === 'turret_destroyed' ||
+            event.kind === 'escort_formation' ||
+            event.kind === 'perf_mode_changed'
+          ) {
+            sound.playHullImpact();
+            engineRef.current?.triggerImpactShake();
+          } else if (
+            event.kind === 'escort_upgraded' ||
+            event.kind === 'prisoner_recruited' ||
+            event.kind === 'rank_up'
+          ) {
+            sound.playRoundComplete();
+          } else if (
+            event.kind === 'weather_incident' ||
+            event.kind === 'boss_spawned' ||
+            event.kind === 'counter_raid'
+          ) {
+            sound.playOutbreakAlert();
+            engineRef.current?.triggerImpactShake();
           } else if (
             event.kind === 'saboteur_blackout' ||
             event.kind === 'saboteur_damage' ||
@@ -488,9 +499,7 @@ export default function App() {
           ) {
             sound.playOutbreakAlert();
             if (event.kind !== 'saboteur_disguise') engineRef.current?.triggerImpactShake();
-            showRepairToast(event.message, 'rose');
           }
-          // Intentionally omit toasts for routine player/AI actions (shooting asteroids, missions, crafting, upgrades, defenses, welding, scanning, etc.)
         }
       },
       onSocialState: (nextSocial) => {
@@ -1604,6 +1613,61 @@ export default function App() {
               sound.playRoundComplete();
               netRef.current?.sendBoardingRetreat();
             }}
+            onSetSquadRole={(botId, role) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendSetSquadRole(botId, role);
+            }}
+            onDeployTactical={(kind) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendDeployTactical(kind);
+            }}
+            onShipCaptureDecision={(choice) => {
+              sound.unlock();
+              sound.playRoundComplete();
+              netRef.current?.sendShipCaptureDecision(choice);
+            }}
+            onCarryEnemyPrisoner={(enemyId) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendCarryEnemyPrisoner(enemyId);
+            }}
+            onLockPrisonerBrig={() => {
+              sound.unlock();
+              sound.playRoundComplete();
+              netRef.current?.sendLockPrisonerBrig();
+            }}
+            onRansomPrisoner={(prisonerId, choice) => {
+              sound.unlock();
+              sound.playShieldCharge();
+              netRef.current?.sendRansomPrisoner(prisonerId, choice);
+            }}
+            onUpgradeArmory={(key) => {
+              sound.unlock();
+              sound.playShieldCharge();
+              netRef.current?.sendUpgradeArmory(key);
+            }}
+            onStabilizeWeather={() => {
+              sound.unlock();
+              sound.playRoundComplete();
+              netRef.current?.sendStabilizeWeather();
+            }}
+            onSpawnBossBattle={() => {
+              sound.unlock();
+              sound.playOutbreakAlert();
+              netRef.current?.sendSpawnBossBattle();
+            }}
+            onTriggerCounterRaid={() => {
+              sound.unlock();
+              sound.playOutbreakAlert();
+              netRef.current?.sendTriggerCounterRaid();
+            }}
+            onSetPerfMode={(perfMode) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendSetPerfMode(perfMode);
+            }}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
@@ -1622,6 +1686,21 @@ export default function App() {
                   sound.playOutbreakAlert();
                   netRef.current?.sendDockEnemyShip(shipName, maxHullHp);
                   setHelmOpen(false);
+                }}
+                onSetEscortFormation={(formation) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendSetEscortFormation(formation);
+                }}
+                onUpgradeEscort={(escortId) => {
+                  sound.unlock();
+                  sound.playShieldCharge();
+                  netRef.current?.sendUpgradeEscort(escortId);
+                }}
+                onSosRescued={(shipName) => {
+                  sound.unlock();
+                  sound.playRoundComplete();
+                  netRef.current?.sendHelmSosRescued(shipName);
                 }}
               />
             )}

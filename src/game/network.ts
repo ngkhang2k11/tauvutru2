@@ -8,6 +8,8 @@ import type {
   ShiftGoal,
 } from '../shared/features';
 import type {
+  ArmoryUpgrades,
+  BoardingSquadRole,
   CampaignRouteKind,
   ChatMessage,
   ClientToServerMessage,
@@ -16,7 +18,9 @@ import type {
   DefenseKind,
   DroneKind,
   EmoteId,
+  EscortFormation,
   GameMode,
+  TacticalDeployableKind,
   InventoryItem,
   ItemType,
   MapPingKind,
@@ -117,6 +121,10 @@ export interface NetworkCallbacks {
     hp5?: number;
     maxHp5?: number;
     boardingRole?: 'stay_behind' | 'boarder';
+    squadRole?: BoardingSquadRole;
+    armoryUpgrades?: ArmoryUpgrades;
+    carryingEnemyId?: string | null;
+    rankPoints?: number;
   }) => void;
   onVentTeleported?: (payload: {
     playerId: string;
@@ -985,6 +993,62 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'boarding_retreat' });
   }
 
+  sendSetSquadRole(botId: string, role: BoardingSquadRole): void {
+    this.sendCommand({ type: 'set_squad_role', botId, role });
+  }
+
+  sendDeployTactical(kind: TacticalDeployableKind): void {
+    this.sendCommand({ type: 'deploy_tactical', kind });
+  }
+
+  sendShipCaptureDecision(choice: 'salvage' | 'escort'): void {
+    this.sendCommand({ type: 'ship_capture_decision', choice });
+  }
+
+  sendCarryEnemyPrisoner(enemyId?: string): void {
+    this.sendCommand({ type: 'carry_enemy_prisoner', enemyId });
+  }
+
+  sendLockPrisonerBrig(): void {
+    this.sendCommand({ type: 'lock_prisoner_brig' });
+  }
+
+  sendRansomPrisoner(prisonerId: string, choice: 'credits' | 'supplies' | 'intel' | 'recruit'): void {
+    this.sendCommand({ type: 'ransom_prisoner', prisonerId, choice });
+  }
+
+  sendUpgradeArmory(key: keyof ArmoryUpgrades): void {
+    this.sendCommand({ type: 'upgrade_armory', key });
+  }
+
+  sendStabilizeWeather(): void {
+    this.sendCommand({ type: 'stabilize_weather' });
+  }
+
+  sendSpawnBossBattle(): void {
+    this.sendCommand({ type: 'spawn_boss_battle' });
+  }
+
+  sendSetEscortFormation(formation: EscortFormation): void {
+    this.sendCommand({ type: 'set_escort_formation', formation });
+  }
+
+  sendUpgradeEscort(escortId: string): void {
+    this.sendCommand({ type: 'upgrade_escort', escortId });
+  }
+
+  sendHelmSosRescued(shipName?: string): void {
+    this.sendCommand({ type: 'helm_sos_rescued', shipName });
+  }
+
+  sendTriggerCounterRaid(): void {
+    this.sendCommand({ type: 'trigger_counter_raid' });
+  }
+
+  sendSetPerfMode(perfMode: 'normal' | 'eco'): void {
+    this.sendCommand({ type: 'set_perf_mode', perfMode });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -1172,6 +1236,10 @@ export class ShipNetworkClient {
           hp5: msg.hp5,
           maxHp5: msg.maxHp5,
           boardingRole: msg.boardingRole,
+          squadRole: msg.squadRole,
+          armoryUpgrades: msg.armoryUpgrades,
+          carryingEnemyId: msg.carryingEnemyId,
+          rankPoints: msg.rankPoints,
         });
         break;
 

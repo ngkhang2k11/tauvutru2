@@ -187,6 +187,14 @@ export const DRONE_META: Record<
     buildCost: { rawOre: 2, crystals: 1 },
     upgradeCost: { rawOre: 2, crystals: 2 },
   },
+  medic: {
+    name: 'Drone Y tế',
+    shortName: 'Y tế',
+    desc: 'Tự bay quanh tàu để hồi máu cho thành viên bị thương & hỗ trợ Phòng Y tế.',
+    color: '#f472b6',
+    buildCost: { rawOre: 2, crystals: 2 },
+    upgradeCost: { rawOre: 2, crystals: 2 },
+  },
 };
 
 export const MAX_DRONES_TOTAL = 6;
@@ -491,12 +499,19 @@ export function tickShipDrones(
   repairs: RepairRoundState | null,
   now: number,
   dtSec: number
-): { repairedStationId?: string; weldedBreachId?: string; collectedOre?: number; scoutAlert?: { roomId: RoomId; label: string } } {
+): {
+  repairedStationId?: string;
+  weldedBreachId?: string;
+  collectedOre?: number;
+  scoutAlert?: { roomId: RoomId; label: string };
+  medicHealTick?: { amount: number; x: number; y: number };
+} {
   const out: {
     repairedStationId?: string;
     weldedBreachId?: string;
     collectedOre?: number;
     scoutAlert?: { roomId: RoomId; label: string };
+    medicHealTick?: { amount: number; x: number; y: number };
   } = {};
 
   for (let i = 0; i < voyage.drones.length; i++) {
@@ -576,6 +591,20 @@ export function tickShipDrones(
           roomId: zombie.roomId,
           label: `Drone báo zombie tại ${getRoomById(zombie.roomId)?.shortName ?? zombie.roomId}!`,
         };
+      }
+    }
+    if (d.kind === 'medic') {
+      const medbay = getRoomById('medbay') ?? ROOMS[0];
+      const lounge = getRoomById('lounge') ?? medbay;
+      const target = Math.floor(now / 8000 + i) % 2 === 0 ? medbay : lounge;
+      d.targetX = target.waypointX + (i % 2) * 32;
+      d.targetY = target.waypointY;
+      d.roomId = target.id;
+      d.statusLabel = `Hồi máu Lv.${d.level}`;
+      const cd = Math.max(4500, 9500 - d.level * 1800);
+      if (now - d.lastActionAt >= cd) {
+        d.lastActionAt = now;
+        out.medicHealTick = { amount: 6 + d.level * 4, x: d.x, y: d.y };
       }
     }
   }

@@ -58,7 +58,7 @@ interface VoyageHubModalProps {
   onLandPlanet?: () => void;
 }
 
-const DRONE_KINDS: DroneKind[] = ['repair', 'collector', 'scout'];
+const DRONE_KINDS: DroneKind[] = ['repair', 'collector', 'scout', 'medic'];
 const ROUTE_KEYS: CampaignRouteKind[] = ['safe_detour', 'risky_shortcut'];
 
 function formatCost(cost: Partial<ShipResources>): string {
