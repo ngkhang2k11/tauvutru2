@@ -19,6 +19,8 @@ let sharedVisited: Int32Array | null = null;
 let sharedParent: Int32Array | null = null;
 let sharedQueue: Int32Array | null = null;
 let visitedStamp = 1;
+const MAX_PATH_CACHE = 400;
+const cachedPaths = new Map<string, PathPoint[]>();
 
 function getClearGrid(): Uint8Array {
   if (!cachedClearGrid) {
@@ -90,6 +92,19 @@ export function findShipPath(
   );
   if (startIdx === -1 || goalIdx === -1) return [];
   if (startIdx === goalIdx) return [{ x: goalX, y: goalY }];
+
+  const cacheKey = `${startIdx}:${goalIdx}`;
+  const hit = cachedPaths.get(cacheKey);
+  if (hit) {
+    // Refresh LRU order
+    cachedPaths.delete(cacheKey);
+    cachedPaths.set(cacheKey, hit);
+    const out = hit.map((pt) => ({ x: pt.x, y: pt.y }));
+    if (out.length > 0) {
+      out[out.length - 1] = { x: goalX, y: goalY };
+    }
+    return out;
+  }
 
   visitedStamp++;
   if (visitedStamp > 0x70000000) {
@@ -186,6 +201,11 @@ export function findShipPath(
   }
 
   reversed.reverse();
+  if (cachedPaths.size >= MAX_PATH_CACHE) {
+    const oldestKey = cachedPaths.keys().next().value;
+    if (oldestKey !== undefined) cachedPaths.delete(oldestKey);
+  }
+  cachedPaths.set(cacheKey, reversed.map((pt) => ({ x: pt.x, y: pt.y })));
   if (reversed.length > 0) {
     reversed[reversed.length - 1] = { x: goalX, y: goalY };
   }

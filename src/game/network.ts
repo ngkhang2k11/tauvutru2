@@ -36,7 +36,7 @@ import type {
   SocialState,
   SubRole,
 } from '../shared/types';
-import { P2PHostRoom } from './p2pHostRoom';
+import type { P2PHostRoom } from './p2pHostRoom';
 
 export interface NetworkCallbacks {
   onConnected?: () => void;
@@ -287,6 +287,8 @@ export class ShipNetworkClient {
       this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings);
     }, PEER_CONNECT_TIMEOUT_MS);
 
+    const hostRoomModulePromise = import('./p2pHostRoom');
+
     peer.on('open', (id) => {
       if (settled || epoch !== this.sessionEpoch) return;
       settled = true;
@@ -297,48 +299,56 @@ export class ShipNetworkClient {
       this.peerJoinedRoom = true;
       this.cb.onConnected?.();
 
-      const hostRoom = new P2PHostRoom(
-        code,
-        id,
-        {
-          sendTo: (playerId, msg) => {
-            if (playerId === this.selfId) {
-              this.handleServerMessage(msg);
-            } else {
-              const conn = this.guestConns.get(playerId);
-              if (conn && conn.open) {
-                try {
-                  conn.send(msg);
-                } catch {
-                  // Ignore closed channel write
+      void hostRoomModulePromise
+        .then(({ P2PHostRoom: HostRoomCtor }) => {
+          if (epoch !== this.sessionEpoch || this.mode !== 'p2p-host') return;
+          const hostRoom = new HostRoomCtor(
+            code,
+            id,
+            {
+              sendTo: (playerId, msg) => {
+                if (playerId === this.selfId) {
+                  this.handleServerMessage(msg);
+                } else {
+                  const conn = this.guestConns.get(playerId);
+                  if (conn && conn.open) {
+                    try {
+                      conn.send(msg);
+                    } catch {
+                      // Ignore closed channel write
+                    }
+                  }
                 }
-              }
-            }
-          },
-          broadcast: (msg, excludeId) => {
-            if (excludeId !== this.selfId) {
-              this.handleServerMessage(msg);
-            }
-            for (const [guestId, conn] of this.guestConns) {
-              if (excludeId && guestId === excludeId) continue;
-              if (conn.open) {
-                try {
-                  conn.send(msg);
-                } catch {
-                  // Ignore closed channel write
+              },
+              broadcast: (msg, excludeId) => {
+                if (excludeId !== this.selfId) {
+                  this.handleServerMessage(msg);
                 }
-              }
-            }
-          },
-        },
-        Date.now(),
-        gameMode,
-        settings
-      );
+                for (const [guestId, conn] of this.guestConns) {
+                  if (excludeId && guestId === excludeId) continue;
+                  if (conn.open) {
+                    try {
+                      conn.send(msg);
+                    } catch {
+                      // Ignore closed channel write
+                    }
+                  }
+                }
+              },
+            },
+            Date.now(),
+            gameMode,
+            settings
+          );
 
-      this.hostRoom = hostRoom;
-      hostRoom.addPlayer(id, name, colorId, true);
-      hostRoom.start();
+          this.hostRoom = hostRoom;
+          hostRoom.addPlayer(id, name, colorId, true);
+          hostRoom.start();
+        })
+        .catch(() => {
+          if (epoch !== this.sessionEpoch) return;
+          this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings);
+        });
     });
 
     peer.on('connection', (conn) => {
@@ -1028,6 +1038,18 @@ export class ShipNetworkClient {
             roomId: msg.roomId,
             viaP2P: false,
           });
+        }
+        break;
+      }
+
+      case 'player_moved_batch': {
+        const isP2P = this.mode === 'p2p-host' || this.mode === 'p2p-guest';
+        for (const m of msg.moves) {
+          if (isP2P) {
+            this.cb.onPlayerMoved?.({ ...m, viaP2P: true });
+          } else if (!this.wsPeers.get(m.playerId)?.connected) {
+            this.cb.onPlayerMoved?.({ ...m, viaP2P: false });
+          }
         }
         break;
       }

@@ -1,3 +1,5 @@
+import { findShipPath, type PathPoint } from './pathfinding';
+import { clampToWalkable, getRoomAtPoint } from './physics';
 import type { GameMode, PlayerState } from './types';
 
 export const REQUIRED_CARRIERS = 2;
@@ -11,8 +13,8 @@ export const DOWNED_REVIVE_HP = 75;
 export const DOCTOR_REVIVE_HP = 100;
 
 /**
- * In every mode EXCEPT Classic, hitting 0 HP leaves the player downed in place,
- * requiring 2 players/AI bots to carry them to medbay and treat them.
+ * @deprecated All game modes now enter the downed state at 0 HP instead of teleporting.
+ * Kept for backwards test compatibility.
  */
 export function shouldEnterDownedInsteadOfTeleport(gameMode?: GameMode): boolean {
   return gameMode !== 'classic';
@@ -113,4 +115,77 @@ export function getReviveHp(rescuerJob?: string): number {
 
 export function getTreatDurationSec(rescuerJob?: string): number {
   return rescuerJob === 'doctor' ? DOCTOR_TREAT_DURATION_SEC : TREAT_DURATION_SEC;
+}
+
+export interface RescuePathCache {
+  goalX: number;
+  goalY: number;
+  path: PathPoint[];
+  idx: number;
+  recalcAt: number;
+}
+
+/**
+ * Shared BFS-guided step helper for AI rescue bots (used by both p2pHostRoom and server).
+ * Returns true if the bot moved and its position should be broadcast.
+ */
+export function stepRescueBotMove(
+  rescuePaths: Map<string, RescuePathCache>,
+  bot: PlayerState,
+  goalX: number,
+  goalY: number,
+  speed: number,
+  dtSec: number,
+  now: number
+): boolean {
+  const directDist = Math.hypot(goalX - bot.x, goalY - bot.y);
+  if (directDist <= 14) {
+    rescuePaths.delete(bot.id);
+    return false;
+  }
+  let cache = rescuePaths.get(bot.id);
+  const goalMoved = !cache || Math.hypot(cache.goalX - goalX, cache.goalY - goalY) > 85;
+  if (!cache || goalMoved || now >= cache.recalcAt || cache.idx >= cache.path.length) {
+    const path = findShipPath(bot.x, bot.y, goalX, goalY);
+    cache = {
+      goalX,
+      goalY,
+      path: path.length > 0 ? path : [{ x: goalX, y: goalY }],
+      idx: 0,
+      recalcAt: now + 1250,
+    };
+    rescuePaths.set(bot.id, cache);
+  }
+  while (cache.idx < cache.path.length - 1) {
+    const wp = cache.path[cache.idx];
+    if (Math.hypot(wp.x - bot.x, wp.y - bot.y) <= 28) {
+      cache.idx++;
+    } else {
+      break;
+    }
+  }
+  const wp = cache.path[cache.idx] ?? { x: goalX, y: goalY };
+  const dx = wp.x - bot.x;
+  const dy = wp.y - bot.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 4) {
+    cache.idx++;
+    return false;
+  }
+  const step = Math.min(dist, speed * dtSec);
+  const nx = bot.x + (dx / dist) * step;
+  const ny = bot.y + (dy / dist) * step;
+  const clamped = clampToWalkable(nx, ny, bot.x, bot.y);
+  const moved = Math.hypot(clamped.x - bot.x, clamped.y - bot.y);
+  if (moved < Math.max(1.2, step * 0.2)) {
+    cache.recalcAt = 0;
+  }
+  bot.x = clamped.x;
+  bot.y = clamped.y;
+  bot.vx = (dx / dist) * speed;
+  bot.vy = (dy / dist) * speed;
+  bot.facing = Math.atan2(dy, dx);
+  bot.isMoving = moved > 0.25;
+  bot.roomId = getRoomAtPoint(clamped.x, clamped.y);
+  return true;
 }

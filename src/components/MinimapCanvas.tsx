@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Map as MapIcon } from 'lucide-react';
 import { getSleepDebtHours } from '../shared/dayNight';
 import { canJobRepair, canJobWeldBreach, getJobMeta } from '../shared/jobs';
@@ -32,7 +32,7 @@ interface MinimapCanvasProps {
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
 
-export function MinimapCanvas({
+export const MinimapCanvas = memo(function MinimapCanvas({
   players,
   selfId,
   selfJob,
@@ -454,4 +454,4 @@ export function MinimapCanvas({
       )}
     </div>
   );
-}
+});

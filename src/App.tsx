@@ -1,26 +1,28 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BoardingBattleModal } from './components/BoardingBattleModal';
-import { CctvModal } from './components/CctvModal';
-import { DefeatModal } from './components/DefeatModal';
-import { DiningShopModal } from './components/DiningShopModal';
-import { DoorControlModal } from './components/DoorControlModal';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
-import { HelmFlightModal, type HelmCombatEventPayload } from './components/HelmFlightModal';
-import { InventoryModal } from './components/InventoryModal';
-import { JobHallModal } from './components/JobHallModal';
-import { MatchEndModal } from './components/MatchEndModal';
-import { MeetingModal } from './components/MeetingModal';
-import { MissionModal } from './components/MissionModal';
+import type { HelmCombatEventPayload } from './components/HelmFlightModal';
 import { MobileControls } from './components/MobileControls';
-import { PlanetLandingModal } from './components/PlanetLandingModal';
-import { RepairMinigameModal } from './components/RepairMinigameModal';
-import { ShipMapModal } from './components/ShipMapModal';
-import { ShipUpgradesModal } from './components/ShipUpgradesModal';
-import { StoryCodexModal } from './components/StoryCodexModal';
 import { TitleScreen } from './components/TitleScreen';
-import { VentTravelModal } from './components/VentTravelModal';
-import { VoyageHubModal } from './components/VoyageHubModal';
 import { ShipGameEngine, type HudSnapshot } from './game/engine';
+
+const BoardingBattleModal = lazy(() => import('./components/BoardingBattleModal').then((m) => ({ default: m.BoardingBattleModal })));
+const CctvModal = lazy(() => import('./components/CctvModal').then((m) => ({ default: m.CctvModal })));
+const DefeatModal = lazy(() => import('./components/DefeatModal').then((m) => ({ default: m.DefeatModal })));
+const DiningShopModal = lazy(() => import('./components/DiningShopModal').then((m) => ({ default: m.DiningShopModal })));
+const DoorControlModal = lazy(() => import('./components/DoorControlModal').then((m) => ({ default: m.DoorControlModal })));
+const HelmFlightModal = lazy(() => import('./components/HelmFlightModal').then((m) => ({ default: m.HelmFlightModal })));
+const InventoryModal = lazy(() => import('./components/InventoryModal').then((m) => ({ default: m.InventoryModal })));
+const JobHallModal = lazy(() => import('./components/JobHallModal').then((m) => ({ default: m.JobHallModal })));
+const MatchEndModal = lazy(() => import('./components/MatchEndModal').then((m) => ({ default: m.MatchEndModal })));
+const MeetingModal = lazy(() => import('./components/MeetingModal').then((m) => ({ default: m.MeetingModal })));
+const MissionModal = lazy(() => import('./components/MissionModal').then((m) => ({ default: m.MissionModal })));
+const PlanetLandingModal = lazy(() => import('./components/PlanetLandingModal').then((m) => ({ default: m.PlanetLandingModal })));
+const RepairMinigameModal = lazy(() => import('./components/RepairMinigameModal').then((m) => ({ default: m.RepairMinigameModal })));
+const ShipMapModal = lazy(() => import('./components/ShipMapModal').then((m) => ({ default: m.ShipMapModal })));
+const ShipUpgradesModal = lazy(() => import('./components/ShipUpgradesModal').then((m) => ({ default: m.ShipUpgradesModal })));
+const StoryCodexModal = lazy(() => import('./components/StoryCodexModal').then((m) => ({ default: m.StoryCodexModal })));
+const VentTravelModal = lazy(() => import('./components/VentTravelModal').then((m) => ({ default: m.VentTravelModal })));
+const VoyageHubModal = lazy(() => import('./components/VoyageHubModal').then((m) => ({ default: m.VoyageHubModal })));
 import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
 import { CREW_SPECIALTY_META } from './shared/enhancements';
@@ -1511,234 +1513,260 @@ export default function App() {
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
 
-          <HelmFlightModal
-            open={helmOpen}
-            onClose={() => setHelmOpen(false)}
-            players={hud.players}
-            selfId={selfId}
-            hazards={hazards}
-            onCombatEvent={handleHelmCombatEvent}
-            onStartBoarding={() => {
-              setHelmOpen(false);
-              setBoardingOpen(true);
-            }}
-          />
+          <Suspense fallback={null}>
+            {helmOpen && (
+              <HelmFlightModal
+                open={helmOpen}
+                onClose={() => setHelmOpen(false)}
+                players={hud.players}
+                selfId={selfId}
+                hazards={hazards}
+                onCombatEvent={handleHelmCombatEvent}
+                onStartBoarding={() => {
+                  setHelmOpen(false);
+                  setBoardingOpen(true);
+                }}
+              />
+            )}
 
-          <BoardingBattleModal
-            open={boardingOpen}
-            players={hud.players}
-            selfId={selfId}
-            inventory={inventory}
-            onTakeWeapon={(itemType) => {
-              sound.unlock();
-              sound.playClick();
-              netRef.current?.sendTakeArmoryWeapon(itemType);
-            }}
-            onFinish={(outcome) => {
-              netRef.current?.sendBoardingResult(outcome);
-            }}
-            onClose={() => setBoardingOpen(false)}
-          />
+            {boardingOpen && (
+              <BoardingBattleModal
+                open={boardingOpen}
+                players={hud.players}
+                selfId={selfId}
+                inventory={inventory}
+                onTakeWeapon={(itemType) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendTakeArmoryWeapon(itemType);
+                }}
+                onFinish={(outcome) => {
+                  netRef.current?.sendBoardingResult(outcome);
+                }}
+                onClose={() => setBoardingOpen(false)}
+              />
+            )}
 
-          <ShipMapModal
-            open={mapOpen}
-            onClose={() => setMapOpen(false)}
-            players={hud.players}
-            selfId={selfId}
-            targetRoomId={hud.targetRoomId}
-            repairRound={repairRound}
-            hazards={hazards}
-            isImpostor={selfRole === 'impostor' && gameMode === 'classic' && !hud.selfIsDead}
-            onSelectRoom={handleSelectRoom}
-            onSendPing={handleSendPing}
-          />
+            {mapOpen && (
+              <ShipMapModal
+                open={mapOpen}
+                onClose={() => setMapOpen(false)}
+                players={hud.players}
+                selfId={selfId}
+                targetRoomId={hud.targetRoomId}
+                repairRound={repairRound}
+                hazards={hazards}
+                isImpostor={selfRole === 'impostor' && gameMode === 'classic' && !hud.selfIsDead}
+                onSelectRoom={handleSelectRoom}
+                onSendPing={handleSendPing}
+              />
+            )}
 
-          <CctvModal
-            open={cctvOpen}
-            onClose={() => setCctvOpen(false)}
-            players={hud.players}
-            hazards={hazards}
-            nowMs={nowMs}
-          />
+            {cctvOpen && (
+              <CctvModal
+                open={cctvOpen}
+                onClose={() => setCctvOpen(false)}
+                players={hud.players}
+                hazards={hazards}
+                nowMs={nowMs}
+              />
+            )}
 
-          <ShipUpgradesModal
-            open={upgradesOpen}
-            onClose={() => setUpgradesOpen(false)}
-            hazards={hazards}
-            currentRoomId={hud.currentRoomId}
-            selfIsDead={hud.selfIsDead}
-            selfCredits={hud.selfCredits}
-            personalUpgrades={hud.players.find((p) => p.id === selfId)?.personalUpgrades}
-            onUpgradeShip={handleUpgradeShip}
-            onPlaceDefense={handlePlaceDefense}
-            onActivateFog={handleActivateFog}
-            onBuyPersonalUpgrade={handleBuyPersonalUpgrade}
-          />
+            {upgradesOpen && (
+              <ShipUpgradesModal
+                open={upgradesOpen}
+                onClose={() => setUpgradesOpen(false)}
+                hazards={hazards}
+                currentRoomId={hud.currentRoomId}
+                selfIsDead={hud.selfIsDead}
+                selfCredits={hud.selfCredits}
+                personalUpgrades={hud.players.find((p) => p.id === selfId)?.personalUpgrades}
+                onUpgradeShip={handleUpgradeShip}
+                onPlaceDefense={handlePlaceDefense}
+                onActivateFog={handleActivateFog}
+                onBuyPersonalUpgrade={handleBuyPersonalUpgrade}
+              />
+            )}
 
-          <InventoryModal
-            open={inventoryOpen}
-            inventory={inventory}
-            hazards={hazards}
-            selfIsDead={hud.selfIsDead}
-            onClose={() => setInventoryOpen(false)}
-            onCraft={handleCraftItem}
-            onUse={handleUseItem}
-            onRepair={handleRepairItem}
-            onDrop={handleDropItem}
-          />
+            {inventoryOpen && (
+              <InventoryModal
+                open={inventoryOpen}
+                inventory={inventory}
+                hazards={hazards}
+                selfIsDead={hud.selfIsDead}
+                onClose={() => setInventoryOpen(false)}
+                onCraft={handleCraftItem}
+                onUse={handleUseItem}
+                onRepair={handleRepairItem}
+                onDrop={handleDropItem}
+              />
+            )}
 
-          <VoyageHubModal
-            open={voyageOpen}
-            onClose={() => setVoyageOpen(false)}
-            hazards={hazards}
-            players={hud.players}
-            selfVitals={selfVitals}
-            currentRoomId={hud.currentRoomId}
-            selfIsDead={hud.selfIsDead}
-            nowMs={nowMs}
-            onVoyageAction={handleVoyageAction}
-            onMerchantTrade={handleMerchantTrade}
-            onSelectRoute={handleSelectRoute}
-            onDroneAction={handleDroneAction}
-            onLandPlanet={handleOpenPlanetLanding}
-          />
+            {voyageOpen && (
+              <VoyageHubModal
+                open={voyageOpen}
+                onClose={() => setVoyageOpen(false)}
+                hazards={hazards}
+                players={hud.players}
+                selfVitals={selfVitals}
+                currentRoomId={hud.currentRoomId}
+                selfIsDead={hud.selfIsDead}
+                nowMs={nowMs}
+                onVoyageAction={handleVoyageAction}
+                onMerchantTrade={handleMerchantTrade}
+                onSelectRoute={handleSelectRoute}
+                onDroneAction={handleDroneAction}
+                onLandPlanet={handleOpenPlanetLanding}
+              />
+            )}
 
-          <PlanetLandingModal
-            open={planetOpen}
-            sectorIndex={(hazards?.voyage?.campaign?.sectorIndex ?? 0) + planetLandCount}
-            gameMode={gameMode}
-            onClose={() => {
-              setPlanetOpen(false);
-              netRef.current?.sendVoyageAction('claim_planet');
-            }}
-            onCollect={(payload) => {
-              sound.playShieldCharge();
-              netRef.current?.sendPlanetCollect(payload);
-            }}
-          />
+            {planetOpen && (
+              <PlanetLandingModal
+                open={planetOpen}
+                sectorIndex={(hazards?.voyage?.campaign?.sectorIndex ?? 0) + planetLandCount}
+                gameMode={gameMode}
+                onClose={() => {
+                  setPlanetOpen(false);
+                  netRef.current?.sendVoyageAction('claim_planet');
+                }}
+                onCollect={(payload) => {
+                  sound.playShieldCharge();
+                  netRef.current?.sendPlanetCollect(payload);
+                }}
+              />
+            )}
 
-          <JobHallModal
-            open={jobHallOpen}
-            currentJob={hud.selfJob}
-            credits={hud.selfCredits}
-            onSelectJob={(job: CrewJobId) => {
-              sound.unlock();
-              sound.playClick();
-              netRef.current?.sendSelectJob(job);
-            }}
-            onClose={() => setJobHallOpen(false)}
-          />
+            {jobHallOpen && (
+              <JobHallModal
+                open={jobHallOpen}
+                currentJob={hud.selfJob}
+                credits={hud.selfCredits}
+                onSelectJob={(job: CrewJobId) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendSelectJob(job);
+                }}
+                onClose={() => setJobHallOpen(false)}
+              />
+            )}
 
-          <DiningShopModal
-            open={diningShopOpen}
-            credits={hud.selfCredits}
-            selfJob={hud.selfJob}
-            selfVitals={selfVitals}
-            currentRoomId={hud.currentRoomId}
-            resources={hazards?.resources}
-            onBuyFood={(itemId) => {
-              sound.unlock();
-              sound.playClick();
-              netRef.current?.sendBuyFood(itemId);
-            }}
-            onChefCook={() => {
-              sound.unlock();
-              sound.playClick();
-              netRef.current?.sendMissionComplete('mis_dining_cook');
-            }}
-            onClose={() => setDiningShopOpen(false)}
-          />
+            {diningShopOpen && (
+              <DiningShopModal
+                open={diningShopOpen}
+                credits={hud.selfCredits}
+                selfJob={hud.selfJob}
+                selfVitals={selfVitals}
+                currentRoomId={hud.currentRoomId}
+                resources={hazards?.resources}
+                onBuyFood={(itemId) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendBuyFood(itemId);
+                }}
+                onChefCook={() => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendMissionComplete('mis_dining_cook');
+                }}
+                onClose={() => setDiningShopOpen(false)}
+              />
+            )}
 
-          {selfRole === 'impostor' && !hud.selfIsDead && (
-            <DoorControlModal
-              open={doorPanelOpen}
-              doorLocks={socialState?.doorLocks ?? {}}
-              nowMs={nowMs}
-              powerOutage={Boolean(hazards?.powerOutage)}
-              cctvCooldownSec={Math.max(
-                0,
-                Math.ceil(((hazards?.voyage?.cctvSabotageCooldownUntil ?? 0) - nowMs) / 1000)
-              )}
-              onToggleDoor={handleToggleDoor}
-              onLockSector={handleLockSector}
-              onSabotageCctv={handleSabotageCctv}
-              onClose={() => setDoorPanelOpen(false)}
-            />
-          )}
+            {selfRole === 'impostor' && !hud.selfIsDead && doorPanelOpen && (
+              <DoorControlModal
+                open={doorPanelOpen}
+                doorLocks={socialState?.doorLocks ?? {}}
+                nowMs={nowMs}
+                powerOutage={Boolean(hazards?.powerOutage)}
+                cctvCooldownSec={Math.max(
+                  0,
+                  Math.ceil(((hazards?.voyage?.cctvSabotageCooldownUntil ?? 0) - nowMs) / 1000)
+                )}
+                onToggleDoor={handleToggleDoor}
+                onLockSector={handleLockSector}
+                onSabotageCctv={handleSabotageCctv}
+                onClose={() => setDoorPanelOpen(false)}
+              />
+            )}
 
-          {canPlayerUseVent(selfRole, selfSubRole) && !hud.selfIsDead && (
-            <VentTravelModal
-              open={ventPanelOpen && Boolean(hud.nearestVentId)}
-              fromVentId={hud.nearestVentId}
-              fromRoomId={getVentById(hud.nearestVentId)?.roomId ?? null}
-              targets={hud.nearestVentTargets}
-              doorLocks={socialState?.doorLocks ?? {}}
-              nowMs={nowMs}
-              onSelectTarget={handleVentTravel}
-              onClose={() => setVentPanelOpen(false)}
-            />
-          )}
+            {canPlayerUseVent(selfRole, selfSubRole) && !hud.selfIsDead && ventPanelOpen && Boolean(hud.nearestVentId) && (
+              <VentTravelModal
+                open={ventPanelOpen && Boolean(hud.nearestVentId)}
+                fromVentId={hud.nearestVentId}
+                fromRoomId={getVentById(hud.nearestVentId)?.roomId ?? null}
+                targets={hud.nearestVentTargets}
+                doorLocks={socialState?.doorLocks ?? {}}
+                nowMs={nowMs}
+                onSelectTarget={handleVentTravel}
+                onClose={() => setVentPanelOpen(false)}
+              />
+            )}
 
-          {repairRound && activeRepairTask && (
-            <RepairMinigameModal
-              task={activeRepairTask}
-              round={repairRound}
-              nowMs={nowMs}
-              onClose={handleCloseRepair}
-              onComplete={handleRepairComplete}
-            />
-          )}
+            {repairRound && activeRepairTask && (
+              <RepairMinigameModal
+                task={activeRepairTask}
+                round={repairRound}
+                nowMs={nowMs}
+                onClose={handleCloseRepair}
+                onComplete={handleRepairComplete}
+              />
+            )}
 
-          {activeMission && (
-            <MissionModal
-              mission={activeMission}
-              shieldHitsLeft={hazards?.shieldHitsLeft ?? 0}
-              maxShieldHits={(hazards?.maxShieldLayers ?? 3) * (hazards?.hitsPerLayer ?? 2)}
-              hazards={hazards}
-              nowMs={nowMs}
-              onClose={handleCloseMission}
-              onComplete={handleMissionComplete}
-            />
-          )}
+            {activeMission && (
+              <MissionModal
+                mission={activeMission}
+                shieldHitsLeft={hazards?.shieldHitsLeft ?? 0}
+                maxShieldHits={(hazards?.maxShieldLayers ?? 3) * (hazards?.hitsPerLayer ?? 2)}
+                hazards={hazards}
+                nowMs={nowMs}
+                onClose={handleCloseMission}
+                onComplete={handleMissionComplete}
+              />
+            )}
 
-          {socialState?.meeting?.active && (
-            <MeetingModal
-              meeting={socialState.meeting}
-              players={hud.players}
-              selfId={selfId}
-              selfIsDead={hud.selfIsDead}
-              fellowImpostorIds={fellowImpostorSet}
-              chatMessages={chatMessages}
-              nowMs={nowMs}
-              onVote={handleCastVote}
-              onSendChat={handleSendChat}
-            />
-          )}
+            {socialState?.meeting?.active && (
+              <MeetingModal
+                meeting={socialState.meeting}
+                players={hud.players}
+                selfId={selfId}
+                selfIsDead={hud.selfIsDead}
+                fellowImpostorIds={fellowImpostorSet}
+                chatMessages={chatMessages}
+                nowMs={nowMs}
+                onVote={handleCastVote}
+                onSendChat={handleSendChat}
+              />
+            )}
 
-          {matchEnd && (
-            <MatchEndModal
-              matchEnd={matchEnd}
-              onRestart={handleRestartMatch}
-              onLeave={handleLeaveRoom}
-            />
-          )}
+            {matchEnd && (
+              <MatchEndModal
+                matchEnd={matchEnd}
+                onRestart={handleRestartMatch}
+                onLeave={handleLeaveRoom}
+              />
+            )}
 
-          {repairRound && isDefeated && (
-            <DefeatModal
-              round={repairRound}
-              hazards={hazards}
-              onRestart={handleStartNewRound}
-              onLeave={handleLeaveRoom}
-            />
-          )}
+            {repairRound && isDefeated && (
+              <DefeatModal
+                round={repairRound}
+                hazards={hazards}
+                onRestart={handleStartNewRound}
+                onLeave={handleLeaveRoom}
+              />
+            )}
+          </Suspense>
         </>
       )}
 
-      <StoryCodexModal
-        open={storyOpen}
-        onClose={() => setStoryOpen(false)}
-        unlockedLogIds={unlockedLogIds}
-      />
+      {storyOpen && (
+        <Suspense fallback={null}>
+          <StoryCodexModal
+            open={storyOpen}
+            onClose={() => setStoryOpen(false)}
+            unlockedLogIds={unlockedLogIds}
+          />
+        </Suspense>
+      )}
     </main>
   );
 }

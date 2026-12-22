@@ -342,8 +342,10 @@ export class ShipGameEngine {
     const loop = (ts: number) => {
       const rawDt = (ts - this.lastTs) / 1000;
       this.lastTs = ts;
-      const dt = Math.min(rawDt, 0.05);
-      this.tick(dt);
+      if (!document.hidden) {
+        const dt = Math.min(rawDt, 0.05);
+        this.tick(dt);
+      }
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { memo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Backpack,
@@ -192,7 +192,7 @@ interface GameHudProps {
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
 
-export function GameHud({
+export const GameHud = memo(function GameHud({
   roomCode,
   currentLocationName,
   currentRoomRole,
@@ -1904,4 +1904,4 @@ export function GameHud({
       </div>
     </div>
   );
-}
+});

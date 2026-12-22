@@ -977,6 +977,7 @@ export type ServerToClientMessage =
   | { type: 'player_joined'; player: PlayerState }
   | { type: 'player_left'; playerId: string }
   | { type: 'player_moved'; playerId: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null }
+  | { type: 'player_moved_batch'; moves: { playerId: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null }[] }
   | { type: 'player_updated'; playerId: string; name: string; colorId: string }
   | { type: 'player_emote'; playerId: string; emote: EmoteId; emoteUntil: number }
   | { type: 'chat_message'; message: ChatMessage }

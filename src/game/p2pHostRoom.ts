@@ -158,7 +158,6 @@ import {
   isValidJobId,
   pickBalancedBotJob,
 } from '../shared/jobs';
-import { findShipPath, type PathPoint } from '../shared/pathfinding';
 import {
   CARRY_RANGE,
   REQUIRED_CARRIERS,
@@ -168,6 +167,8 @@ import {
   getCarrySpeedMultiplier,
   getReviveHp,
   isInsideMedbayForTreatment,
+  stepRescueBotMove,
+  type RescuePathCache,
 } from '../shared/rescue';
 import {
   CCTV_SABOTAGE_COOLDOWN_MS,
@@ -302,7 +303,7 @@ export class P2PHostRoom {
   private players = new Map<string, PlayerState>();
   private rates = new Map<string, RateRecord>();
   private botBrains = new Map<string, BotBrainState>();
-  private rescuePaths = new Map<string, { goalX: number; goalY: number; path: PathPoint[]; idx: number; recalcAt: number }>();
+  private rescuePaths = new Map<string, RescuePathCache>();
   private chat: ChatMessage[] = [];
   private repairs: RepairRoundState;
   private hazards: ShipHazardState;
@@ -3514,6 +3515,16 @@ export class P2PHostRoom {
 
     // --- Smart AI rescue & BFS-guided solo/duo carrying across all modes ---
     const busyRescueBots = new Set<string>();
+    const batchedMoves: {
+      playerId: string;
+      x: number;
+      y: number;
+      vx: number;
+      vy: number;
+      facing: number;
+      isMoving: boolean;
+      roomId: RoomId | null;
+    }[] = [];
     if (!this.meeting?.active && !this.matchEnd) {
       const downedPlayers = Array.from(this.players.values()).filter(
         (p) => !p.isDead && p.isDowned
@@ -3525,64 +3536,18 @@ export class P2PHostRoom {
       }
 
       const moveRescueBot = (bot: PlayerState, goalX: number, goalY: number, speed: number) => {
-        const directDist = Math.hypot(goalX - bot.x, goalY - bot.y);
-        if (directDist <= 14) {
-          this.rescuePaths.delete(bot.id);
-          return;
+        if (stepRescueBotMove(this.rescuePaths, bot, goalX, goalY, speed, dtSec, now)) {
+          batchedMoves.push({
+            playerId: bot.id,
+            x: bot.x,
+            y: bot.y,
+            vx: bot.vx,
+            vy: bot.vy,
+            facing: bot.facing,
+            isMoving: bot.isMoving,
+            roomId: bot.roomId,
+          });
         }
-        let cache = this.rescuePaths.get(bot.id);
-        const goalMoved = !cache || Math.hypot(cache.goalX - goalX, cache.goalY - goalY) > 95;
-        if (!cache || goalMoved || now >= cache.recalcAt || cache.idx >= cache.path.length) {
-          const path = findShipPath(bot.x, bot.y, goalX, goalY);
-          cache = {
-            goalX,
-            goalY,
-            path: path.length > 0 ? path : [{ x: goalX, y: goalY }],
-            idx: 0,
-            recalcAt: now + 1350,
-          };
-          this.rescuePaths.set(bot.id, cache);
-        }
-        while (cache.idx < cache.path.length - 1) {
-          const wp = cache.path[cache.idx];
-          if (Math.hypot(wp.x - bot.x, wp.y - bot.y) <= 28) {
-            cache.idx++;
-          } else {
-            break;
-          }
-        }
-        const wp = cache.path[cache.idx] ?? { x: goalX, y: goalY };
-        const dx = wp.x - bot.x;
-        const dy = wp.y - bot.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist <= 4) return;
-        const step = Math.min(dist, speed * dtSec);
-        const nx = bot.x + (dx / dist) * step;
-        const ny = bot.y + (dy / dist) * step;
-        const clamped = clampToWalkable(nx, ny, bot.x, bot.y);
-        const moved = Math.hypot(clamped.x - bot.x, clamped.y - bot.y);
-        if (moved < Math.max(1.2, step * 0.2)) {
-          // Force immediate path refresh next tick when brushing against a wall corner
-          cache.recalcAt = 0;
-        }
-        bot.x = clamped.x;
-        bot.y = clamped.y;
-        bot.vx = (dx / dist) * speed;
-        bot.vy = (dy / dist) * speed;
-        bot.facing = Math.atan2(dy, dx);
-        bot.isMoving = moved > 0.3;
-        bot.roomId = getRoomAtPoint(clamped.x, clamped.y);
-        this.transport.broadcast({
-          type: 'player_moved',
-          playerId: bot.id,
-          x: clamped.x,
-          y: clamped.y,
-          vx: bot.vx,
-          vy: bot.vy,
-          facing: bot.facing,
-          isMoving: bot.isMoving,
-          roomId: bot.roomId,
-        });
       };
 
       if (activeDownedIds.size === 0 && this.rescuePaths.size > 0) {
@@ -3849,8 +3814,7 @@ export class P2PHostRoom {
             target.x = cPos.x;
             target.y = cPos.y;
             target.roomId = getRoomAtPoint(cPos.x, cPos.y);
-            this.transport.broadcast({
-              type: 'player_moved',
+            batchedMoves.push({
               playerId: target.id,
               x: cPos.x,
               y: cPos.y,
@@ -3869,19 +3833,29 @@ export class P2PHostRoom {
       const botPlayer = this.players.get(action.botId);
       if (!botPlayer || botPlayer.isDowned || busyRescueBots.has(action.botId)) continue;
       if (action.type === 'move') {
-        this.handleMessage(
-          action.botId,
-          {
-            type: 'move',
-            x: action.x,
-            y: action.y,
+        const clamped = clampToWalkable(action.x, action.y, botPlayer.x, botPlayer.y);
+        const roomId = getRoomAtPoint(clamped.x, clamped.y);
+        const moved = Math.hypot(clamped.x - botPlayer.x, clamped.y - botPlayer.y);
+        const wasMoving = botPlayer.isMoving;
+        botPlayer.x = clamped.x;
+        botPlayer.y = clamped.y;
+        botPlayer.vx = action.vx;
+        botPlayer.vy = action.vy;
+        botPlayer.facing = action.facing;
+        botPlayer.isMoving = action.isMoving;
+        botPlayer.roomId = roomId;
+        if (moved > 0.25 || wasMoving !== action.isMoving) {
+          batchedMoves.push({
+            playerId: action.botId,
+            x: clamped.x,
+            y: clamped.y,
             vx: action.vx,
             vy: action.vy,
             facing: action.facing,
             isMoving: action.isMoving,
-          },
-          now
-        );
+            roomId,
+          });
+        }
       } else if (action.type === 'emote') {
         this.handleMessage(action.botId, { type: 'emote', emote: action.emote }, now);
       } else if (action.type === 'chat') {
@@ -3928,6 +3902,12 @@ export class P2PHostRoom {
       } else if (action.type === 'use_restroom') {
         this.handleMessage(action.botId, { type: 'use_restroom' }, now);
       }
+    }
+
+    if (batchedMoves.length === 1) {
+      this.transport.broadcast({ type: 'player_moved', ...batchedMoves[0] });
+    } else if (batchedMoves.length > 1) {
+      this.transport.broadcast({ type: 'player_moved_batch', moves: batchedMoves });
     }
   }
 

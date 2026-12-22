@@ -71,6 +71,7 @@ interface EngineSpark {
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c]));
 const EMOTE_MAP = new Map(EMOTES.map((e) => [e.id, e]));
+const MAX_TEXT_CACHE = 400;
 
 export class ShipRenderer {
   private stars: Star[] = [];
@@ -79,6 +80,20 @@ export class ShipRenderer {
   private sparks: EngineSpark[] = [];
   private deckCache: HTMLCanvasElement | null = null;
   private cacheScale = 0.4;
+  private textWidthCache = new Map<string, number>();
+
+  private measureTextCached(ctx: CanvasRenderingContext2D, text: string): number {
+    const key = `${ctx.font}|${text}`;
+    const hit = this.textWidthCache.get(key);
+    if (hit !== undefined) return hit;
+    const width = ctx.measureText(text).width;
+    if (this.textWidthCache.size >= MAX_TEXT_CACHE) {
+      const oldest = this.textWidthCache.keys().next().value;
+      if (oldest !== undefined) this.textWidthCache.delete(oldest);
+    }
+    this.textWidthCache.set(key, width);
+    return width;
+  }
 
   constructor() {
     this.initSpaceEnvironment();
@@ -129,7 +144,7 @@ export class ShipRenderer {
   }
 
   private initO2Motes(): void {
-    const zen = ROOMS.find((r) => r.id === 'zen_oxygen');
+    const zen = ROOM_MAP.get('zen_oxygen');
     if (!zen) return;
     for (let i = 0; i < 32; i++) {
       this.o2Motes.push({
@@ -198,7 +213,7 @@ export class ShipRenderer {
       if (a.y > WORLD_HEIGHT + 600) a.y = -500;
     }
 
-    const zen = ROOMS.find((r) => r.id === 'zen_oxygen');
+    const zen = ROOM_MAP.get('zen_oxygen');
     if (zen) {
       for (const m of this.o2Motes) {
         m.y -= m.speed * dt;
@@ -330,26 +345,24 @@ export class ShipRenderer {
     this.drawSprayFx(ctx, sprayFx);
     this.drawShieldEnvelope(ctx, time, hazards, shieldFlash, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawIncomingAsteroids(ctx, time, hazards);
-    this.drawShipDrones(ctx, time, hazards);
+    this.drawShipDrones(ctx, time, hazards, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawMapPings(ctx, time, hazards);
 
     // 8. Destination waypoint beacon
-    if (targetRoomId) {
-      const target = ROOMS.find((r) => r.id === targetRoomId);
-      if (target) {
-        const pulse = (Math.sin(time * 4) + 1) * 0.5;
-        ctx.save();
-        ctx.strokeStyle = `rgba(56, 189, 248, ${0.48 + pulse * 0.45})`;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(target.waypointX, target.waypointY, 26 + pulse * 14, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
-        ctx.beginPath();
-        ctx.arc(target.waypointX, target.waypointY, 26, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
+    const targetRoom = targetRoomId ? ROOM_MAP.get(targetRoomId) : undefined;
+    if (targetRoom) {
+      const pulse = (Math.sin(time * 4) + 1) * 0.5;
+      ctx.save();
+      ctx.strokeStyle = `rgba(56, 189, 248, ${0.48 + pulse * 0.45})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(targetRoom.waypointX, targetRoom.waypointY, 26 + pulse * 14, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+      ctx.beginPath();
+      ctx.arc(targetRoom.waypointX, targetRoom.waypointY, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     }
 
     // 9. Tap/click-to-move ring
@@ -369,46 +382,43 @@ export class ShipRenderer {
     const viewerIsDead = Boolean(selfPlayer?.isDead);
     this.drawVents(ctx, time, selfIsImpostor && !viewerIsDead, nearestVentId, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawVentFx(ctx, ventFx);
-    this.drawLockedDoors(ctx, time, socialState);
-    this.drawDeadBodies(ctx, time, socialState);
+    this.drawLockedDoors(ctx, time, socialState, viewMinX, viewMaxX, viewMinY, viewMaxY);
+    this.drawDeadBodies(ctx, time, socialState, viewMinX, viewMaxX, viewMinY, viewMaxY);
 
-    // 10. Depth-sorted crewmates (living impostors look 100% identical to crewmates;
-    // ghosts are completely invisible to living players!)
-    const sortedPlayers = [...players].sort((a, b) => a.y - b.y);
-    for (const p of sortedPlayers) {
+    // 10. Depth-sorted visible crewmates (culled to camera viewport)
+    const visiblePlayers = players
+      .filter((p) => p.x >= viewMinX - 80 && p.x <= viewMaxX + 80 && p.y >= viewMinY - 120 && p.y <= viewMaxY + 80)
+      .sort((a, b) => a.y - b.y);
+    for (const p of visiblePlayers) {
       const isFellow = Boolean(fellowImpostorIds && fellowImpostorIds.has(p.id));
       this.drawPlayer(ctx, p, p.id === selfId, time, viewerIsDead, isFellow);
     }
 
     // 11. Orbiting navigation arrow around self toward selected room
-    if (targetRoomId && selfId) {
-      const self = players.find((p) => p.id === selfId);
-      const target = ROOMS.find((r) => r.id === targetRoomId);
-      if (self && target) {
-        const brokenTask = repairRound?.tasks.find((t) => !t.fixed && t.roomId === targetRoomId);
-        const brokenSt = brokenTask ? REPAIR_STATION_MAP.get(brokenTask.stationId) : undefined;
-        const tx = brokenSt ? brokenSt.x : target.waypointX;
-        const ty = brokenSt ? brokenSt.y : target.waypointY;
-        const dx = tx - self.x;
-        const dy = ty - self.y;
-        if (Math.hypot(dx, dy) > 85) {
-          const ang = Math.atan2(dy, dx);
-          ctx.save();
-          ctx.translate(self.x + Math.cos(ang) * 58, self.y + Math.sin(ang) * 58);
-          ctx.rotate(ang);
-          ctx.fillStyle = brokenSt ? '#fbbf24' : '#38bdf8';
-          ctx.strokeStyle = brokenSt ? '#451a03' : '#082f49';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.moveTo(14, 0);
-          ctx.lineTo(-9, -9);
-          ctx.lineTo(-4, 0);
-          ctx.lineTo(-9, 9);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-        }
+    if (targetRoom && selfPlayer) {
+      const brokenTask = repairRound?.tasks.find((t) => !t.fixed && t.roomId === targetRoom.id);
+      const brokenSt = brokenTask ? REPAIR_STATION_MAP.get(brokenTask.stationId) : undefined;
+      const tx = brokenSt ? brokenSt.x : targetRoom.waypointX;
+      const ty = brokenSt ? brokenSt.y : targetRoom.waypointY;
+      const dx = tx - selfPlayer.x;
+      const dy = ty - selfPlayer.y;
+      if (Math.hypot(dx, dy) > 85) {
+        const ang = Math.atan2(dy, dx);
+        ctx.save();
+        ctx.translate(selfPlayer.x + Math.cos(ang) * 58, selfPlayer.y + Math.sin(ang) * 58);
+        ctx.rotate(ang);
+        ctx.fillStyle = brokenSt ? '#fbbf24' : '#38bdf8';
+        ctx.strokeStyle = brokenSt ? '#451a03' : '#082f49';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(14, 0);
+        ctx.lineTo(-9, -9);
+        ctx.lineTo(-4, 0);
+        ctx.lineTo(-9, 9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
       }
     }
 
@@ -1360,7 +1370,7 @@ export class ShipRenderer {
     for (const d of DOORWAYS) {
       ctx.fillStyle = '#334155';
       ctx.fillRect(d.x, d.y, d.w, d.h);
-      const room = ROOMS.find((r) => r.id === d.roomId);
+      const room = ROOM_MAP.get(d.roomId);
       const trim = room ? room.wallTrim : '#94a3b8';
 
       // Ribbed metal threshold plates
@@ -2734,7 +2744,7 @@ export class ShipRenderer {
       // Label
       ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
       const label = isNear ? `Ổ Lv.${lv} · Bắn/Xịt [G]` : `☣ Ổ Lv.${lv} (${nest.hp}/${nest.maxHp})`;
-      const tw = ctx.measureText(label).width + 12;
+      const tw = this.measureTextCached(ctx, label) + 12;
       ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(15, 23, 42, 0.9)';
       this.roundRect(ctx, nest.x - tw / 2, nest.y + nestRadius + 8, tw, 19, 5);
       ctx.fill();
@@ -2827,7 +2837,7 @@ export class ShipRenderer {
       ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
       const vBadge = variant !== 'normal' ? ` ${vMeta.label}` : '';
       const label = isNear ? `Bắn/Xịt [G]` : zLv > 1 ? `Zombie${vBadge} Lv.${zLv}` : `Zombie${vBadge}`;
-      const tw = ctx.measureText(label).width + 10;
+      const tw = this.measureTextCached(ctx, label) + 10;
       ctx.fillStyle = isNear ? 'rgba(16, 185, 129, 0.94)' : 'rgba(127, 29, 29, 0.85)';
       this.roundRect(ctx, -tw / 2, -48 * zScale, tw, 17, 4);
       ctx.fill();
@@ -2881,7 +2891,7 @@ export class ShipRenderer {
     ctx.save();
     for (const fz of zones) {
       if (fz.expiresAt <= now) continue;
-      const room = ROOMS.find((r) => r.id === fz.roomId);
+      const room = ROOM_MAP.get(fz.roomId);
       if (!room) continue;
       const pulse = (Math.sin(time * 2.5 + room.x * 0.01) + 1) * 0.5;
       ctx.fillStyle = `rgba(34, 211, 238, ${0.12 + pulse * 0.07})`;
@@ -2952,7 +2962,7 @@ export class ShipRenderer {
 
       ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
       const txt = 'Hàn vết nứt [H]';
-      const tw = ctx.measureText(txt).width + 12;
+      const tw = this.measureTextCached(ctx, txt) + 12;
       ctx.fillStyle = 'rgba(136, 19, 55, 0.92)';
       this.roundRect(ctx, b.x - tw / 2, b.y - 44, tw, 18, 5);
       ctx.fill();
@@ -3035,12 +3045,17 @@ export class ShipRenderer {
   private drawShipDrones(
     ctx: CanvasRenderingContext2D,
     time: number,
-    hazards: ShipHazardState | null
+    hazards: ShipHazardState | null,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
   ): void {
     const drones = hazards?.voyage?.drones;
     if (!drones || drones.length === 0) return;
     ctx.save();
     for (const d of drones) {
+      if (d.x < viewMinX - 50 || d.x > viewMaxX + 50 || d.y < viewMinY - 60 || d.y > viewMaxY + 50) continue;
       const meta = DRONE_META[d.kind];
       const bob = Math.sin(time * 5 + d.x * 0.05) * 4;
       const dy = d.y + bob;
@@ -3081,7 +3096,7 @@ export class ShipRenderer {
       // Level & status tag
       const tag = `${meta.shortName} Lv.${d.level}`;
       ctx.font = '700 10px "JetBrains Mono", monospace';
-      const tw = ctx.measureText(tag).width + 10;
+      const tw = this.measureTextCached(ctx, tag) + 10;
       ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
       this.roundRect(ctx, d.x - tw / 2, dy - 33, tw, 15, 4);
       ctx.fill();
@@ -3113,7 +3128,7 @@ export class ShipRenderer {
       ctx.globalAlpha = 1;
       ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
       const txt = `${meta.short} · ${p.playerName}`;
-      const tw = ctx.measureText(txt).width + 14;
+      const tw = this.measureTextCached(ctx, txt) + 14;
       ctx.fillStyle = 'rgba(6, 10, 18, 0.9)';
       this.roundRect(ctx, p.x - tw / 2, p.y - 44, tw, 22, 6);
       ctx.fill();
@@ -3276,7 +3291,7 @@ export class ShipRenderer {
         : isNear
         ? `${mission.shortName} · [F]`
         : mission.shortName;
-      const tw = ctx.measureText(label).width + 12;
+      const tw = this.measureTextCached(ctx, label) + 12;
       ctx.fillStyle = isNear
         ? 'rgba(13, 148, 136, 0.94)'
         : onCooldown
@@ -3435,7 +3450,7 @@ export class ShipRenderer {
       // Compact fault tag underneath
       ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
       const tag = isNear ? `${meta.shortName} · [E]` : meta.shortName;
-      const tw = ctx.measureText(tag).width + 14;
+      const tw = this.measureTextCached(ctx, tag) + 14;
       ctx.fillStyle = isNear ? 'rgba(14, 165, 233, 0.94)' : 'rgba(15, 23, 42, 0.88)';
       this.roundRect(ctx, st.x - tw / 2, st.y + 22, tw, 20, 6);
       ctx.fill();
@@ -3500,7 +3515,7 @@ export class ShipRenderer {
       if (isNear) {
         ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
         const tag = '[V] Cống';
-        const tw = ctx.measureText(tag).width + 14;
+        const tw = this.measureTextCached(ctx, tag) + 14;
         ctx.fillStyle = 'rgba(159, 18, 57, 0.94)';
         this.roundRect(ctx, v.x - tw / 2, v.y + 20, tw, 20, 6);
         ctx.fill();
@@ -3539,7 +3554,11 @@ export class ShipRenderer {
   private drawLockedDoors(
     ctx: CanvasRenderingContext2D,
     time: number,
-    social: SocialState | null
+    social: SocialState | null,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
   ): void {
     if (!social?.doorLocks) return;
     const now = Date.now();
@@ -3553,6 +3572,7 @@ export class ShipRenderer {
     ctx.save();
     for (const d of DOORWAYS) {
       if (!closedRooms.has(d.roomId)) continue;
+      if (d.x + d.w < viewMinX || d.x > viewMaxX || d.y + d.h < viewMinY || d.y > viewMaxY) continue;
       ctx.fillStyle = `rgba(127, 29, 29, ${0.86 * pulse})`;
       ctx.fillRect(d.x, d.y, d.w, d.h);
 
@@ -3583,13 +3603,18 @@ export class ShipRenderer {
   private drawDeadBodies(
     ctx: CanvasRenderingContext2D,
     time: number,
-    social: SocialState | null
+    social: SocialState | null,
+    viewMinX: number,
+    viewMaxX: number,
+    viewMinY: number,
+    viewMaxY: number
   ): void {
     const bodies: DeadBody[] = social?.deadBodies ?? [];
     if (bodies.length === 0) return;
     const pulse = (Math.sin(time * 5.2) + 1) * 0.5;
     ctx.save();
     for (const b of bodies) {
+      if (b.x < viewMinX - 80 || b.x > viewMaxX + 80 || b.y < viewMinY - 80 || b.y > viewMaxY + 80) continue;
       const suit = SUIT_MAP.get(b.colorId) ?? SUIT_COLORS[0];
       ctx.save();
       ctx.translate(b.x, b.y);
@@ -3628,7 +3653,7 @@ export class ShipRenderer {
       // Name label
       ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
       const label = `Xác: ${b.victimName}`;
-      const lw = ctx.measureText(label).width + 12;
+      const lw = this.measureTextCached(ctx, label) + 12;
       ctx.fillStyle = 'rgba(136, 19, 55, 0.9)';
       this.roundRect(ctx, -lw / 2, -30, lw, 18, 5);
       ctx.fill();
@@ -3765,7 +3790,7 @@ export class ShipRenderer {
       ? `★ ${jobPrefix}${p.name}`
       : `${jobPrefix}${p.name}`;
     ctx.font = '600 13px "Be Vietnam Pro", sans-serif';
-    const textW = Math.max(40, ctx.measureText(labelText).width + 12);
+    const textW = Math.max(40, this.measureTextCached(ctx, labelText) + 12);
     ctx.fillStyle = isDowned
       ? 'rgba(136, 19, 55, 0.92)'
       : hideIdentity
@@ -3799,7 +3824,7 @@ export class ShipRenderer {
       const carryCount = p.carrierIds?.length ?? 0;
       const statusText = p.roomId === 'medbay' ? 'Chữa trị tại Y tế!' : `Khiêng: ${carryCount}/2`;
       ctx.font = '700 11px "JetBrains Mono", monospace';
-      const sw = Math.max(84, ctx.measureText(statusText).width + 14);
+      const sw = Math.max(84, this.measureTextCached(ctx, statusText) + 14);
       ctx.fillStyle = p.roomId === 'medbay' ? 'rgba(6, 95, 70, 0.95)' : 'rgba(120, 53, 15, 0.95)';
       ctx.strokeStyle = p.roomId === 'medbay' ? '#34d399' : '#fbbf24';
       ctx.lineWidth = 1.5;

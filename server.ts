@@ -29,7 +29,6 @@ import {
   sanitizePlayerName,
 } from './src/shared/physics';
 import { canUseVentTravel } from './src/shared/vents';
-import { findShipPath, type PathPoint } from './src/shared/pathfinding';
 import { SPAWN_POINTS, getRoomById } from './src/shared/shipLayout';
 import { getMissionById } from './src/shared/missions';
 import {
@@ -167,6 +166,8 @@ import {
   getCarrySpeedMultiplier,
   getReviveHp,
   isInsideMedbayForTreatment,
+  stepRescueBotMove,
+  type RescuePathCache,
 } from './src/shared/rescue';
 import {
   CCTV_SABOTAGE_COOLDOWN_MS,
@@ -286,7 +287,7 @@ interface RoomRecord {
   hostId: string;
   players: Map<string, { state: PlayerState; client: ClientRecord | null }>;
   botBrains: Map<string, BotBrainState>;
-  rescuePaths: Map<string, { goalX: number; goalY: number; path: PathPoint[]; idx: number; recalcAt: number }>;
+  rescuePaths: Map<string, RescuePathCache>;
   nextBotSpawnAt: number;
   lastBotTickAt: number;
   botSeq: number;
@@ -3321,61 +3322,29 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
 
   // --- Smart AI rescue & medbay treatment (all modes, BFS pathfinding, solo slow carry or duo fast carry) ---
   const busyRescueBots = new Set<string>();
+  const batchedMoves: {
+    playerId: string;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    facing: number;
+    isMoving: boolean;
+    roomId: RoomId | null;
+  }[] = [];
   const moveRescueBot = (bot: PlayerState, goalX: number, goalY: number, speed: number) => {
-    const goalDist = Math.hypot(goalX - bot.x, goalY - bot.y);
-    if (goalDist <= 14) {
-      room.rescuePaths.delete(bot.id);
-      return;
+    if (stepRescueBotMove(room.rescuePaths, bot, goalX, goalY, speed, dtSec, now)) {
+      batchedMoves.push({
+        playerId: bot.id,
+        x: bot.x,
+        y: bot.y,
+        vx: bot.vx,
+        vy: bot.vy,
+        facing: bot.facing,
+        isMoving: bot.isMoving,
+        roomId: bot.roomId,
+      });
     }
-    let cached = room.rescuePaths.get(bot.id);
-    const goalMoved = cached ? Math.hypot(cached.goalX - goalX, cached.goalY - goalY) > 72 : true;
-    if (!cached || goalMoved || now >= cached.recalcAt || cached.idx >= cached.path.length) {
-      const path = findShipPath(bot.x, bot.y, goalX, goalY);
-      cached = { goalX, goalY, path, idx: 0, recalcAt: now + 1100 };
-      room.rescuePaths.set(bot.id, cached);
-    }
-    while (cached.idx < cached.path.length - 1) {
-      const wp = cached.path[cached.idx];
-      if (Math.hypot(wp.x - bot.x, wp.y - bot.y) <= 28) {
-        cached.idx += 1;
-      } else {
-        break;
-      }
-    }
-    const wp = cached.path[cached.idx] ?? { x: goalX, y: goalY };
-    const dx = wp.x - bot.x;
-    const dy = wp.y - bot.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist <= 6) {
-      cached.idx += 1;
-      return;
-    }
-    const step = Math.min(dist, speed * dtSec);
-    const nx = bot.x + (dx / dist) * step;
-    const ny = bot.y + (dy / dist) * step;
-    const clamped = clampToWalkable(nx, ny, bot.x, bot.y);
-    const moved = Math.hypot(clamped.x - bot.x, clamped.y - bot.y);
-    if (moved < Math.max(1.2, step * 0.2)) {
-      cached.recalcAt = 0;
-    }
-    bot.x = clamped.x;
-    bot.y = clamped.y;
-    bot.vx = (dx / dist) * speed;
-    bot.vy = (dy / dist) * speed;
-    bot.facing = Math.atan2(dy, dx);
-    bot.isMoving = true;
-    bot.roomId = getRoomAtPoint(clamped.x, clamped.y);
-    broadcast(room, {
-      type: 'player_moved',
-      playerId: bot.id,
-      x: clamped.x,
-      y: clamped.y,
-      vx: bot.vx,
-      vy: bot.vy,
-      facing: bot.facing,
-      isMoving: true,
-      roomId: bot.roomId,
-    });
   };
 
   if (!room.meeting?.active && !room.matchEnd) {
@@ -3654,8 +3623,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           target.x = cPos.x;
           target.y = cPos.y;
           target.roomId = getRoomAtPoint(cPos.x, cPos.y);
-          broadcast(room, {
-            type: 'player_moved',
+          batchedMoves.push({
             playerId: target.id,
             x: cPos.x,
             y: cPos.y,
@@ -3677,6 +3645,8 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     if (action.type === 'move') {
       const clamped = clampToWalkable(action.x, action.y, botEntry.state.x, botEntry.state.y);
       const roomId = getRoomAtPoint(clamped.x, clamped.y);
+      const moved = Math.hypot(clamped.x - botEntry.state.x, clamped.y - botEntry.state.y);
+      const wasMoving = botEntry.state.isMoving;
       botEntry.state.x = clamped.x;
       botEntry.state.y = clamped.y;
       botEntry.state.vx = action.vx;
@@ -3684,17 +3654,18 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       botEntry.state.facing = action.facing;
       botEntry.state.isMoving = action.isMoving;
       botEntry.state.roomId = roomId;
-      broadcast(room, {
-        type: 'player_moved',
-        playerId: action.botId,
-        x: clamped.x,
-        y: clamped.y,
-        vx: action.vx,
-        vy: action.vy,
-        facing: action.facing,
-        isMoving: action.isMoving,
-        roomId,
-      });
+      if (moved > 0.25 || wasMoving !== action.isMoving) {
+        batchedMoves.push({
+          playerId: action.botId,
+          x: clamped.x,
+          y: clamped.y,
+          vx: action.vx,
+          vy: action.vy,
+          facing: action.facing,
+          isMoving: action.isMoving,
+          roomId,
+        });
+      }
     } else if (action.type === 'emote') {
       const emoteUntil = now + 2600;
       botEntry.state.emote = action.emote;
@@ -4130,6 +4101,12 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         broadcastSocialState(room);
       }
     }
+  }
+
+  if (batchedMoves.length === 1) {
+    broadcast(room, { type: 'player_moved', ...batchedMoves[0] });
+  } else if (batchedMoves.length > 1) {
+    broadcast(room, { type: 'player_moved_batch', moves: batchedMoves });
   }
 }
 
