@@ -5,7 +5,9 @@ import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, getBrokenTasksByRoom } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, ROOMS } from '../shared/shipLayout';
 import { VENTS, VENT_EDGES } from '../shared/vents';
+import { DRONE_META, isMagneticStormActive } from '../shared/voyageSystems';
 import {
+  MAX_PLAYERS_PER_ROOM,
   SUIT_COLORS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -48,7 +50,9 @@ export function ShipMapModal({
   const [pingKind, setPingKind] = useState<MapPingKind | null>(null);
   if (!open) return null;
 
-  const activePings = pruneExpiredPings(hazards?.pings, Date.now());
+  const nowMs = Date.now();
+  const stormActive = isMagneticStormActive(hazards?.voyage, nowMs);
+  const activePings = pruneExpiredPings(hazards?.pings, nowMs);
   const handleRoomClick = (roomId: RoomId) => {
     if (pingKind && onSendPing) {
       onSendPing(pingKind, roomId);
@@ -90,7 +94,7 @@ export function ShipMapModal({
               Bản đồ toàn tàu K-8
             </h2>
             <p className="text-xs text-slate-400">
-              Chọn một phòng để hiện mũi tên dẫn đường · 30 phòng chức năng · {players.length}/16 thành viên
+              Chọn một phòng để hiện mũi tên dẫn đường · 31 phòng chức năng · {players.length}/{MAX_PLAYERS_PER_ROOM} thành viên
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -145,13 +149,19 @@ export function ShipMapModal({
           )}
         </div>
 
+        {stormActive && (
+          <div className="border-b border-violet-400/50 bg-violet-950/60 px-4 py-2 text-center text-xs font-bold text-violet-100 animate-pulse">
+            ⚡ Bão từ vũ trụ đang gây nhiễu sóng radar! Ổn định sóng tại Phòng Liên lạc hoặc bảng Hành trình [Y].
+          </div>
+        )}
+
         <div className="flex-1 overflow-auto p-3 sm:p-5">
           <div className="relative mx-auto aspect-[5240/4280] w-full max-w-[920px] rounded-lg border border-slate-700/70 bg-[#070d18]">
             <svg
               viewBox={`0 0 ${WORLD_WIDTH} ${WORLD_HEIGHT}`}
-              className="block h-full w-full"
+              className={`block h-full w-full ${stormActive ? 'opacity-65 contrast-125' : ''}`}
               role="img"
-              aria-label="Sơ đồ 24 phòng tàu vũ trụ K-8"
+              aria-label="Sơ đồ 31 phòng tàu vũ trụ K-8"
             >
               {/* Outer hull shape (expanded 24-room ship, scaled 1.18x) */}
               <path
@@ -287,10 +297,21 @@ export function ShipMapModal({
                     cx={p.x}
                     cy={p.y}
                     r={p.id === selfId ? 44 : 36}
-                    fill={SUIT_MAP.get(p.colorId) ?? '#fff'}
-                    stroke="#0b1220"
+                    fill={p.isDowned ? '#f43f5e' : SUIT_MAP.get(p.colorId) ?? '#fff'}
+                    stroke={p.isDowned ? '#fecdd3' : '#0b1220'}
                     strokeWidth="12"
                   />
+                  {p.isDowned && (
+                    <circle
+                      cx={p.x}
+                      cy={p.y}
+                      r={78}
+                      fill="none"
+                      stroke="#fb7185"
+                      strokeWidth="10"
+                      strokeDasharray="16 12"
+                    />
+                  )}
                   {p.id === selfId && (
                     <circle
                       cx={p.x}
@@ -367,6 +388,33 @@ export function ShipMapModal({
                   </text>
                 </g>
               ))}
+              {/* Autonomous Drones */}
+              {(hazards?.voyage?.drones ?? []).map((dr) => {
+                const meta = DRONE_META[dr.kind];
+                return (
+                  <g key={dr.id} pointerEvents="none">
+                    <circle
+                      cx={dr.x}
+                      cy={dr.y}
+                      r={44}
+                      fill="#0f172a"
+                      stroke={meta.color}
+                      strokeWidth="12"
+                    />
+                    <text
+                      x={dr.x}
+                      y={dr.y + 82}
+                      textAnchor="middle"
+                      fill={meta.color}
+                      fontSize="38"
+                      fontWeight="700"
+                      style={{ fontFamily: '"JetBrains Mono", monospace' }}
+                    >
+                      🤖{meta.shortName} Lv.{dr.level}
+                    </text>
+                  </g>
+                );
+              })}
             </svg>
           </div>
 

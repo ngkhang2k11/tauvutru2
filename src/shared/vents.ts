@@ -1,5 +1,5 @@
 import { ROOM_LAYOUT_DELTAS } from './shipLayout';
-import { SHIP_SCALE, type PlayerRole, type PlayerState, type RoomId } from './types';
+import { SHIP_SCALE, type PlayerRole, type PlayerState, type RoomId, type SubRole } from './types';
 
 export const VENT_INTERACT_RANGE = 125;
 export const VENT_COOLDOWN_MS = 1000;
@@ -133,7 +133,7 @@ const BASE_VENTS: VentNode[] = [
     roomId: 'medbay',
     x: 1360,
     y: 2580,
-    connections: ['vent_aux2', 'vent_zen_oxygen', 'vent_restroom', 'vent_hydroponics'],
+    connections: ['vent_aux2', 'vent_zen_oxygen', 'vent_restroom', 'vent_hydroponics', 'vent_career_hall'],
   },
   {
     id: 'vent_restroom',
@@ -219,7 +219,7 @@ const BASE_VENTS: VentNode[] = [
     roomId: 'navigation_archive',
     x: 3015,
     y: 4060,
-    connections: ['vent_robotics_bay', 'vent_comms', 'vent_water_plant', 'vent_shuttle_bay'],
+    connections: ['vent_robotics_bay', 'vent_comms', 'vent_water_plant', 'vent_shuttle_bay', 'vent_career_hall'],
   },
   {
     id: 'vent_water_plant',
@@ -234,6 +234,13 @@ const BASE_VENTS: VentNode[] = [
     x: 3655,
     y: 4225,
     connections: ['vent_water_plant', 'vent_archive'],
+  },
+  {
+    id: 'vent_career_hall',
+    roomId: 'career_hall',
+    x: 1980,
+    y: 4610,
+    connections: ['vent_medbay', 'vent_archive'],
   },
 ];
 
@@ -323,13 +330,16 @@ export function canUseVentTravel(
   meetingActive: boolean,
   matchEnded: boolean,
   lastVentAt: number,
-  now: number
+  now: number,
+  subRole?: SubRole
 ): { ok: boolean; from?: VentNode; to?: VentNode; reason?: string } {
   if (!actor || actor.isDead || meetingActive || matchEnded) {
     return { ok: false, reason: 'Không thể sử dụng cống lúc này.' };
   }
-  if (role !== 'impostor') {
-    return { ok: false, reason: 'Chỉ kẻ sát nhân mới có thể đi đường cống!' };
+  const canVent =
+    role === 'impostor' || subRole === 'underground_engineer' || subRole === 'double_agent';
+  if (!canVent) {
+    return { ok: false, reason: 'Chỉ sát nhân, Kỹ sư ngầm hoặc Đặc vụ hai mang mới đi đường cống!' };
   }
   if (now - lastVentAt < VENT_COOLDOWN_MS) {
     return { ok: false, reason: 'Cống đang hồi chiêu ngắn.' };

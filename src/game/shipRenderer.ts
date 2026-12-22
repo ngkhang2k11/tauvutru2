@@ -9,6 +9,8 @@ import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, PROPS, ROOMS, ROOM_MAP } from '../shared/shipLayout';
 import { VENTS } from '../shared/vents';
+import { getJobMeta } from '../shared/jobs';
+import { DRONE_META, isMagneticStormActive } from '../shared/voyageSystems';
 import {
   EMOTES,
   SHIP_SCALE,
@@ -327,6 +329,7 @@ export class ShipRenderer {
     this.drawSprayFx(ctx, sprayFx);
     this.drawShieldEnvelope(ctx, time, hazards, shieldFlash, viewMinX, viewMaxX, viewMinY, viewMaxY);
     this.drawIncomingAsteroids(ctx, time, hazards);
+    this.drawShipDrones(ctx, time, hazards);
     this.drawMapPings(ctx, time, hazards);
 
     // 8. Destination waypoint beacon
@@ -521,6 +524,22 @@ export class ShipRenderer {
       edge.addColorStop(1, `rgba(244, 63, 94, ${alpha})`);
       ctx.fillStyle = edge;
       ctx.fillRect(0, 0, viewportW, viewportH);
+      ctx.restore();
+    }
+
+    // Magnetic storm electromagnetic interference & flickering static overlay
+    if (isMagneticStormActive(hazards?.voyage, Date.now())) {
+      const flicker = 0.08 + ((Math.sin(time * 23) * Math.sin(time * 7.3) + 1) * 0.5) * 0.11;
+      ctx.save();
+      ctx.fillStyle = `rgba(124, 58, 237, ${flicker})`;
+      ctx.fillRect(0, 0, viewportW, viewportH);
+      ctx.fillStyle = `rgba(196, 181, 253, ${0.06 + (Math.sin(time * 19) + 1) * 0.04})`;
+      const scanOffset = Math.floor((time * 180) % 24);
+      for (let y = scanOffset; y < viewportH; y += 24) {
+        if ((y / 24 + Math.floor(time * 10)) % 3 === 0) {
+          ctx.fillRect(0, y, viewportW, 2);
+        }
+      }
       ctx.restore();
     }
 
@@ -1303,6 +1322,14 @@ export class ShipRenderer {
         ctx.setLineDash([16, 10]);
         ctx.strokeRect(r.x + 120, r.y + 85, r.w - 240, r.h - 170);
         ctx.setLineDash([]);
+        break;
+
+      case 'career_hall':
+        this.drawHazardRect(ctx, r.x + 24, r.y + 24, r.w - 48, r.h - 48, '#38bdf8');
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+        ctx.beginPath();
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, 110, 0, Math.PI * 2);
+        ctx.fill();
         break;
     }
   }
@@ -2088,6 +2115,7 @@ export class ShipRenderer {
       { roomId: 'navigation_archive', r: 210, c: 'rgba(56, 189, 248, 0.14)' },
       { roomId: 'water_plant', r: 210, c: 'rgba(6, 182, 212, 0.15)' },
       { roomId: 'shuttle_bay', r: 210, c: 'rgba(167, 139, 250, 0.15)' },
+      { roomId: 'career_hall', r: 215, c: 'rgba(56, 189, 248, 0.15)' },
     ];
     ctx.save();
     for (const spec of specs) {
@@ -3000,6 +3028,67 @@ export class ShipRenderer {
     ctx.restore();
   }
 
+  private drawShipDrones(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null
+  ): void {
+    const drones = hazards?.voyage?.drones;
+    if (!drones || drones.length === 0) return;
+    ctx.save();
+    for (const d of drones) {
+      const meta = DRONE_META[d.kind];
+      const bob = Math.sin(time * 5 + d.x * 0.05) * 4;
+      const dy = d.y + bob;
+      // Soft ground shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+      ctx.beginPath();
+      ctx.ellipse(d.x, d.y + 16, 12, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rotating halo ring
+      ctx.save();
+      ctx.translate(d.x, dy);
+      ctx.rotate(time * 2.4);
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // Chassis body
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(d.x, dy, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing core eye
+      ctx.fillStyle = meta.color;
+      ctx.beginPath();
+      ctx.arc(d.x, dy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Level & status tag
+      const tag = `${meta.shortName} Lv.${d.level}`;
+      ctx.font = '700 10px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(tag).width + 10;
+      ctx.fillStyle = 'rgba(6, 10, 18, 0.88)';
+      this.roundRect(ctx, d.x - tw / 2, dy - 33, tw, 15, 4);
+      ctx.fill();
+      ctx.fillStyle = meta.color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tag, d.x, dy - 25.5);
+    }
+    ctx.restore();
+  }
+
   private drawMapPings(
     ctx: CanvasRenderingContext2D,
     time: number,
@@ -3588,13 +3677,28 @@ export class ShipRenderer {
       ctx.fill();
     }
 
-    ctx.translate(0, bob);
+    const isDowned = Boolean(p.isDowned && !p.isDead);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 7);
+    if (isDowned) {
+      ctx.strokeStyle = `rgba(244, 63, 94, ${0.45 + pulse * 0.45})`;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 8, 28 + pulse * 7, 16 + pulse * 4, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.translate(0, isDowned ? 8 : bob);
 
     const faceCos = Math.cos(p.facing);
     const faceSin = Math.sin(p.facing);
     const flipX = faceCos < -0.15 ? -1 : 1;
 
-    if (!p.isDead) {
+    ctx.save();
+    if (isDowned) {
+      ctx.rotate(Math.PI / 2.2);
+    }
+
+    if (!p.isDead && !isDowned) {
       const step = p.isMoving ? Math.sin(time * 14 + p.x * 0.05) * 5 : 0;
       ctx.fillStyle = suit.shadow;
       ctx.beginPath();
@@ -3611,7 +3715,7 @@ export class ShipRenderer {
     ctx.stroke();
 
     ctx.fillStyle = suit.primary;
-    ctx.strokeStyle = p.isDead ? '#bae6fd' : '#090f1a';
+    ctx.strokeStyle = isDowned ? '#fb7185' : p.isDead ? '#bae6fd' : '#090f1a';
     ctx.lineWidth = 3;
     this.roundRect(ctx, -14, -18, 28, 30, 12);
     ctx.fill();
@@ -3635,24 +3739,58 @@ export class ShipRenderer {
     ctx.beginPath();
     ctx.ellipse(vx - 2.5, vy - 2, 3, 1.5, -0.3, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
 
-    const labelText = p.isDead ? `${p.name} (Hồn)` : p.name;
+    const jobMeta = getJobMeta(p.job);
+    const jobPrefix = jobMeta ? `${jobMeta.icon} ` : '';
+    const labelText = p.isDead
+      ? `${p.name} (Hồn)`
+      : isDowned
+      ? `🆘 ${p.name}`
+      : p.isRescued
+      ? `★ ${jobPrefix}${p.name}`
+      : `${jobPrefix}${p.name}`;
     ctx.font = '600 13px "Be Vietnam Pro", sans-serif';
     const textW = Math.max(40, ctx.measureText(labelText).width + 12);
-    ctx.fillStyle = isSelf ? 'rgba(15, 23, 42, 0.88)' : 'rgba(15, 23, 42, 0.72)';
+    ctx.fillStyle = isDowned
+      ? 'rgba(136, 19, 55, 0.92)'
+      : isSelf
+      ? 'rgba(15, 23, 42, 0.88)'
+      : p.isRescued
+      ? 'rgba(6, 78, 59, 0.82)'
+      : 'rgba(15, 23, 42, 0.72)';
     this.roundRect(ctx, -textW / 2, -44, textW, 20, 6);
     ctx.fill();
     // Living impostors look identical to crewmates — only fellow impostors see a red name label!
     ctx.fillStyle = p.isDead
       ? '#bae6fd'
+      : isDowned
+      ? '#fecdd3'
       : isFellowImpostor
       ? '#fb7185'
       : isSelf
       ? '#ffffff'
+      : p.isRescued
+      ? '#6ee7b7'
       : '#e2e8f0';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(labelText, 0, -34);
+
+    if (isDowned) {
+      const carryCount = p.carrierIds?.length ?? 0;
+      const statusText = p.roomId === 'medbay' ? 'Chữa trị tại Y tế!' : `Khiêng: ${carryCount}/2`;
+      ctx.font = '700 11px "JetBrains Mono", monospace';
+      const sw = Math.max(84, ctx.measureText(statusText).width + 14);
+      ctx.fillStyle = p.roomId === 'medbay' ? 'rgba(6, 95, 70, 0.95)' : 'rgba(120, 53, 15, 0.95)';
+      ctx.strokeStyle = p.roomId === 'medbay' ? '#34d399' : '#fbbf24';
+      ctx.lineWidth = 1.5;
+      this.roundRect(ctx, -sw / 2, -68, sw, 20, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = p.roomId === 'medbay' ? '#d1fae5' : '#fef3c7';
+      ctx.fillText(statusText, 0, -58);
+    }
 
     if (p.emote && p.emoteUntil > Date.now() && !p.isDead) {
       const em = EMOTE_MAP.get(p.emote);

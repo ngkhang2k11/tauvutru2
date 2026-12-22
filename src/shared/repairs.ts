@@ -254,6 +254,11 @@ const BASE_REPAIR_STATIONS: RepairStationDef[] = [
   { id: 'rep_sht_a', roomId: 'shuttle_bay', label: 'Cửa khóa bãi đáp', x: 3545, y: 4100, defaultType: 'keypad', allowedTypes: ['keypad', 'sequence', 'breakers'] },
   { id: 'rep_sht_b', roomId: 'shuttle_bay', label: 'Mối hàn đường ray phóng', x: 3730, y: 4225, defaultType: 'weld', allowedTypes: ['weld', 'valves', 'wires'] },
   { id: 'rep_sht_c', roomId: 'shuttle_bay', label: 'Đèn tín hiệu con thoi', x: 3880, y: 3995, defaultType: 'fuse', allowedTypes: ['fuse', 'frequency', 'upload'] },
+
+  // Phòng Phân công Nghề (x 1860..2440, y 4360..4780) — 3 stations
+  { id: 'rep_car_a', roomId: 'career_hall', label: 'Bảng hồ sơ ca Tây', x: 1960, y: 4520, defaultType: 'upload', allowedTypes: ['upload', 'keypad', 'memory'] },
+  { id: 'rep_car_b', roomId: 'career_hall', label: 'Thiết bị chấm công Đông', x: 2340, y: 4520, defaultType: 'keypad', allowedTypes: ['keypad', 'wires', 'fuse'] },
+  { id: 'rep_car_c', roomId: 'career_hall', label: 'Cáp điện bảng phân công', x: 2150, y: 4700, defaultType: 'wires', allowedTypes: ['wires', 'breakers', 'frequency'] },
 ];
 
 export const REPAIR_STATIONS: RepairStationDef[] = BASE_REPAIR_STATIONS.map((s) => {

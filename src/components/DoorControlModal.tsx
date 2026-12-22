@@ -1,12 +1,17 @@
-import { DoorClosed, DoorOpen, Lock, X } from 'lucide-react';
+import { DoorClosed, DoorOpen, Lock, VideoOff, X } from 'lucide-react';
 import { ROOMS } from '../shared/shipLayout';
+import { LOCKDOWN_SECTORS } from '../shared/voyageSystems';
 import type { DoorLockEntry, RoomId } from '../shared/types';
 
 interface DoorControlModalProps {
   open: boolean;
   doorLocks: Partial<Record<RoomId, DoorLockEntry>>;
   nowMs: number;
+  powerOutage?: boolean;
+  cctvCooldownSec?: number;
   onToggleDoor: (roomId: RoomId, closed: boolean) => void;
+  onLockSector?: (rooms: RoomId[]) => void;
+  onSabotageCctv?: () => void;
   onClose: () => void;
 }
 
@@ -14,7 +19,11 @@ export function DoorControlModal({
   open,
   doorLocks,
   nowMs,
+  powerOutage = false,
+  cctvCooldownSec = 0,
   onToggleDoor,
+  onLockSector,
+  onSabotageCctv,
   onClose,
 }: DoorControlModalProps) {
   if (!open) return null;
@@ -48,6 +57,43 @@ export function DoorControlModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {(onLockSector || onSabotageCctv) && (
+          <div className="space-y-2 border-b border-slate-700/60 bg-rose-950/25 px-4 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-rose-200">
+                {powerOutage
+                  ? '⚡ Tàu đang mất điện — có thể khóa cụm & cắt Camera!'
+                  : 'Khóa liên phòng theo khu vực (cần mất điện để cắt Camera)'}
+              </span>
+              {onSabotageCctv && (
+                <button
+                  type="button"
+                  disabled={!powerOutage || cctvCooldownSec > 0}
+                  onClick={onSabotageCctv}
+                  className="flex items-center gap-1.5 rounded-lg bg-fuchsia-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-fuchsia-500 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
+                >
+                  <VideoOff className="h-3.5 w-3.5" />
+                  {cctvCooldownSec > 0 ? `Cắt Camera (${cctvCooldownSec}s)` : 'Cắt nguồn Camera'}
+                </button>
+              )}
+            </div>
+            {onLockSector && (
+              <div className="flex flex-wrap gap-1.5">
+                {LOCKDOWN_SECTORS.map((sec) => (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => onLockSector(sec.rooms)}
+                    className="rounded-lg border border-rose-400/50 bg-rose-950/60 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-900"
+                  >
+                    {sec.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-2 overflow-y-auto p-4 sm:grid-cols-2 lg:grid-cols-3">
           {ROOMS.map((room) => {

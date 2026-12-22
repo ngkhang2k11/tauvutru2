@@ -24,9 +24,18 @@ import {
 } from './shipHazards';
 import { getRoomById } from './shipLayout';
 import { getVentById } from './vents';
-import type { MeetingState, PlayerRole, PlayerState, RoomId } from './types';
+import { getBrainSpecialtyForJob, pickBalancedBotJob } from './jobs';
+import type { CrewJobId, MeetingState, PlayerRole, PlayerState, RoomId } from './types';
 
-function makePlayer(id: string, name: string, colorId: string, x: number, y: number, isBot: boolean): PlayerState {
+function makePlayer(
+  id: string,
+  name: string,
+  colorId: string,
+  x: number,
+  y: number,
+  isBot: boolean,
+  job?: CrewJobId
+): PlayerState {
   return {
     id,
     name,
@@ -41,6 +50,8 @@ function makePlayer(id: string, name: string, colorId: string, x: number, y: num
     emoteUntil: 0,
     isMoving: false,
     isBot,
+    ...(job ? { job } : {}),
+    credits: 60,
     vitals: createInitialVitals(),
   };
 }
@@ -94,15 +105,16 @@ test('tickCrewBots spreads multiple AI bots across distinct repair faults and mo
   const now = 10000;
   const lounge = getRoomById('lounge')!;
   const players = new Map<string, PlayerState>([
-    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true)],
-    ['b2', makePlayer('b2', 'Linh', 'coral', lounge.waypointX + 40, lounge.waypointY, true)],
+    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true, 'electrician')],
+    ['b2', makePlayer('b2', 'Linh', 'coral', lounge.waypointX + 40, lounge.waypointY, true, 'mechanic')],
   ]);
   const brains = new Map([
-    ['b1', { ...createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(1)), nextThinkAt: now }],
-    ['b2', { ...createBotBrain('b2', lounge.waypointX + 40, lounge.waypointY, now, createSeededRng(2)), nextThinkAt: now }],
+    ['b1', { ...createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(1), true, 'repair'), nextThinkAt: now }],
+    ['b2', { ...createBotBrain('b2', lounge.waypointX + 40, lounge.waypointY, now, createSeededRng(2), true, 'repair'), nextThinkAt: now }],
   ]);
   const repairs = createRepairRound(now, { roundNumber: 1, count: 4, rng: createSeededRng(3) });
-  const hazards = createInitialHazards(now);
+  const baseHz = createInitialHazards(now);
+  const hazards = { ...baseHz, resources: { ...baseHz.resources, spareParts: 4 } };
 
   const actions = tickCrewBots(brains, players, repairs, hazards, now + 50, 0.14, createSeededRng(4));
   const b1 = brains.get('b1')!;
@@ -150,7 +162,7 @@ test('tickBotMeetingVotes stops impostor bots from voting fellow impostors', () 
 test('createBotBrain with immediateThink disperses bots right after voting ends', () => {
   const now = 50000;
   const players = new Map<string, PlayerState>([
-    ['b1', makePlayer('b1', 'Minh', 'sky', 2150, 1450, true)],
+    ['b1', makePlayer('b1', 'Minh', 'sky', 2150, 1450, true, 'electrician')],
   ]);
   const brain = createBotBrain('b1', 2150, 1450, now, createSeededRng(10), true);
   assert.equal(brain.nextThinkAt, now);
@@ -203,9 +215,9 @@ test('crew AI gathers raw resources from supply_dock / asteroid_collector and re
     status: 'completed' as const,
   };
 
-  // Start at 0 resources -> bot should pick collect_asteroid or receive_supply mission
+  // Start at 0 resources -> miner bot should pick collect_asteroid mission
   const players1 = new Map<string, PlayerState>([
-    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true)],
+    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true, 'miner')],
   ]);
   const brains1 = new Map([
     ['b1', createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(2), true)],
@@ -213,15 +225,11 @@ test('crew AI gathers raw resources from supply_dock / asteroid_collector and re
   const hzEmpty = createInitialHazards(now);
   tickCrewBots(brains1, players1, noRepairs, hzEmpty, now, 0.14, createSeededRng(3));
   assert.equal(brains1.get('b1')!.goalKind, 'mission');
-  assert.ok(
-    brains1.get('b1')!.targetRoomId === 'supply_dock' ||
-      brains1.get('b1')!.targetRoomId === 'asteroid_collector',
-    `Expected supply_dock or asteroid_collector, got ${brains1.get('b1')!.targetRoomId}`
-  );
+  assert.equal(brains1.get('b1')!.targetRoomId, 'asteroid_collector');
 
-  // With rawOre >= 1 and 0 crystals/oil -> bot should route to ore_refinery
+  // With rawOre >= 1 and 0 crystals/oil -> refinery_worker bot should route to ore_refinery
   const players2 = new Map<string, PlayerState>([
-    ['b2', makePlayer('b2', 'Linh', 'coral', lounge.waypointX, lounge.waypointY, true)],
+    ['b2', makePlayer('b2', 'Linh', 'coral', lounge.waypointX, lounge.waypointY, true, 'refinery_worker')],
   ]);
   const brains2 = new Map([
     ['b2', createBotBrain('b2', lounge.waypointX, lounge.waypointY, now, createSeededRng(4), true)],
@@ -259,9 +267,9 @@ test('zombie mode AI prepares gear during prep and targets highest-level nest du
   };
 
   // During 3-min prep with refined resources -> bot crafts a weapon (laser_rifle or plasma_sprayer)
-  const bot1 = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true);
+  const bot1 = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true, 'patroller');
   bot1.inventory = [];
-  const brains1 = new Map([['b1', createBotBrain('b1', bot1.x, bot1.y, now, createSeededRng(2), true)]]);
+  const brains1 = new Map([['b1', createBotBrain('b1', bot1.x, bot1.y, now, createSeededRng(2), true, 'defense')]]);
   let hzPrep = createInitialHazards(now, 'zombie');
   hzPrep = {
     ...hzPrep,
@@ -275,9 +283,9 @@ test('zombie mode AI prepares gear during prep and targets highest-level nest du
   );
 
   // During active outbreak with Lv.2 and Lv.8 nests while armed -> bot prioritizes highest-level nest (Lv.8)
-  const armedBot = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true);
+  const armedBot = makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true, 'patroller');
   armedBot.inventory = addOrRefillInventoryItem([], 'laser_rifle', now).inventory;
-  const brains2 = new Map([['b1', createBotBrain('b1', armedBot.x, armedBot.y, now, createSeededRng(4), true)]]);
+  const brains2 = new Map([['b1', createBotBrain('b1', armedBot.x, armedBot.y, now, createSeededRng(4), true, 'defense')]]);
   let hzOutbreak = spawnZombieOutbreakNest(hzPrep, now, 2, { rng: createSeededRng(5), revealed: true }).state;
   const bigSpawn = spawnZombieOutbreakNest(hzOutbreak, now, 8, { rng: createSeededRng(9), revealed: true });
   hzOutbreak = bigSpawn.state;
@@ -308,8 +316,9 @@ test('zombie mode targets 14 players and spreads bots without dogpiling asteroid
   const roles = new Map<string, PlayerRole>();
   for (let i = 0; i < 10; i++) {
     const id = `b${i}`;
-    players.set(id, makePlayer(id, `Bot${i}`, 'sky', lounge.waypointX + (i % 5) * 12, lounge.waypointY, true));
-    brains.set(id, createBotBrain(id, lounge.waypointX, lounge.waypointY, now, createSeededRng(10 + i), true, pickBalancedSpecialty(i)));
+    const job = pickBalancedBotJob(players.values());
+    players.set(id, makePlayer(id, `Bot${i}`, 'sky', lounge.waypointX + (i % 5) * 12, lounge.waypointY, true, job));
+    brains.set(id, createBotBrain(id, lounge.waypointX, lounge.waypointY, now, createSeededRng(10 + i), true, getBrainSpecialtyForJob(job) ?? pickBalancedSpecialty(i)));
     roles.set(id, 'crew');
   }
 
@@ -341,9 +350,9 @@ test('bots drop non-essential missions to repair broken stations when repair tim
   const now = 300000;
   const lounge = getRoomById('lounge')!;
   const players = new Map<string, PlayerState>([
-    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true)],
+    ['b1', makePlayer('b1', 'Minh', 'sky', lounge.waypointX, lounge.waypointY, true, 'electrician')],
   ]);
-  const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(1), true, 'defense');
+  const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now, createSeededRng(1), true, 'repair');
   // Simulate bot currently doing a gathering mission
   brain.goalKind = 'mission';
   brain.targetRoomId = 'asteroid_collector';
@@ -356,7 +365,8 @@ test('bots drop non-essential missions to repair broken stations when repair tim
     endsAt: now + 20_000,
     status: 'active' as const,
   };
-  const hz = createInitialHazards(now, 'zombie');
+  const baseHz = createInitialHazards(now, 'zombie');
+  const hz = { ...baseHz, resources: { ...baseHz.resources, spareParts: 2 } };
   tickCrewBots(brains, players, urgentRepairs, hz, now, 0.14, createSeededRng(2), {
     roles: new Map<string, PlayerRole>([['b1', 'crew']]),
     deadBodies: [],
@@ -426,7 +436,7 @@ test('bots prioritize ore_refinery or asteroid_collector when ship suffers power
   const lounge = getRoomById('lounge')!;
   const now = 60_000;
   const players = new Map<string, PlayerState>([
-    ['b1', makePlayer('b1', 'Bot 1', 'cyan', lounge.waypointX, lounge.waypointY, true)],
+    ['b1', makePlayer('b1', 'Bot 1', 'cyan', lounge.waypointX, lounge.waypointY, true, 'refinery_worker')],
   ]);
   const brain = createBotBrain('b1', lounge.waypointX, lounge.waypointY, now - 5000, createSeededRng(3), true, 'support');
   brain.nextThinkAt = 0;
@@ -452,6 +462,122 @@ test('bots prioritize ore_refinery or asteroid_collector when ship suffers power
   });
   assert.equal(brain.goalKind, 'mission');
   assert.equal(brain.targetRoomId, 'ore_refinery');
+});
+
+test('pickBalancedBotJob distributes core specialist roles before duplicating', () => {
+  const roster: PlayerState[] = [];
+  const assigned: CrewJobId[] = [];
+  for (let i = 0; i < 8; i++) {
+    const job = pickBalancedBotJob(roster);
+    assigned.push(job);
+    roster.push(makePlayer(`b${i}`, `Bot${i}`, 'sky', 0, 0, true, job));
+  }
+  assert.equal(new Set(assigned).size, 8);
+  assert.ok(assigned.includes('doctor'));
+  assert.ok(assigned.includes('electrician'));
+  assert.ok(assigned.includes('mechanic'));
+  assert.ok(assigned.includes('chef'));
+  assert.ok(assigned.includes('miner'));
+  assert.ok(assigned.includes('refinery_worker'));
+});
+
+test('non-specialist AI bots cannot repair unrelated stations, weld hull breaches, or run other jobs missions', () => {
+  const now = 500_000;
+  const lounge = getRoomById('lounge')!;
+  const chef = makePlayer('chef1', 'Chef', 'amber', lounge.waypointX, lounge.waypointY, true, 'chef');
+  const chefBrain = createBotBrain('chef1', chef.x, chef.y, now, createSeededRng(1), true, 'support');
+  const repairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 1, rng: createSeededRng(2) }),
+    tasks: [
+      {
+        stationId: 'st_main_engine',
+        roomId: 'main_engine' as RoomId,
+        type: 'wires' as const,
+        title: 'Lò phản ứng',
+        seed: 1,
+        fixed: false,
+      },
+    ],
+    status: 'active' as const,
+  };
+  const hzWithBreach = {
+    ...createInitialHazards(now, 'survival'),
+    hullBreaches: [
+      {
+        id: 'br_1',
+        roomId: 'cargo_bay' as RoomId,
+        x: lounge.waypointX + 10,
+        y: lounge.waypointY,
+        createdAt: now,
+        source: 'asteroid' as const,
+      },
+    ],
+  };
+
+  tickCrewBots(new Map([['chef1', chefBrain]]), new Map([['chef1', chef]]), repairs, hzWithBreach, now, 0.14, createSeededRng(3), {
+    roles: new Map<string, PlayerRole>([['chef1', 'crew']]),
+    deadBodies: [],
+    doorLocks: {},
+    closedRooms: new Set<RoomId>(),
+    emergency: { active: true, stationId: 'st_main_engine', roomId: 'main_engine' as RoomId, startedAt: now, endsAt: now + 60_000, label: 'Lò phản ứng' },
+    emergencyCooldownUntil: 0,
+    killCooldowns: new Map(),
+    lastVentAt: new Map(),
+    meeting: null,
+    matchEnded: false,
+    gameMode: 'survival',
+  });
+
+  assert.notEqual(chefBrain.goalKind, 'repair', 'Chef bot must NOT be sent to repair main_engine');
+  assert.notEqual(chefBrain.goalKind, 'weld_breach', 'Chef bot must NOT weld hull breaches');
+  assert.notEqual(chefBrain.goalKind, 'scan_map', 'Chef bot must NOT scan map_room');
+  if (chefBrain.goalKind === 'mission') {
+    const allowedCommonRooms = new Set<RoomId>(['lounge', 'restroom', 'dorm', 'sleep_bay', 'career_hall']);
+    assert.ok(
+      chefBrain.targetRoomId === 'dining' ||
+        (chefBrain.targetRoomId !== null && allowedCommonRooms.has(chefBrain.targetRoomId)),
+      `Chef bot may only run dining or 0-job common room mission, got ${chefBrain.targetRoomId}`
+    );
+  }
+});
+
+test('hungry non-chef bot buys food at dining instead of cooking, and urgent bladder bot uses restroom', () => {
+  const now = 600_000;
+  const lounge = getRoomById('lounge')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 0, rng: createSeededRng(1) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+  const baseHz = createInitialHazards(now, 'survival');
+  const hz = { ...baseHz, resources: { ...baseHz.resources, cookedMeals: 3 } };
+
+  const hungryBot = makePlayer('doc1', 'Doc', 'mint', lounge.waypointX, lounge.waypointY, true, 'doctor');
+  hungryBot.credits = 60;
+  hungryBot.vitals = { ...createInitialVitals(), hunger: 20, bladder: 90 };
+  const docBrain = createBotBrain('doc1', hungryBot.x, hungryBot.y, now, createSeededRng(2), true, 'medical');
+  tickCrewBots(new Map([['doc1', docBrain]]), new Map([['doc1', hungryBot]]), noRepairs, hz, now, 0.14, createSeededRng(3));
+  assert.equal(docBrain.goalKind, 'buy_food');
+  assert.equal(docBrain.targetRoomId, 'dining');
+
+  // With 0 cookedMeals, hungry non-chef must NOT route to buy_food at an empty canteen
+  const hungryNoFoodBrain = createBotBrain('doc1', hungryBot.x, hungryBot.y, now, createSeededRng(2), true, 'medical');
+  tickCrewBots(new Map([['doc1', hungryNoFoodBrain]]), new Map([['doc1', hungryBot]]), noRepairs, baseHz, now, 0.14, createSeededRng(3));
+  assert.notEqual(hungryNoFoodBrain.goalKind, 'buy_food');
+
+  // With 0 spareParts, electrician must NOT route to repair
+  const elec = makePlayer('eng0', 'Eng0', 'sky', lounge.waypointX, lounge.waypointY, true, 'electrician');
+  const elecBrain = createBotBrain('eng0', elec.x, elec.y, now, createSeededRng(6), true, 'repair');
+  const brokenRound = createRepairRound(now, { roundNumber: 1, count: 2, rng: createSeededRng(7) });
+  tickCrewBots(new Map([['eng0', elecBrain]]), new Map([['eng0', elec]]), brokenRound, baseHz, now, 0.14, createSeededRng(8));
+  assert.notEqual(elecBrain.goalKind, 'repair');
+
+  const wcBot = makePlayer('eng1', 'Eng', 'sky', lounge.waypointX, lounge.waypointY, true, 'electrician');
+  wcBot.vitals = { ...createInitialVitals(), hunger: 90, bladder: 12 };
+  const wcBrain = createBotBrain('eng1', wcBot.x, wcBot.y, now, createSeededRng(4), true, 'repair');
+  tickCrewBots(new Map([['eng1', wcBrain]]), new Map([['eng1', wcBot]]), noRepairs, hz, now, 0.14, createSeededRng(5));
+  assert.equal(wcBrain.goalKind, 'restroom');
+  assert.equal(wcBrain.targetRoomId, 'restroom');
 });
 
 

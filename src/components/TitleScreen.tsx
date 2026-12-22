@@ -71,11 +71,11 @@ export function TitleScreen({
       <div className="pointer-events-none fixed inset-0 bg-gradient-to-r from-[#060a12]/88 via-[#060a12]/48 to-transparent" />
 
       {/* Top Lockup */}
-      <div className="relative z-10 flex max-w-md flex-col gap-5 pt-4 sm:pt-10">
-        <div className="flex items-center gap-3.5">
+      <div className="relative z-10 flex max-w-md min-h-0 flex-1 flex-col gap-3 pt-2 sm:pt-6">
+        <div className="flex shrink-0 items-center gap-3.5">
           <svg
             viewBox="0 0 64 64"
-            className="h-12 w-12 shrink-0 sm:h-14 sm:w-14"
+            className="h-11 w-11 shrink-0 sm:h-13 sm:w-13"
             aria-hidden="true"
           >
             <path
@@ -88,17 +88,18 @@ export function TitleScreen({
             <circle cx="28" cy="32" r="4" fill="#f59e0b" />
           </svg>
           <div>
-            <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-5xl">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-4xl">
               Đại Hải Trình
             </h1>
             <p className="text-xs font-medium tracking-wide text-slate-300 sm:text-sm">
-              Tàu vũ trụ K-8 · 24 phòng · P2P tối đa 16 người
+              Tàu vũ trụ K-8 · 31 phòng · 32 màu · tối đa 32 người
             </p>
           </div>
         </div>
 
-        <div className="hud-surface rounded-xl p-4 sm:p-5">
-          <div className="space-y-4">
+        <div className="hud-surface flex max-h-[calc(100dvh-132px)] min-h-0 flex-col overflow-hidden rounded-xl sm:max-h-[calc(100dvh-160px)]">
+          {/* Scrollable form fields */}
+          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-5">
             <div>
               <label htmlFor="player-name" className="block text-xs font-medium text-slate-300">
                 Tên của bạn
@@ -110,24 +111,25 @@ export function TitleScreen({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Nhập tên phi hành gia"
-                className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
+                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
               />
             </div>
 
             <div>
-              <span className="block text-xs font-medium text-slate-300">Màu bộ đồ</span>
-              <div className="mt-2 grid grid-cols-8 gap-1.5">
+              <span className="block text-xs font-medium text-slate-300">Màu bộ đồ ({SUIT_COLORS.length} màu)</span>
+              <div className="mt-1.5 grid grid-cols-8 gap-1.5">
                 {SUIT_COLORS.map((c) => {
                   const selected = c.id === colorId;
                   return (
                     <button
                       key={c.id}
                       type="button"
+                      title={c.name}
                       onClick={() => setColorId(c.id)}
                       aria-label={`Chọn màu ${c.name}`}
                       aria-pressed={selected}
-                      className={`flex h-10 w-full items-center justify-center rounded-lg border-2 transition-transform ${
-                        selected ? 'scale-105 border-white' : 'border-transparent hover:scale-105'
+                      className={`flex h-7 w-full items-center justify-center rounded-md border-2 transition-transform ${
+                        selected ? 'scale-105 border-white shadow-md' : 'border-transparent hover:scale-105'
                       }`}
                       style={{ backgroundColor: c.primary }}
                     />
@@ -136,11 +138,11 @@ export function TitleScreen({
               </div>
             </div>
 
-            {mode === 'main' && (
+            {mode === 'main' ? (
               <>
                 <div>
                   <span className="block text-xs font-medium text-slate-300">Chế độ chơi</span>
-                  <div className="mt-2 grid grid-cols-3 gap-1.5">
+                  <div className="mt-1.5 grid grid-cols-3 gap-1.5">
                     {GAME_MODE_OPTIONS.map((opt) => {
                       const selected = gameMode === opt.id;
                       return (
@@ -150,7 +152,7 @@ export function TitleScreen({
                           data-testid={`mode-${opt.id}`}
                           aria-pressed={selected}
                           onClick={() => handleModeChange(opt.id)}
-                          className={`flex min-h-[54px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                          className={`flex min-h-[52px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
                             selected
                               ? opt.accent
                               : 'border-slate-700/80 bg-[#0b1320]/80 text-slate-300 hover:border-slate-500'
@@ -185,7 +187,7 @@ export function TitleScreen({
                           <input
                             type="range"
                             min={6}
-                            max={16}
+                            max={32}
                             value={settings.targetCrewCount}
                             onChange={(e) =>
                               setSettings((s) => ({ ...s, targetCrewCount: Number(e.target.value) }))
@@ -278,8 +280,26 @@ export function TitleScreen({
                   )}
                 </div>
               </>
+            ) : (
+              <div>
+                <label htmlFor="room-code-input" className="block text-xs font-medium text-slate-300">
+                  Mã phòng (6 ký tự)
+                </label>
+                <input
+                  id="room-code-input"
+                  type="text"
+                  maxLength={6}
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(normalizeRoomCode(e.target.value))}
+                  placeholder="Ví dụ: K8AB29"
+                  className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-base font-bold tracking-[0.22em] text-white uppercase placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
+                />
+              </div>
             )}
+          </div>
 
+          {/* Sticky footer: error message + confirm buttons ALWAYS visible and clickable */}
+          <div className="shrink-0 space-y-2 border-t border-slate-700/60 bg-[#0a1220]/95 p-3.5 sm:px-5 sm:py-3.5">
             {errorMessage && (
               <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
                 {errorMessage}
@@ -287,7 +307,7 @@ export function TitleScreen({
             )}
 
             {mode === 'main' ? (
-              <div className="flex flex-col gap-2.5 sm:flex-row">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
                   data-start="true"
@@ -306,37 +326,21 @@ export function TitleScreen({
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleJoin} className="space-y-2.5">
-                <div>
-                  <label htmlFor="room-code-input" className="block text-xs font-medium text-slate-300">
-                    Mã phòng (6 ký tự)
-                  </label>
-                  <input
-                    id="room-code-input"
-                    type="text"
-                    maxLength={6}
-                    value={roomCode}
-                    onChange={(e) => setRoomCode(normalizeRoomCode(e.target.value))}
-                    placeholder="Ví dụ: K8AB29"
-                    className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-base font-bold tracking-[0.22em] text-white uppercase placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    disabled={connecting || roomCode.length < 4}
-                    className="min-h-[46px] flex-1 rounded-lg bg-[#2dd4bf] px-4 py-2.5 text-sm font-bold text-[#041916] transition-colors hover:bg-[#5eead4] disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {connecting ? 'Đang vào...' : 'Vào phòng'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMode('main')}
-                    className="min-h-[46px] rounded-lg border border-slate-600 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    Quay lại
-                  </button>
-                </div>
+              <form onSubmit={handleJoin} className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={connecting || roomCode.length < 4}
+                  className="min-h-[46px] flex-1 rounded-lg bg-[#2dd4bf] px-4 py-2.5 text-sm font-bold text-[#041916] transition-colors hover:bg-[#5eead4] disabled:opacity-50 whitespace-nowrap"
+                >
+                  {connecting ? 'Đang vào...' : 'Vào phòng'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('main')}
+                  className="min-h-[46px] rounded-lg border border-slate-600 px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap"
+                >
+                  Quay lại
+                </button>
               </form>
             )}
           </div>

@@ -18,10 +18,10 @@ import { REPAIR_STATIONS } from './repairs';
 import { DOORWAYS, PROPS, ROOMS, SPAWN_POINTS } from './shipLayout';
 import { CELL_SIZE, PLAYER_RADIUS, type RoomId } from './types';
 
-test('ship contains all 30 requested unique rooms', () => {
-  assert.equal(ROOMS.length, 30);
+test('ship contains all 31 requested unique rooms', () => {
+  assert.equal(ROOMS.length, 31);
   const ids = new Set(ROOMS.map((r) => r.id));
-  assert.equal(ids.size, 30);
+  assert.equal(ids.size, 31);
   const expectedIds = [
     'dining',
     'lounge',
@@ -53,6 +53,7 @@ test('ship contains all 30 requested unique rooms', () => {
     'navigation_archive',
     'water_plant',
     'shuttle_bay',
+    'career_hall',
   ];
   for (const id of expectedIds) {
     assert.equal(ids.has(id as never), true, `Missing room ${id}`);
@@ -73,7 +74,7 @@ test('lounge has exactly 4 doorways and every other room has exactly 1 doorway',
       `Room ${r.id} (${r.name}) has ${counts.get(r.id)} doors, expected ${expected}`
     );
   }
-  assert.equal(DOORWAYS.length, 33);
+  assert.equal(DOORWAYS.length, 34);
 });
 
 test('all 4 doorways of lounge are clear and walkable at their centers', () => {

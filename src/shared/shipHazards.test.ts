@@ -10,6 +10,7 @@ import {
   computeShieldLayers,
   createInitialHazards,
   defeatNearestAsteroid,
+  getBladderSpeedMultiplier,
   rechargeShieldLayer,
   spawnIncomingAsteroid,
 } from './shipHazards';
@@ -26,6 +27,8 @@ test('each shield layer absorbs exactly 2 asteroid hits before breaking', () => 
   assert.equal(hz.resources.engineOil, 0);
   assert.equal(hz.resources.supplyCrates, 0);
   assert.equal(hz.resources.rations, 0);
+  assert.equal(hz.resources.cookedMeals, 0);
+  assert.equal(hz.resources.spareParts, 0);
   assert.equal(hz.resources.medkits, 0);
   assert.equal(INITIAL_ANTIVIRUS_CHARGES, 0);
 
@@ -189,7 +192,13 @@ test('zombies chase and bite nearby players while respecting walkability', () =>
 test('vitals drift under starvation/low O2, trigger respawn at 0 HP, and refill from missions', () => {
   let v = { hp: 100, hunger: 10, stamina: 50, antivirusCharges: 1 };
   v = applyMissionRewardsToVitals(v, 'cook');
-  assert.equal(v.hunger, 52);
+  assert.equal(v.hunger, 22); // Chef only gets small tasting bonus (+12), must buy cooked meal for full feast
+
+  // Non-kitchen rooms must not grant free hunger refills
+  assert.equal(applyMissionRewardsToVitals({ hp: 100, hunger: 10, stamina: 50, antivirusCharges: 0 }, 'lounge_coffee').hunger, 10);
+  assert.equal(applyMissionRewardsToVitals({ hp: 100, hunger: 10, stamina: 50, antivirusCharges: 0 }, 'hydro_harvest').hunger, 10);
+  assert.equal(applyMissionRewardsToVitals({ hp: 100, hunger: 10, stamina: 50, antivirusCharges: 0 }, 'sort_cargo').hunger, 10);
+  assert.equal(applyMissionRewardsToVitals({ hp: 100, hunger: 10, stamina: 50, antivirusCharges: 0 }, 'sort_cargo').antivirusCharges, 0);
 
   v = applyMissionRewardsToVitals(v, 'craft_antivirus');
   assert.equal(v.antivirusCharges, 4);
@@ -227,10 +236,26 @@ test('zero-start supply chain gates downstream missions until collected and refi
   hz = applyMissionResourceDelta(hz, 'refine_ore', t0 + 1000);
   assert.ok(hz.resources.crystals >= 1);
   assert.ok(hz.resources.engineOil >= 1);
+  assert.ok((hz.resources.spareParts ?? 0) >= 2);
   assert.ok(hz.ammoCount >= 1);
   assert.equal(checkMissionResourceCost(hz, 'recharge_shield', t0 + 1000).ok, true);
   assert.equal(checkMissionResourceCost(hz, 'reactor_boost', t0 + 1000).ok, true);
   assert.equal(checkMissionResourceCost(hz, 'shoot_asteroids', t0 + 1000).ok, true);
+
+  // Hydroponics grows raw rations (+2) without spawning cooked meals
+  hz = applyMissionResourceDelta(hz, 'hydro_harvest', t0 + 1500);
+  assert.equal(hz.resources.rations, 2);
+  assert.equal(hz.resources.cookedMeals ?? 0, 0);
+
+  // Chef turns 1 ration into +3 cookedMeals
+  hz = applyMissionResourceDelta(hz, 'cook', t0 + 1600);
+  assert.equal(hz.resources.rations, 1);
+  assert.equal(hz.resources.cookedMeals, 3);
+
+  // Robotics bay yields +2 spareParts
+  const prevParts = hz.resources.spareParts ?? 0;
+  hz = applyMissionResourceDelta(hz, 'assemble_drone', t0 + 1700);
+  assert.equal(hz.resources.spareParts, prevParts + 2);
 
   // Receive supply ship -> enforces cooldown and unlocks cargo/cook/heal
   hz = applyMissionResourceDelta(hz, 'receive_supply', t0 + 2000);
@@ -245,6 +270,11 @@ test('zero-start supply chain gates downstream missions until collected and refi
   assert.equal(checkMissionResourceCost(hz, 'sort_cargo', t0 + 2000).ok, true);
   assert.equal(checkMissionResourceCost(hz, 'cook', t0 + 2000).ok, true);
   assert.equal(checkMissionResourceCost(hz, 'heal', t0 + 2000).ok, true);
+
+  // Opening cargo crate yields +1 spareParts too
+  const partsBeforeCargo = hz.resources.spareParts ?? 0;
+  hz = applyMissionResourceDelta(hz, 'sort_cargo', t0 + 2100);
+  assert.equal(hz.resources.spareParts, partsBeforeCargo + 1);
 });
 
 import {
@@ -395,4 +425,17 @@ test('smart zombie AI plans BFS route through doorway into corridor when chasing
   assert.ok(Math.hypot(zAfter.x - startX, zAfter.y - startY) > 40);
 });
 
+test('bladder need drains over time, slows player when urgent, and refills in restroom', () => {
+  const init = createInitialVitals();
+  assert.ok(typeof init.bladder === 'number' && init.bladder > 50);
 
+  const afterTick = tickPlayerVitals(init, 90, true, 10);
+  assert.ok((afterTick.vitals.bladder ?? 100) < (init.bladder ?? 100));
+
+  const urgent = { ...init, bladder: 10 };
+  assert.ok(getBladderSpeedMultiplier(urgent) < 1);
+  assert.equal(getBladderSpeedMultiplier(init), 1);
+
+  const relieved = applyMissionRewardsToVitals(urgent, 'sanitize');
+  assert.equal(relieved.bladder, 100);
+});

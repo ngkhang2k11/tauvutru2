@@ -10,13 +10,17 @@ import {
 import { VENTS, findNearestVent, getConnectedVents } from '../shared/vents';
 import { getSleepSpeedMultiplier } from '../shared/dayNight';
 import { getPlayerSpeedMultiplier } from '../shared/enhancements';
-import { HULL_BREACH_WELD_RANGE } from '../shared/shipHazards';
+import { HULL_BREACH_WELD_RANGE, getBladderSpeedMultiplier } from '../shared/shipHazards';
 import { ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
+import { canPlayerUseVent, getMoraleSpeedMultiplier } from '../shared/voyageSystems';
+import { INITIAL_CREDITS, getJobSpeedMul } from '../shared/jobs';
+import { CARRY_RANGE, TREAT_RANGE } from '../shared/rescue';
 import {
   PLAYER_SPEED,
   SHIP_SCALE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type CrewJobId,
   type DeadBody,
   type EmoteId,
   type GamePhase,
@@ -27,6 +31,7 @@ import {
   type RoomId,
   type ShipHazardState,
   type SocialState,
+  type SubRole,
 } from '../shared/types';
 import { ShipRenderer } from './shipRenderer';
 import { sound } from './sound';
@@ -57,6 +62,14 @@ export interface HudSnapshot {
   nearestVentTargets: { id: string; roomId: RoomId }[];
   nearestBreachId: string | null;
   selfIsDead: boolean;
+  selfIsDowned: boolean;
+  selfJob: CrewJobId | undefined;
+  selfCredits: number;
+  nearestDownedId: string | null;
+  nearestDownedName: string | null;
+  nearestDownedRoomId: RoomId | null;
+  nearestDownedCarriers: number;
+  selfCarryingDownedId: string | null;
 }
 
 export interface EngineCallbacks {
@@ -128,6 +141,7 @@ export class ShipGameEngine {
   private nearestSprayTarget: SprayTargetInfo | null = null;
   private socialState: SocialState | null = null;
   private selfRole: PlayerRole = 'crew';
+  private selfSubRole: SubRole = 'normal';
   private fellowImpostorIds = new Set<string>();
   private nearestKillTargetId: string | null = null;
   private nearestKillTargetName: string | null = null;
@@ -298,9 +312,9 @@ export class ShipGameEngine {
         }
       }
 
-      // Allow living impostors to tap directly on a nearby vent
+      // Allow living impostors, underground engineers, and double agents to tap directly on a nearby vent
       if (
-        this.selfRole === 'impostor' &&
+        canPlayerUseVent(this.selfRole, this.selfSubRole) &&
         !this.socialState?.meeting?.active &&
         !this.socialState?.matchEnd
       ) {
@@ -409,8 +423,9 @@ export class ShipGameEngine {
     this.hudDirty = true;
   }
 
-  setRoleInfo(role: PlayerRole, fellowIds: string[]): void {
+  setRoleInfo(role: PlayerRole, fellowIds: string[], subRole: SubRole = 'normal'): void {
     this.selfRole = role;
+    this.selfSubRole = subRole;
     this.fellowImpostorIds = new Set(fellowIds);
     this.hudDirty = true;
   }
@@ -570,6 +585,44 @@ export class ShipGameEngine {
     sound.playEmote();
   }
 
+  applyRescueState(payload: {
+    playerId: string;
+    job?: CrewJobId;
+    credits?: number;
+    isDowned?: boolean;
+    downedAt?: number;
+    carrierIds?: string[];
+    treatmentProgress?: number;
+    x?: number;
+    y?: number;
+    roomId?: RoomId | null;
+  }): void {
+    const p = this.players.get(payload.playerId);
+    if (!p) return;
+    if (payload.job !== undefined) p.job = payload.job;
+    if (payload.credits !== undefined) p.credits = payload.credits;
+    if (payload.isDowned !== undefined) p.isDowned = payload.isDowned;
+    if (payload.downedAt !== undefined) p.downedAt = payload.downedAt;
+    if (payload.carrierIds !== undefined) p.carrierIds = [...payload.carrierIds];
+    if (payload.treatmentProgress !== undefined) p.treatmentProgress = payload.treatmentProgress;
+    if (payload.x !== undefined && payload.y !== undefined) {
+      if (payload.playerId === this.selfId) {
+        p.x = payload.x;
+        p.y = payload.y;
+      } else {
+        const prev = this.remotes.get(payload.playerId);
+        this.remotes.set(payload.playerId, {
+          targetX: payload.x,
+          targetY: payload.y,
+          facing: prev?.facing ?? p.facing,
+          isMoving: false,
+        });
+      }
+    }
+    if (payload.roomId !== undefined) p.roomId = payload.roomId;
+    this.hudDirty = true;
+  }
+
   getPlayersSnapshot(): PlayerState[] {
     return Array.from(this.players.values());
   }
@@ -690,7 +743,7 @@ export class ShipGameEngine {
       this.phase === 'playing' &&
       self &&
       !self.isDead &&
-      this.selfRole === 'impostor' &&
+      canPlayerUseVent(this.selfRole, this.selfSubRole) &&
       !this.socialState?.meeting?.active &&
       !this.socialState?.matchEnd
         ? findNearestVent(self.x, self.y)
@@ -739,7 +792,7 @@ export class ShipGameEngine {
       this.socialState,
       this.fellowImpostorIds,
       this.ventFx,
-      this.selfRole === 'impostor',
+      canPlayerUseVent(this.selfRole, this.selfSubRole),
       this.nearestVentId
     );
 
@@ -752,6 +805,22 @@ export class ShipGameEngine {
         this.lastHudPush = now;
         this.lastHudSig = sig;
         const room = self?.roomId ? ROOMS.find((r) => r.id === self.roomId) : undefined;
+        let nearestDowned: PlayerState | null = null;
+        let carryingId: string | null = null;
+        if (this.phase === 'playing' && self && !self.isDead) {
+          let bestDist = Math.max(CARRY_RANGE, TREAT_RANGE);
+          for (const pl of playerList) {
+            if (!pl.isDowned || pl.isDead || pl.id === self.id) continue;
+            if (pl.carrierIds?.includes(self.id)) {
+              carryingId = pl.id;
+            }
+            const d = Math.hypot(pl.x - self.x, pl.y - self.y);
+            if (d <= bestDist) {
+              bestDist = d;
+              nearestDowned = pl;
+            }
+          }
+        }
         this.cb.onHudUpdate({
           phase: this.phase,
           currentRoomId: self?.roomId ?? null,
@@ -770,6 +839,14 @@ export class ShipGameEngine {
           nearestVentTargets: this.nearestVentTargets,
           nearestBreachId: this.nearestBreachId,
           selfIsDead: Boolean(self?.isDead),
+          selfIsDowned: Boolean(self?.isDowned),
+          selfJob: self?.job,
+          selfCredits: self?.credits ?? INITIAL_CREDITS,
+          nearestDownedId: nearestDowned?.id ?? null,
+          nearestDownedName: nearestDowned?.name ?? null,
+          nearestDownedRoomId: nearestDowned?.roomId ?? null,
+          nearestDownedCarriers: nearestDowned?.carrierIds?.length ?? 0,
+          selfCarryingDownedId: carryingId,
         });
       }
     }
@@ -828,7 +905,7 @@ export class ShipGameEngine {
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       parts.push(
-        `${p.id}:${p.name}:${p.colorId}:${p.isDead ? 'D' : 'A'}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
+        `${p.id}:${p.name}:${p.colorId}:${p.isDead ? 'D' : p.isDowned ? `K${p.carrierIds?.length ?? 0}` : 'A'}:${p.job ?? ''}:${p.credits ?? ''}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
       );
     }
     return parts.join('|');
@@ -838,7 +915,7 @@ export class ShipGameEngine {
     const self = this.players.get(this.selfId);
     if (!self) return;
 
-    if (this.interactionLocked) {
+    if (this.interactionLocked || (self.isDowned && !self.isDead)) {
       self.vx = 0;
       self.vy = 0;
       self.isMoving = false;
@@ -878,7 +955,10 @@ export class ShipGameEngine {
     let vy = 0;
     const speedMul =
       getPlayerSpeedMultiplier(self, this.hazards?.upgrades, Date.now()) *
-      getSleepSpeedMultiplier(self.vitals, this.hazards?.dayClock);
+      getSleepSpeedMultiplier(self.vitals, this.hazards?.dayClock) *
+      getMoraleSpeedMultiplier(self.vitals) *
+      getBladderSpeedMultiplier(self.vitals) *
+      getJobSpeedMul(self.job);
     if (mag > 0.05) {
       const scale = Math.min(1, mag);
       vx = (ix / mag) * PLAYER_SPEED * speedMul * scale;

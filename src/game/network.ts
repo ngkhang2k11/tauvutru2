@@ -1,10 +1,13 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { normalizeRoomCode } from '../shared/physics';
 import type {
+  CampaignRouteKind,
   ChatMessage,
   ClientToServerMessage,
+  CrewJobId,
   CrewSpecialty,
   DefenseKind,
+  DroneKind,
   EmoteId,
   GameMode,
   InventoryItem,
@@ -23,6 +26,7 @@ import type {
   ShipHazardState,
   ShipUpgrades,
   SocialState,
+  SubRole,
 } from '../shared/types';
 import { P2PHostRoom } from './p2pHostRoom';
 
@@ -69,6 +73,7 @@ export interface NetworkCallbacks {
   onSocialState?: (social: SocialState) => void;
   onRoleAssigned?: (payload: {
     role: PlayerRole;
+    subRole?: SubRole;
     fellowImpostorIds: string[];
     killCooldownUntil: number;
     specialty?: CrewSpecialty;
@@ -77,6 +82,18 @@ export interface NetworkCallbacks {
     playerId: string;
     vitals: PlayerVitals;
     respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean };
+  }) => void;
+  onPlayerRescueState?: (payload: {
+    playerId: string;
+    job?: CrewJobId;
+    credits?: number;
+    isDowned?: boolean;
+    downedAt?: number;
+    carrierIds?: string[];
+    treatmentProgress?: number;
+    x?: number;
+    y?: number;
+    roomId?: RoomId | null;
   }) => void;
   onVentTeleported?: (payload: {
     playerId: string;
@@ -813,6 +830,53 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'toggle_sleep', sleeping });
   }
 
+  sendVoyageAction(
+    action: 'stabilize_storm' | 'rescue_sos' | 'claim_planet' | 'strike_boss' | 'boost_morale',
+    bonusScore?: number
+  ): void {
+    this.sendCommand({ type: 'voyage_action', action, bonusScore });
+  }
+
+  sendMerchantTrade(offerId: string): void {
+    this.sendCommand({ type: 'merchant_trade', offerId });
+  }
+
+  sendSelectRoute(route: CampaignRouteKind): void {
+    this.sendCommand({ type: 'select_route', route });
+  }
+
+  sendDroneAction(action: 'build' | 'upgrade', kind: DroneKind): void {
+    this.sendCommand({ type: 'drone_action', action, kind });
+  }
+
+  sendSabotageCctv(): void {
+    this.sendCommand({ type: 'sabotage_cctv' });
+  }
+
+  sendSelectJob(job: CrewJobId): void {
+    this.sendCommand({ type: 'select_job', job });
+  }
+
+  sendBuyFood(itemId: string): void {
+    this.sendCommand({ type: 'buy_food', itemId });
+  }
+
+  sendUseRestroom(): void {
+    this.sendCommand({ type: 'use_restroom' });
+  }
+
+  sendCarryDowned(targetId: string): void {
+    this.sendCommand({ type: 'carry_downed', targetId });
+  }
+
+  sendDropDowned(targetId?: string): void {
+    this.sendCommand({ type: 'drop_downed', targetId });
+  }
+
+  sendTreatDowned(targetId: string): void {
+    this.sendCommand({ type: 'treat_downed', targetId });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -937,6 +1001,7 @@ export class ShipNetworkClient {
       case 'role_assigned':
         this.cb.onRoleAssigned?.({
           role: msg.role,
+          subRole: msg.subRole,
           fellowImpostorIds: msg.fellowImpostorIds,
           killCooldownUntil: msg.killCooldownUntil,
           specialty: msg.specialty,
@@ -955,6 +1020,21 @@ export class ShipNetworkClient {
         this.cb.onPlayerInventory?.({
           playerId: msg.playerId,
           inventory: msg.inventory,
+        });
+        break;
+
+      case 'player_rescue_state':
+        this.cb.onPlayerRescueState?.({
+          playerId: msg.playerId,
+          job: msg.job,
+          credits: msg.credits,
+          isDowned: msg.isDowned,
+          downedAt: msg.downedAt,
+          carrierIds: msg.carrierIds,
+          treatmentProgress: msg.treatmentProgress,
+          x: msg.x,
+          y: msg.y,
+          roomId: msg.roomId,
         });
         break;
 

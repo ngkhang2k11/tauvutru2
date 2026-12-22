@@ -537,6 +537,24 @@ const BASE_ROOMS: RoomDef[] = [
     waypointY: 4115,
     sector: 'south',
   },
+  // --- 31st ROOM: CAREER / JOB ASSIGNMENT HALL (1 door North -> south_corridor) ---
+  {
+    id: 'career_hall',
+    name: 'Phòng Phân công Nghề',
+    shortName: 'Phân công',
+    role: 'Chọn hoặc đổi nghề nghiệp (Bác sĩ, Thợ điện, Phi công trưởng, Phá thiên thạch, Radar, Tuần tra...)',
+    x: 1860,
+    y: 4360,
+    w: 580,
+    h: 420,
+    floorBase: '#1d2738',
+    floorAccent: '#27364f',
+    wallTrim: '#38bdf8',
+    labelColor: '#bae6fd',
+    waypointX: 2150,
+    waypointY: 4495,
+    sector: 'south',
+  },
 ];
 
 const BASE_CORRIDORS: CorridorDef[] = [
@@ -553,7 +571,7 @@ const BASE_CORRIDORS: CorridorDef[] = [
 
 // STRICT DOORWAY LAYOUT:
 // - Phòng khách (lounge): 4 doorways (North, South, West, East)
-// - All other 29 rooms: EXACTLY 1 doorway each
+// - All other 30 rooms: EXACTLY 1 doorway each
 const BASE_DOORWAYS: DoorwayDef[] = [
   // Stern (3 rooms -> 1 door each)
   { id: 'door_aux1_e', roomId: 'aux_engine_1', x: 820, y: 400, w: 140, h: 120, orientation: 'h' },
@@ -605,9 +623,11 @@ const BASE_DOORWAYS: DoorwayDef[] = [
   { id: 'door_archive_n', roomId: 'navigation_archive', x: 2770, y: 3680, w: 120, h: 120, orientation: 'v' },
   { id: 'door_water_w', roomId: 'water_plant', x: 3340, y: 3560, w: 140, h: 120, orientation: 'h' },
   { id: 'door_shuttle_w', roomId: 'shuttle_bay', x: 3340, y: 4000, w: 140, h: 120, orientation: 'h' },
+  // 31st room door (1 door North -> south_corridor)
+  { id: 'door_career_n', roomId: 'career_hall', x: 2090, y: 4260, w: 120, h: 120, orientation: 'v' },
 ];
 
-// Detailed furniture & stations inside all 30 rooms.
+// Detailed furniture & stations inside all 31 rooms.
 // Every single doorway has generous clear walking lanes!
 const BASE_PROPS: ShipProp[] = [
   // Động cơ phụ 1
@@ -809,6 +829,13 @@ const BASE_PROPS: ShipProp[] = [
   { id: 'p_sht_c1', kind: 'cargo_crate', x: 3540, y: 3965, w: 92, h: 62, solid: true },
   { id: 'p_sht_c2', kind: 'cargo_crate', x: 3540, y: 4185, w: 92, h: 62, solid: true },
   { id: 'p_sht_d1', kind: 'armory_desk', x: 3695, y: 3965, w: 110, h: 56, solid: true },
+
+  // Phòng Phân công Nghề
+  { id: 'p_car_holo', kind: 'holo_table', x: 2080, y: 4545, w: 140, h: 86, solid: true, label: 'Bảng nghề' },
+  { id: 'p_car_m1', kind: 'map_console', x: 1900, y: 4405, w: 125, h: 48, solid: true },
+  { id: 'p_car_l1', kind: 'locker_bank', x: 2275, y: 4405, w: 125, h: 48, solid: true },
+  { id: 'p_car_d1', kind: 'armory_desk', x: 1900, y: 4680, w: 130, h: 52, solid: true },
+  { id: 'p_car_d2', kind: 'armory_desk', x: 2270, y: 4680, w: 130, h: 52, solid: true },
 ];
 
 // Sleek horizontal Cruiser K-8 room rearrangement (preserves every room's exact interior & doorway side)
@@ -844,6 +871,7 @@ const NEW_ROOM_ORIGINS: Record<RoomId, { x: number; y: number; sector?: RoomDef[
   turret: { x: 4300, y: 1660, sector: 'mid' },
 
   // South Outer Deck (door North -> south_corridor / door West -> mid_east_spine)
+  career_hall: { x: 1580, y: 2360, sector: 'south' },
   navigation_archive: { x: 2630, y: 2360, sector: 'south' },
   supply_dock: { x: 3550, y: 2360, sector: 'south' },
   ore_refinery: { x: 3550, y: 2780, sector: 'south' },

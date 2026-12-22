@@ -1,4 +1,5 @@
 import { createInitialDayClock } from './dayNight';
+import { createInitialVoyageState } from './voyageSystems';
 import { findShipPath } from './pathfinding';
 import { getRoomAtPoint, isPositionClear, moveWithCollision } from './physics';
 import { ROOMS } from './shipLayout';
@@ -171,6 +172,11 @@ function scaleZombieForVariant(
   };
 }
 
+export const COOKED_MEALS_PER_BATCH = 3;
+export const SPARE_PARTS_FROM_REFINE = 2;
+export const SPARE_PARTS_FROM_ROBOTICS = 2;
+export const SPARE_PARTS_FROM_CARGO = 1;
+
 export function createInitialResources(): ShipResources {
   return {
     rawOre: 0,
@@ -179,7 +185,25 @@ export function createInitialResources(): ShipResources {
     supplyCrates: 0,
     rations: 0,
     medkits: 0,
+    cookedMeals: 0,
+    spareParts: 0,
   };
+}
+
+export const INITIAL_BLADDER = 92;
+export const BLADDER_DRAIN_MOVE_PER_SEC = 0.42;
+export const BLADDER_DRAIN_IDLE_PER_SEC = 0.28;
+export const BLADDER_URGENT_THRESHOLD = 20;
+
+export function getBladderValue(vitals?: PlayerVitals | null): number {
+  return vitals?.bladder ?? 100;
+}
+
+export function getBladderSpeedMultiplier(vitals?: PlayerVitals | null): number {
+  const b = getBladderValue(vitals);
+  if (b <= 15) return 0.84;
+  if (b <= 30) return 0.92;
+  return 1;
 }
 
 export function createInitialVitals(): PlayerVitals {
@@ -188,6 +212,8 @@ export function createInitialVitals(): PlayerVitals {
     hunger: 92,
     stamina: 100,
     antivirusCharges: INITIAL_ANTIVIRUS_CHARGES,
+    morale: 85,
+    bladder: INITIAL_BLADDER,
   };
 }
 
@@ -241,13 +267,19 @@ export function createInitialHazards(
     pings: [],
     hullBreaches: [],
     dayClock: createInitialDayClock(),
+    voyage: createInitialVoyageState(now),
     ...(settings ? { settings } : {}),
   };
 }
 
 /** Ensures resources object always exists even when upgrading older snapshots. */
 export function getShipResources(state: ShipHazardState): ShipResources {
-  return state.resources ?? createInitialResources();
+  const base = state.resources ?? createInitialResources();
+  return {
+    ...base,
+    cookedMeals: base.cookedMeals ?? 0,
+    spareParts: base.spareParts ?? 0,
+  };
 }
 
 /**
@@ -383,6 +415,7 @@ export function applyMissionResourceDelta(
       res.rawOre = clampR(res.rawOre - 1);
       res.crystals = clampR(res.crystals + 2);
       res.engineOil = clampR(res.engineOil + 2);
+      res.spareParts = clampR((res.spareParts ?? 0) + SPARE_PARTS_FROM_REFINE);
       ammoCount = clampR(ammoCount + 6);
       break;
     case 'receive_supply':
@@ -392,7 +425,7 @@ export function applyMissionResourceDelta(
       supplyShipReadyAt = now + SUPPLY_SHIP_COOLDOWN_MS;
       break;
     case 'hydro_harvest':
-      res.rations = clampR(res.rations + 1);
+      res.rations = clampR(res.rations + 2);
       break;
     case 'recharge_shield':
     case 'craft_antivirus':
@@ -424,10 +457,12 @@ export function applyMissionResourceDelta(
       res.supplyCrates = clampR(res.supplyCrates - 1);
       res.rations = clampR(res.rations + 1);
       res.medkits = clampR(res.medkits + 1);
+      res.spareParts = clampR((res.spareParts ?? 0) + SPARE_PARTS_FROM_CARGO);
       ammoCount = clampR(ammoCount + 8);
       break;
     case 'cook':
       res.rations = clampR(res.rations - 1);
+      res.cookedMeals = clampR((res.cookedMeals ?? 0) + COOKED_MEALS_PER_BATCH);
       break;
     case 'heal':
       res.medkits = clampR(res.medkits - 1);
@@ -437,6 +472,7 @@ export function applyMissionResourceDelta(
       break;
     case 'assemble_drone':
       res.supplyCrates = clampR(res.supplyCrates + 1);
+      res.spareParts = clampR((res.spareParts ?? 0) + SPARE_PARTS_FROM_ROBOTICS);
       ammoCount = clampR(ammoCount + 3);
       break;
     case 'shuttle_prep':
@@ -1576,22 +1612,31 @@ export function tickPlayerVitals(
 ): { vitals: PlayerVitals; needsRespawn: boolean } {
   const clamp = (v: number) => Math.max(0, Math.min(100, v));
   const hungerDrain = (isMoving ? 0.52 : 0.34) * dtSec;
-  const staminaDelta = (isMoving ? -0.65 : 1.8) * dtSec;
+  const bladderDrain = (isMoving ? BLADDER_DRAIN_MOVE_PER_SEC : BLADDER_DRAIN_IDLE_PER_SEC) * dtSec;
+  const bladder = clamp((vitals.bladder ?? INITIAL_BLADDER) - bladderDrain);
+  const staminaDelta = (isMoving ? -0.65 : 1.8) * dtSec - (bladder <= 15 ? 0.4 * dtSec : 0);
 
   const hunger = clamp(vitals.hunger - hungerDrain);
   const stamina = clamp(vitals.stamina + staminaDelta);
   let hp = vitals.hp;
+  let morale = vitals.morale;
 
   // Starvation or dangerously low ship oxygen slowly drains HP
   if (hunger <= 0) {
     hp -= 1.8 * dtSec;
   }
+  if (bladder <= 15 && typeof morale === 'number') {
+    morale = clamp(morale - 0.25 * dtSec);
+  }
+  if (bladder <= 0) {
+    hp -= 0.5 * dtSec;
+  }
   if (oxygenLevel < 25) {
     hp -= 2.2 * dtSec;
   } else if (oxygenLevel < 45) {
     hp -= 0.7 * dtSec;
-  } else if (hunger >= 60 && stamina >= 40 && hp < 100) {
-    // Gentle passive recovery when well-fed & breathing clean air
+  } else if (hunger >= 60 && stamina >= 40 && bladder >= 20 && hp < 100) {
+    // Gentle passive recovery when well-fed, comfortable & breathing clean air
     hp += 0.35 * dtSec;
   }
 
@@ -1603,6 +1648,7 @@ export function tickPlayerVitals(
         hp: 75,
         hunger: 65,
         stamina: 75,
+        bladder: 85,
         antivirusCharges: vitals.antivirusCharges,
       },
     };
@@ -1615,6 +1661,8 @@ export function tickPlayerVitals(
       hp: Math.round(hp * 10) / 10,
       hunger: Math.round(hunger * 10) / 10,
       stamina: Math.round(stamina * 10) / 10,
+      bladder: Math.round(bladder * 10) / 10,
+      ...(typeof morale === 'number' ? { morale: Math.round(morale * 10) / 10 } : {}),
       antivirusCharges: vitals.antivirusCharges,
     },
   };
@@ -1628,12 +1676,13 @@ export function applyMissionRewardsToVitals(
   const clamp = (v: number) => Math.max(0, Math.min(100, v));
   const clampSpray = (v: number) => Math.max(0, Math.min(MAX_ANTIVIRUS_CHARGES, v));
   let { hp, hunger, stamina, antivirusCharges } = vitals;
+  let bladder = vitals.bladder ?? INITIAL_BLADDER;
 
   switch (missionType) {
     case 'cook':
-      hunger = clamp(hunger + 42);
-      hp = clamp(hp + 15);
-      stamina = clamp(stamina + 15);
+      // Chef earns a small tasting boost; actual meals are added to Canteen stock (cookedMeals)
+      hunger = clamp(hunger + 12);
+      stamina = clamp(stamina + 10);
       break;
     case 'heal':
       hp = clamp(hp + 45);
@@ -1646,14 +1695,15 @@ export function applyMissionRewardsToVitals(
     case 'sanitize':
       hp = clamp(hp + 15);
       stamina = clamp(stamina + 10);
+      bladder = 100;
       break;
     case 'rest_briefing':
       stamina = clamp(stamina + 45);
       hp = clamp(hp + 20);
       break;
     case 'lounge_coffee':
-      stamina = clamp(stamina + 35);
-      hunger = clamp(hunger + 18);
+      // Resting in lounge restores stamina/morale only — no free food out of thin air!
+      stamina = clamp(stamina + 25);
       break;
     case 'power_balance':
       stamina = clamp(stamina + 10);
@@ -1662,11 +1712,11 @@ export function applyMissionRewardsToVitals(
       antivirusCharges = clampSpray(antivirusCharges + 3);
       break;
     case 'sort_cargo':
-      hunger = clamp(hunger + 20);
-      antivirusCharges = clampSpray(antivirusCharges + 1);
+      // Unpacked items go directly into shared ship stock
+      stamina = clamp(stamina + 5);
       break;
     case 'hydro_harvest':
-      hunger = clamp(hunger + 32);
+      // Raw veggies go into rations stockpile for the Chef to cook into meals
       hp = clamp(hp + 10);
       break;
     case 'gym_workout':
@@ -1677,5 +1727,5 @@ export function applyMissionRewardsToVitals(
       break;
   }
 
-  return { ...vitals, hp, hunger, stamina, antivirusCharges };
+  return { ...vitals, hp, hunger, stamina, bladder, antivirusCharges };
 }

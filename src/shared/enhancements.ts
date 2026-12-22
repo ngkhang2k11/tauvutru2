@@ -50,7 +50,7 @@ export function sanitizeRoomSettings(
       ? raw.difficulty
       : base.difficulty;
   return {
-    targetCrewCount: Number.isFinite(crew) ? Math.max(6, Math.min(16, Math.round(crew))) : base.targetCrewCount,
+    targetCrewCount: Number.isFinite(crew) ? Math.max(6, Math.min(32, Math.round(crew))) : base.targetCrewCount,
     zombieSpeedMul: Number.isFinite(zSpeed) ? Math.max(0.7, Math.min(1.5, Math.round(zSpeed * 20) / 20)) : base.zombieSpeedMul,
     zombiePrepSec: Number.isFinite(prep) ? Math.max(60, Math.min(240, Math.round(prep / 30) * 30)) : base.zombiePrepSec,
     faultsPerRound: Number.isFinite(faults) ? Math.max(3, Math.min(8, Math.round(faults))) : base.faultsPerRound,

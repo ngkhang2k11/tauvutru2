@@ -3,11 +3,16 @@ import {
   AlertTriangle,
   Backpack,
   BookOpen,
+  Briefcase,
   Camera,
   Check,
+  Coins,
+  Compass,
+  HeartPulse,
   Copy,
   DoorClosed,
   Lock,
+  VideoOff,
   LogIn,
   LogOut,
   Map as MapIcon,
@@ -24,6 +29,7 @@ import {
   Sun,
   Sunset,
   Users,
+  UtensilsCrossed,
   Volume2,
   VolumeX,
   Wrench,
@@ -43,14 +49,30 @@ import {
 } from '../shared/dayNight';
 import { CREW_SPECIALTY_META } from '../shared/enhancements';
 import { INVENTORY_MAX_SLOTS, ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
+import {
+  INITIAL_CREDITS,
+  canJobDoMission,
+  canJobRepair,
+  canJobTreatDowned,
+  canJobWeldBreach,
+  getJobMeta,
+} from '../shared/jobs';
 import { FAULT_TYPE_META } from '../shared/repairs';
+import { BLADDER_URGENT_THRESHOLD, getBladderValue } from '../shared/shipHazards';
 import { getRoomById } from '../shared/shipLayout';
+import {
+  SUB_ROLE_META,
+  canPlayerUseVent,
+  canSabotageCctv,
+  getMoraleValue,
+} from '../shared/voyageSystems';
 import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
   SUIT_COLORS,
   type ActiveRepairTask,
   type ChatMessage,
+  type CrewJobId,
   type CrewSpecialty,
   type DeadBody,
   type EmoteId,
@@ -64,6 +86,7 @@ import {
   type RoomMissionDef,
   type ShipHazardState,
   type SocialState,
+  type SubRole,
 } from '../shared/types';
 import { RepairAlertBoard } from './RepairAlertBoard';
 
@@ -123,6 +146,23 @@ interface GameHudProps {
   onWeldBreach?: (breachId: string) => void;
   onOpenHelmFlight?: () => void;
   onToggleSleep?: () => void;
+  selfSubRole?: SubRole;
+  onOpenVoyage?: () => void;
+  onSabotageCctv?: () => void;
+  selfJob?: CrewJobId;
+  selfCredits?: number;
+  selfIsDowned?: boolean;
+  nearestDownedId?: string | null;
+  nearestDownedName?: string | null;
+  nearestDownedRoomId?: RoomId | null;
+  nearestDownedCarriers?: number;
+  selfCarryingDownedId?: string | null;
+  onOpenJobHall?: () => void;
+  onOpenDiningShop?: () => void;
+  onUseRestroom?: () => void;
+  onCarryDowned?: (targetId: string) => void;
+  onDropDowned?: (targetId?: string) => void;
+  onTreatDowned?: (targetId: string) => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -183,6 +223,23 @@ export function GameHud({
   onWeldBreach,
   onOpenHelmFlight,
   onToggleSleep,
+  selfSubRole = 'normal',
+  onOpenVoyage,
+  onSabotageCctv,
+  selfJob,
+  selfCredits = INITIAL_CREDITS,
+  selfIsDowned = false,
+  nearestDownedId = null,
+  nearestDownedName = null,
+  nearestDownedRoomId = null,
+  nearestDownedCarriers = 0,
+  selfCarryingDownedId = null,
+  onOpenJobHall,
+  onOpenDiningShop,
+  onUseRestroom,
+  onCarryDowned,
+  onDropDowned,
+  onTreatDowned,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
@@ -190,13 +247,24 @@ export function GameHud({
   const [copied, setCopied] = useState(false);
 
   const isImpostor = role === 'impostor' && gameMode === 'classic';
+  const canVent = canPlayerUseVent(role, selfSubRole) && (gameMode === 'classic' || isImpostor);
+  const cctvSabCheck = canSabotageCctv(role, selfSubRole, Boolean(hazards?.powerOutage), hazards?.voyage, nowMs);
+  const hasVoyageAlert = Boolean(
+    (hazards?.voyage?.activeEvent && !hazards.voyage.activeEvent.resolved && nowMs < hazards.voyage.activeEvent.expiresAt) ||
+      hazards?.voyage?.campaign?.bossActive ||
+      hazards?.voyage?.campaign?.planetStopAvailable
+  );
+  const moraleVal = getMoraleValue(selfVitals);
+  const bladderVal = getBladderValue(selfVitals);
   const selfPlayer = players.find((p) => p.id === selfId);
   const activeCombo =
     selfPlayer && (selfPlayer.missionCombo ?? 0) >= 2 && (selfPlayer.comboExpiresAt ?? 0) > nowMs
       ? selfPlayer.missionCombo ?? 0
       : 0;
   const effectiveSpecialty = selfSpecialty ?? selfPlayer?.specialty ?? null;
-  const isMedic = effectiveSpecialty === 'medic' && !isImpostor;
+  const effectiveJob = selfJob ?? selfPlayer?.job;
+  const selfJobMeta = getJobMeta(effectiveJob);
+  const isMedic = (effectiveSpecialty === 'medic' || effectiveJob === 'doctor') && !isImpostor;
   const equippedWeapon = getBestAntiZombieWeapon(inventory);
   const hasWeaponOrSpray = Boolean(equippedWeapon) || (selfVitals?.antivirusCharges ?? 0) > 0;
   const zombiePrepActive =
@@ -301,6 +369,14 @@ export function GameHud({
                 title={CREW_SPECIALTY_META[effectiveSpecialty].desc}
               >
                 {CREW_SPECIALTY_META[effectiveSpecialty].name}
+              </span>
+            )}
+            {selfSubRole !== 'normal' && !isImpostor && gameMode === 'classic' && (
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${SUB_ROLE_META[selfSubRole].badgeClass}`}
+                title={SUB_ROLE_META[selfSubRole].desc}
+              >
+                {SUB_ROLE_META[selfSubRole].name}
               </span>
             )}
             {activeCombo >= 2 && (
@@ -540,13 +616,15 @@ export function GameHud({
               <div
                 data-testid="resource-strip"
                 className="hud-surface pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-lg border border-slate-600/45 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg font-mono-num"
-                title="Kho nguyên liệu toàn tàu (bắt đầu từ 0, thu thập từ thiên thạch & tàu tiếp tế)"
+                title="Kho tự cung tự cấp toàn tàu (bắt đầu từ 0, sản xuất & tiêu thụ theo chuỗi nghề)"
               >
                 <span className="text-orange-300">Quặng {hazards.resources.rawOre}</span>
                 <span className="text-cyan-300">TT {hazards.resources.crystals}</span>
                 <span className="text-amber-300">Dầu {hazards.resources.engineOil}</span>
                 <span className="text-sky-300">Hàng {hazards.resources.supplyCrates}</span>
+                <span className="text-teal-300">LK {hazards.resources.spareParts ?? 0}</span>
                 <span className="text-lime-300">Lương {hazards.resources.rations}</span>
+                <span className="text-yellow-300">Suất {hazards.resources.cookedMeals ?? 0}</span>
                 <span className="text-rose-300">Y tế {hazards.resources.medkits}</span>
                 <span className="text-slate-100">Đạn {hazards.ammoCount}</span>
               </div>
@@ -601,6 +679,59 @@ export function GameHud({
         {/* Top-Right: Minimap (tablet/desktop) + Compact Controls */}
         <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-2">
           <div className="flex items-center gap-1 sm:gap-1.5">
+            <div
+              data-testid="wallet-credits-badge"
+              title="Tiền lương hiện có (làm việc, sửa chữa, chữa bệnh để kiếm tiền; mua đồ ăn tại Phòng ăn)"
+              className="hud-surface flex h-10 items-center gap-1 rounded-lg border border-amber-400/40 px-2 text-xs font-bold text-amber-200 font-mono-num"
+            >
+              <Coins className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+              <span>{selfCredits}</span>
+            </div>
+
+            {onOpenJobHall && (
+              <button
+                type="button"
+                data-testid="open-job-hall-btn"
+                onClick={onOpenJobHall}
+                aria-label="Chọn hoặc đổi nghề nghiệp"
+                title={selfJobMeta ? `Nghề hiện tại: ${selfJobMeta.name} [J]` : 'Phòng Phân công Nghề [J]'}
+                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+              >
+                {selfJobMeta ? (
+                  <span className="text-sm leading-none">{selfJobMeta.icon}</span>
+                ) : (
+                  <Briefcase className="h-4 w-4" />
+                )}
+                <span className="hidden sm:inline">{selfJobMeta ? selfJobMeta.shortName : 'Nghề'}</span>
+                <span className="hidden text-[10px] text-slate-400 sm:inline">[J]</span>
+              </button>
+            )}
+
+            {onOpenVoyage && (
+              <button
+                type="button"
+                data-testid="open-voyage-btn"
+                onClick={onOpenVoyage}
+                aria-label="Mở trung tâm Hành trình & Robot"
+                title="Hành trình, Sự kiện & Robot [Y]"
+                className={`hud-surface relative flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-cyan-400 hover:text-white ${
+                  hasVoyageAlert ? 'border-amber-400/80 text-amber-200' : 'text-cyan-200'
+                }`}
+              >
+                <Compass className="h-4 w-4" />
+                <span className="hidden sm:inline">Hành trình</span>
+                {(hazards?.voyage?.rescuedCount ?? 0) > 0 && (
+                  <span className="font-mono-num rounded bg-emerald-500/25 px-1 text-[10px] text-emerald-200">
+                    +{hazards?.voyage?.rescuedCount}
+                  </span>
+                )}
+                <span className="hidden text-[10px] text-slate-400 sm:inline">[Y]</span>
+                {hasVoyageAlert && (
+                  <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+                )}
+              </button>
+            )}
+
             {onOpenCctv && (
               <button
                 type="button"
@@ -787,8 +918,16 @@ export function GameHud({
                         {p.isDead && <Skull className="h-3 w-3 shrink-0 text-sky-300" />}
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
-                        {p.isDead ? 'Đã bị loại' : rm ? rm.name : 'Hành lang'}
-                        {!p.isDead && p.specialty && gameMode === 'classic'
+                        {p.isDead
+                          ? 'Đã bị loại'
+                          : p.isDowned
+                          ? `🆘 Kiệt sức (${p.carrierIds?.length ?? 0}/2 khiêng)`
+                          : rm
+                          ? rm.name
+                          : 'Hành lang'}
+                        {!p.isDead && p.job && getJobMeta(p.job)
+                          ? ` · ${getJobMeta(p.job)!.icon} ${getJobMeta(p.job)!.shortName}`
+                          : !p.isDead && p.specialty && gameMode === 'classic'
                           ? ` · ${CREW_SPECIALTY_META[p.specialty].name}`
                           : ''}
                       </div>
@@ -898,6 +1037,34 @@ export function GameHud({
               </div>
               <span className="font-mono-num w-7 text-right">{Math.round(selfVitals.stamina)}</span>
             </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-8 text-fuchsia-300">TT</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-all ${moraleVal < 35 ? 'bg-rose-400' : moraleVal >= 80 ? 'bg-emerald-400' : 'bg-fuchsia-400'}`}
+                  style={{ width: `${Math.round(moraleVal)}%` }}
+                />
+              </div>
+              <span className="font-mono-num w-7 text-right">{Math.round(moraleVal)}</span>
+            </div>
+            <div
+              className={`flex items-center gap-1.5 ${bladderVal <= BLADDER_URGENT_THRESHOLD ? 'animate-pulse' : ''}`}
+              title="Chỉ số cần đi vệ sinh — vào Phòng Vệ sinh nhấn [N] để giải quyết"
+            >
+              <span className={`w-8 ${bladderVal <= 15 ? 'text-rose-300' : bladderVal <= 35 ? 'text-amber-300' : 'text-cyan-300'}`}>WC</span>
+              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-all ${bladderVal <= 15 ? 'bg-rose-400' : bladderVal <= 35 ? 'bg-amber-400' : 'bg-cyan-400'}`}
+                  style={{ width: `${Math.round(bladderVal)}%` }}
+                />
+              </div>
+              <span className="font-mono-num w-7 text-right">{Math.round(bladderVal)}</span>
+            </div>
+            {bladderVal <= BLADDER_URGENT_THRESHOLD && (
+              <div className="rounded bg-rose-500/20 px-1.5 py-0.5 text-center text-[9px] font-bold text-rose-200 animate-pulse">
+                🚻 Cần đi vệ sinh ngay!
+              </div>
+            )}
             <div className="mt-0.5 flex items-center justify-between border-t border-slate-700/60 pt-1 text-[10px]">
               <span className="text-emerald-300">O₂ {Math.round(hazards?.oxygenLevel ?? 0)}%</span>
               <span data-testid="antivirus-count" className="font-mono-num text-lime-300">
@@ -918,6 +1085,10 @@ export function GameHud({
             <span className="font-mono-num text-rose-300">❤{Math.round(selfVitals.hp)}</span>
             <span className="font-mono-num text-amber-300">🍚{Math.round(selfVitals.hunger)}</span>
             <span className="font-mono-num text-sky-300">⚡{Math.round(selfVitals.stamina)}</span>
+            <span className="font-mono-num text-fuchsia-300">☺{Math.round(moraleVal)}</span>
+            <span className={`font-mono-num ${bladderVal <= BLADDER_URGENT_THRESHOLD ? 'text-rose-300 animate-pulse' : 'text-cyan-300'}`}>
+              🚻{Math.round(bladderVal)}
+            </span>
             <span className="font-mono-num text-emerald-300">O₂{Math.round(hazards?.oxygenLevel ?? 0)}%</span>
             <span className="font-mono-num text-lime-300">☣{selfVitals.antivirusCharges}</span>
           </div>
@@ -932,30 +1103,75 @@ export function GameHud({
             </div>
           )}
 
-          {!selfIsDead && nearestRepairTask && (
+          {!selfIsDead && nearestRepairTask && (() => {
+            const repairCheck = canJobRepair(effectiveJob, nearestRepairTask.roomId);
+            return (
+              <button
+                type="button"
+                data-testid="open-repair-btn"
+                onClick={() => onOpenRepair(nearestRepairTask.stationId)}
+                title={repairCheck.reason}
+                className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                  repairCheck.ok
+                    ? 'border-amber-300 bg-amber-400 text-slate-950 shadow-[0_8px_24px_rgba(245,158,11,0.45)] hover:bg-amber-300'
+                    : 'border-slate-500/70 bg-slate-800/90 text-slate-300 hover:bg-slate-700/90'
+                }`}
+              >
+                {repairCheck.ok ? <Wrench className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-amber-300" />}
+                <span className="truncate">
+                  {repairCheck.ok
+                    ? `Sửa: ${FAULT_TYPE_META[nearestRepairTask.type].shortName} [E]`
+                    : `Cần ${repairCheck.requiredLabel} để sửa`}
+                </span>
+              </button>
+            );
+          })()}
+          {!selfIsDead && nearestMission && !(nearestMission.id === 'mis_dining_cook' && currentRoomId === 'dining' && onOpenDiningShop && effectiveJob !== 'chef') && (() => {
+            const missionCheck = canJobDoMission(effectiveJob, nearestMission.roomId);
+            return (
+              <button
+                type="button"
+                data-testid="open-mission-btn"
+                onClick={() => onOpenMission(nearestMission.id)}
+                title={missionCheck.reason}
+                className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                  missionCheck.ok
+                    ? 'border-teal-200 bg-teal-400 text-teal-950 shadow-[0_8px_24px_rgba(45,212,191,0.4)] hover:bg-teal-300'
+                    : 'border-slate-500/70 bg-slate-800/90 text-slate-300 hover:bg-slate-700/90'
+                }`}
+              >
+                {missionCheck.ok ? <Sparkles className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-teal-300" />}
+                <span className="truncate">
+                  {missionCheck.ok
+                    ? `${nearestMission.shortName} [F]`
+                    : `Cần ${missionCheck.requiredJob?.shortName ?? 'đúng nghề'}: ${nearestMission.shortName}`}
+                </span>
+              </button>
+            );
+          })()}
+          {!selfIsDead && !selfIsDowned && currentRoomId === 'dining' && onOpenDiningShop && (
             <button
               type="button"
-              data-testid="open-repair-btn"
-              onClick={() => onOpenRepair(nearestRepairTask.stationId)}
-              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-400 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-[0_8px_24px_rgba(245,158,11,0.45)] transition-transform hover:bg-amber-300 active:scale-95"
+              data-testid="open-dining-shop-btn"
+              onClick={onOpenDiningShop}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-amber-400 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-[0_8px_24px_rgba(245,158,11,0.4)] transition-transform hover:bg-amber-300 active:scale-95"
             >
-              <Wrench className="h-4 w-4 shrink-0" />
-              <span className="truncate">
-                Sửa: {FAULT_TYPE_META[nearestRepairTask.type].shortName} [E]
-              </span>
+              <UtensilsCrossed className="h-4 w-4 shrink-0" />
+              <span>{effectiveJob === 'chef' ? 'Căng tin & Nấu bếp [F]' : 'Mua đồ ăn [F]'}</span>
             </button>
           )}
-          {!selfIsDead && nearestMission && (
+          {!selfIsDead && !selfIsDowned && currentRoomId === 'restroom' && onUseRestroom && (
             <button
               type="button"
-              data-testid="open-mission-btn"
-              onClick={() => onOpenMission(nearestMission.id)}
-              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-teal-200 bg-teal-400 px-4 py-2 text-sm font-extrabold text-teal-950 shadow-[0_8px_24px_rgba(45,212,191,0.4)] transition-transform hover:bg-teal-300 active:scale-95"
+              data-testid="use-restroom-btn"
+              onClick={onUseRestroom}
+              className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                bladderVal <= BLADDER_URGENT_THRESHOLD
+                  ? 'border-rose-200 bg-cyan-400 text-slate-950 animate-pulse hover:bg-cyan-300'
+                  : 'border-cyan-200 bg-cyan-500 text-slate-950 hover:bg-cyan-400'
+              }`}
             >
-              <Sparkles className="h-4 w-4 shrink-0" />
-              <span className="truncate">
-                {nearestMission.shortName} [F]
-              </span>
+              <span>🚻 Đi vệ sinh [N]</span>
             </button>
           )}
           {!selfIsDead && nearestSprayTarget && onSprayAntivirus && (
@@ -980,17 +1196,25 @@ export function GameHud({
             </button>
           )}
 
-          {!selfIsDead && nearestBreachId && onWeldBreach && (
-            <button
-              type="button"
-              data-testid="weld-breach-btn"
-              onClick={() => onWeldBreach(nearestBreachId)}
-              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.55)] transition-transform hover:bg-rose-500 active:scale-95 animate-pulse"
-            >
-              <Wrench className="h-4 w-4 shrink-0" />
-              <span>Hàn vết nứt vỏ tàu [H]</span>
-            </button>
-          )}
+          {!selfIsDead && nearestBreachId && onWeldBreach && (() => {
+            const weldCheck = canJobWeldBreach(effectiveJob);
+            return (
+              <button
+                type="button"
+                data-testid="weld-breach-btn"
+                onClick={() => onWeldBreach(nearestBreachId)}
+                title={weldCheck.reason}
+                className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                  weldCheck.ok
+                    ? 'border-amber-200 bg-rose-600 text-white shadow-[0_8px_24px_rgba(225,29,72,0.55)] hover:bg-rose-500 animate-pulse'
+                    : 'border-slate-500/70 bg-slate-800/90 text-slate-300 hover:bg-slate-700/90'
+                }`}
+              >
+                {weldCheck.ok ? <Wrench className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-rose-300" />}
+                <span>{weldCheck.ok ? 'Hàn vết nứt vỏ tàu [H]' : `Cần ${weldCheck.requiredLabel} để hàn`}</span>
+              </button>
+            );
+          })()}
 
           {!selfIsDead && currentRoomId === 'helm' && onOpenHelmFlight && (
             <button
@@ -1001,6 +1225,81 @@ export function GameHud({
             >
               <Navigation className="h-4 w-4 shrink-0" />
               <span>Chế độ lái tàu [P]</span>
+            </button>
+          )}
+
+          {selfIsDowned && !selfIsDead && (
+            <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-rose-400/80 bg-rose-950/95 px-4 py-2.5 text-xs font-bold text-rose-100 shadow-lg animate-pulse sm:text-sm">
+              <HeartPulse className="h-4 w-4 shrink-0 text-rose-300" />
+              <span>
+                {selfPlayer?.roomId === 'medbay'
+                  ? 'Đang ở Phòng Y tế — chờ đồng đội/AI chữa trị!'
+                  : `Bạn đang kiệt sức! Chờ 2 người/AI khiêng về Phòng Y tế (${selfPlayer?.carrierIds?.length ?? 0}/2)`}
+              </span>
+            </div>
+          )}
+
+          {!selfIsDead && !selfIsDowned && nearestDownedId && nearestDownedRoomId === 'medbay' && onTreatDowned && (() => {
+            const docCheck = canJobTreatDowned(effectiveJob);
+            return (
+              <button
+                type="button"
+                data-testid="treat-downed-btn"
+                onClick={() => onTreatDowned(nearestDownedId)}
+                title={docCheck.reason}
+                className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                  docCheck.ok
+                    ? 'border-emerald-200 bg-emerald-500 text-emerald-950 hover:bg-emerald-400 animate-pulse'
+                    : 'border-slate-500/70 bg-slate-800/90 text-slate-300 hover:bg-slate-700/90'
+                }`}
+              >
+                {docCheck.ok ? <HeartPulse className="h-4 w-4 shrink-0" /> : <Lock className="h-4 w-4 shrink-0 text-emerald-300" />}
+                <span>
+                  {docCheck.ok ? `Chữa trị: ${nearestDownedName ?? 'đồng đội'} [T]` : 'Cần Bác sĩ để chữa trị'}
+                </span>
+              </button>
+            );
+          })()}
+
+          {!selfIsDead && !selfIsDowned && selfCarryingDownedId && onDropDowned && (
+            <button
+              type="button"
+              data-testid="drop-downed-btn"
+              onClick={() => onDropDowned(selfCarryingDownedId)}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-amber-600 px-4 py-2 text-sm font-extrabold text-white shadow-lg transition-transform hover:bg-amber-500 active:scale-95"
+            >
+              <span>Thả đồng đội đang khiêng [K]</span>
+            </button>
+          )}
+
+          {!selfIsDead &&
+            !selfIsDowned &&
+            !selfCarryingDownedId &&
+            nearestDownedId &&
+            nearestDownedCarriers < 2 &&
+            onCarryDowned && (
+              <button
+                type="button"
+                data-testid="carry-downed-btn"
+                onClick={() => onCarryDowned(nearestDownedId)}
+                className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-lg transition-transform hover:bg-rose-500 active:scale-95 animate-pulse"
+              >
+                <HeartPulse className="h-4 w-4 shrink-0" />
+                <span>
+                  Khiêng {nearestDownedName ?? 'đồng đội'} ({nearestDownedCarriers}/2) [K]
+                </span>
+              </button>
+            )}
+
+          {!selfIsDead && !selfIsDowned && currentRoomId === 'career_hall' && onOpenJobHall && (
+            <button
+              type="button"
+              data-testid="career-hall-btn"
+              onClick={onOpenJobHall}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-sky-200 bg-sky-500 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-lg transition-transform hover:bg-sky-400 active:scale-95"
+            >
+              <Briefcase className="h-4 w-4 shrink-0" />
+              <span>{selfJobMeta ? `Đổi nghề (${selfJobMeta.shortName}) [J]` : 'Chọn nghề [J]'}</span>
             </button>
           )}
 
@@ -1041,6 +1340,32 @@ export function GameHud({
             >
               <Megaphone className="h-4 w-4 shrink-0" />
               <span className="truncate">Báo cáo: {nearestBodyToReport.victimName} [R]</span>
+            </button>
+          )}
+
+          {!selfIsDead && !isImpostor && canVent && nearestVentId && onOpenVentPanel && (
+            <button
+              type="button"
+              data-testid="subrole-vent-btn"
+              onClick={onOpenVentPanel}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-300/90 bg-amber-900/95 px-3.5 py-2 text-sm font-extrabold text-amber-50 shadow-lg transition-transform hover:bg-amber-800 active:scale-95"
+            >
+              <LogIn className="h-4 w-4 shrink-0" />
+              <span>Chui cống [V]</span>
+            </button>
+          )}
+
+          {!selfIsDead && onSabotageCctv && (isImpostor || selfSubRole === 'double_agent') && hazards?.powerOutage && (
+            <button
+              type="button"
+              data-testid="sabotage-cctv-btn"
+              disabled={!cctvSabCheck.ok}
+              onClick={onSabotageCctv}
+              title={cctvSabCheck.reason ?? 'Cắt nguồn Camera khi tàu mất điện'}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-fuchsia-300/80 bg-fuchsia-950/95 px-3.5 py-2 text-sm font-extrabold text-fuchsia-100 shadow-lg transition-transform hover:bg-fuchsia-900 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <VideoOff className="h-4 w-4 shrink-0" />
+              <span>{cctvSabCheck.ok ? 'Cắt Camera' : cctvSabCheck.reason ?? 'Hồi chiêu'}</span>
             </button>
           )}
 

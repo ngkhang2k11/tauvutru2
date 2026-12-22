@@ -4,7 +4,16 @@ import {
   getSleepHoursToday,
   isBotSleepShift,
 } from './dayNight';
-import { ROOM_MISSIONS } from './missions';
+import {
+  CANTEEN_MENU,
+  INITIAL_CREDITS,
+  canBuyCanteenItem,
+  canJobDoMission,
+  canJobRepair,
+  canJobWeldBreach,
+  getJobMeta,
+} from './jobs';
+import { ROOM_MISSIONS, getMissionById } from './missions';
 import { findShipPath } from './pathfinding';
 import {
   getRoomAtPoint,
@@ -14,8 +23,10 @@ import {
 export { findShipPath };
 import { REPAIR_STATION_MAP } from './repairs';
 import {
+  BLADDER_URGENT_THRESHOLD,
   SPRAY_RANGE,
   checkMissionResourceCost,
+  getBladderValue,
   getShipResources,
 } from './shipHazards';
 import { ROOMS, getRoomById } from './shipLayout';
@@ -100,6 +111,20 @@ const BOT_NAMES = [
   'Lan',
   'Sơn',
   'Yến',
+  'Bình',
+  'Châu',
+  'Duy',
+  'Giang',
+  'Hải',
+  'Khánh',
+  'My',
+  'Nga',
+  'Phát',
+  'Quỳnh',
+  'Tâm',
+  'Tú',
+  'Uyên',
+  'Vũ',
 ];
 
 const BOT_GREETINGS = [
@@ -142,6 +167,8 @@ export type BotGoalKind =
   | 'repair'
   | 'fake_repair'
   | 'mission'
+  | 'buy_food'
+  | 'restroom'
   | 'spray_zombie'
   | 'spray_nest'
   | 'weld_breach'
@@ -199,7 +226,9 @@ export type BotAction =
   | { type: 'use_item'; botId: string; itemId: string }
   | { type: 'weld_breach'; botId: string; breachId: string }
   | { type: 'scan_map'; botId: string }
-  | { type: 'sleep'; botId: string; sleeping: boolean };
+  | { type: 'sleep'; botId: string; sleeping: boolean }
+  | { type: 'buy_food'; botId: string; itemId: string }
+  | { type: 'use_restroom'; botId: string };
 
 export interface BotSocialContext {
   roles: Map<string, PlayerRole>;
@@ -353,10 +382,11 @@ function buildRepairAssignments(
   players: Map<string, PlayerState>,
   repairs: RepairRoundState,
   roles: Map<string, PlayerRole> | undefined,
-  now: number
+  now: number,
+  sparePartsAvailable: number
 ): Map<string, string> {
   const assignments = new Map<string, string>(); // botId -> stationId
-  if (repairs.status !== 'active') return assignments;
+  if (repairs.status !== 'active' || sparePartsAvailable < 1) return assignments;
   const broken = repairs.tasks.filter((t) => !t.fixed);
   if (broken.length === 0) return assignments;
 
@@ -371,7 +401,15 @@ function buildRepairAssignments(
     const p = players.get(bot.id);
     if (!p || p.isDead) continue;
     if ((roles?.get(bot.id) ?? 'crew') === 'impostor') continue;
-    if (bot.goalKind === 'repair' && bot.targetId && broken.some((t) => t.stationId === bot.targetId)) {
+    const currentTaskSt =
+      bot.goalKind === 'repair' && bot.targetId ? REPAIR_STATION_MAP.get(bot.targetId) : undefined;
+    if (
+      bot.goalKind === 'repair' &&
+      bot.targetId &&
+      broken.some((t) => t.stationId === bot.targetId) &&
+      currentTaskSt &&
+      canJobRepair(p.job, currentTaskSt.roomId).ok
+    ) {
       stationClaimCounts.set(bot.targetId, (stationClaimCounts.get(bot.targetId) ?? 0) + 1);
       assignments.set(bot.id, bot.targetId);
     } else if (
@@ -387,18 +425,21 @@ function buildRepairAssignments(
   const availableTasks = broken.filter((t) => (stationClaimCounts.get(t.stationId) ?? 0) < maxPerStation);
   if (availableTasks.length === 0 || candidateBots.length === 0) return assignments;
 
-  // First pass: ensure every unclaimed station gets its nearest bot (repair-specialty gets slight bonus)
+  // First pass: strictly assign ONLY bots whose job allows repairing that station
   const pairs: { botId: string; stationId: string; score: number }[] = [];
   for (const p of candidateBots) {
     const bot = brains.get(p.id);
+    const jobMeta = getJobMeta(p.job);
     const specBonus = bot?.specialty === 'repair' ? 0.82 : 1.0;
     for (const task of availableTasks) {
       const st = REPAIR_STATION_MAP.get(task.stationId);
       if (!st) continue;
+      if (!canJobRepair(p.job, st.roomId).ok) continue;
+      const homeBonus = jobMeta?.homeRoomId === st.roomId ? 0.72 : specBonus;
       pairs.push({
         botId: p.id,
         stationId: task.stationId,
-        score: Math.hypot(st.x - p.x, st.y - p.y) * specBonus,
+        score: Math.hypot(st.x - p.x, st.y - p.y) * homeBonus,
       });
     }
   }
@@ -498,10 +539,11 @@ function pickBestGoal(
     return;
   }
 
-  // 0. HIGHEST PRIORITY: Active emergency sabotage (60s or impostors win!)
-  if (social?.emergency?.active) {
+  // 0. HIGHEST PRIORITY: Active emergency sabotage (ONLY technicians/room specialist WITH spareParts can repair!)
+  const resources = getShipResources(hazards);
+  if (social?.emergency?.active && (resources.spareParts ?? 0) >= 1) {
     const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
-    if (emSt && !social.closedRooms.has(emSt.roomId)) {
+    if (emSt && !social.closedRooms.has(emSt.roomId) && canJobRepair(self.job, emSt.roomId).ok) {
       if (setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y)) {
         if (canBotChat() && rng() < 0.35) {
           markBotChat();
@@ -517,7 +559,6 @@ function pickBestGoal(
   }
 
   const vitals = self.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 0 };
-  const resources = getShipResources(hazards);
 
   const claimedMissions = new Set<string>();
   const claimedRoomCounts = new Map<RoomId, number>();
@@ -551,6 +592,7 @@ function pickBestGoal(
   const canRunMission = (roomId: RoomId) => {
     const m = getMissionByRoom(roomId);
     if (!m) return null;
+    if (!canJobDoMission(self.job, roomId).ok) return null;
     if (!checkMissionResourceCost(hazards, m.type, now).ok) return null;
     return m;
   };
@@ -610,7 +652,13 @@ function pickBestGoal(
     return true;
   };
 
-  // 1. Personal survival priorities (use inventory consumables first!)
+  // 1. Personal survival priorities (use inventory consumables, WC, canteen, rest!)
+  if (getBladderValue(vitals) <= BLADDER_URGENT_THRESHOLD + 8 && !social?.closedRooms.has('restroom')) {
+    const wcRoom = getRoomById('restroom');
+    if (wcRoom && setBotGoal(bot, self.x, self.y, 'restroom', null, 'restroom', wcRoom.waypointX, wcRoom.waypointY)) {
+      return;
+    }
+  }
   const healThreshold = isZombieMode ? 65 : 45;
   if (vitals.hp < (isZombieMode ? 70 : 55)) {
     const med = getActiveItemByType(self.inventory, 'med_injector');
@@ -626,7 +674,24 @@ function pickBestGoal(
     if (rat) {
       actions.push({ type: 'use_item', botId: bot.id, itemId: rat.id });
     } else if (vitals.hunger < 38) {
-      if (rng() < 0.65 ? tryMissionOrUpstream('dining') : tryGoalRoom('hydroponics')) return;
+      if (self.job === 'chef') {
+        if (tryGoalRoom('dining')) return;
+      } else {
+        const botCredits = self.credits ?? INITIAL_CREDITS;
+        const canAffordCookedFood = CANTEEN_MENU.some(
+          (item) => (item.mealCost ?? 0) > 0 && item.hunger >= 18 && canBuyCanteenItem(botCredits, item.id, resources).ok
+        );
+        const diningRoom = getRoomById('dining');
+        if (
+          canAffordCookedFood &&
+          diningRoom &&
+          !social?.closedRooms.has('dining') &&
+          setBotGoal(bot, self.x, self.y, 'buy_food', null, 'dining', diningRoom.waypointX, diningRoom.waypointY)
+        ) {
+          return;
+        }
+      }
+      if (tryGoalRoom('hydroponics')) return;
     }
   }
   if (vitals.stamina < 26) {
@@ -634,9 +699,44 @@ function pickBestGoal(
     if (tryGoalRoom(restRoom)) return;
   }
 
-  // 1.1 URGENT: Weld hull breaches leaking ship O2 rapidly!
+  // 1.05 Self-sustaining supply-chain priority: keep cookedMeals, rations, medkits, and spareParts stocked!
+  if (self.job === 'chef' && (resources.cookedMeals ?? 0) < 4 && resources.rations >= 1) {
+    if (tryGoalRoom('dining', true)) return;
+  }
+  if (self.job === 'botanist' && resources.rations < 3) {
+    if (tryGoalRoom('hydroponics', true)) return;
+  }
+  if (
+    self.job === 'logistics_officer' &&
+    now >= (hazards.supplyShipReadyAt ?? 0) &&
+    (resources.supplyCrates < 2 || resources.rations < 2 || resources.medkits < 2)
+  ) {
+    if (tryGoalRoom('supply_dock', true)) return;
+  }
+  if (
+    self.job === 'quartermaster' &&
+    resources.supplyCrates >= 1 &&
+    (resources.rations < 2 || resources.medkits < 2 || (resources.spareParts ?? 0) < 2)
+  ) {
+    if (tryGoalRoom('cargo_bay', true)) return;
+  }
+  if (
+    self.job === 'refinery_worker' &&
+    resources.rawOre >= 1 &&
+    ((resources.spareParts ?? 0) < 2 || resources.crystals < 2 || resources.engineOil < 2 || hazards.ammoCount < 6)
+  ) {
+    if (tryGoalRoom('ore_refinery', true)) return;
+  }
+  if (self.job === 'robotics_engineer' && ((resources.spareParts ?? 0) < 3 || resources.supplyCrates < 1)) {
+    if (tryGoalRoom('robotics_bay', true)) return;
+  }
+  if (self.job === 'miner' && resources.rawOre < 2) {
+    if (tryGoalRoom('asteroid_collector', true)) return;
+  }
+
+  // 1.1 URGENT: Weld hull breaches (ONLY structural/electrical technicians WITH spareParts can weld!)
   const hullBreaches = hazards.hullBreaches ?? [];
-  if (hullBreaches.length > 0) {
+  if (hullBreaches.length > 0 && canJobWeldBreach(self.job).ok && (resources.spareParts ?? 0) >= 1) {
     const claimedBreaches = new Set<string>();
     for (const other of allBrains.values()) {
       if (other.id !== bot.id && other.goalKind === 'weld_breach' && other.targetId) {
@@ -659,7 +759,7 @@ function pickBestGoal(
     Boolean(hazards.mapScanRequired) &&
     repairs.status === 'active' &&
     hazards.faultsRevealedRound !== repairs.roundNumber;
-  if (needsMapScan && !social?.closedRooms.has('map_room')) {
+  if (needsMapScan && !social?.closedRooms.has('map_room') && self.job === 'radar_scanner') {
     const alreadyScanning = Array.from(allBrains.values()).some(
       (b) => b.id !== bot.id && b.goalKind === 'scan_map'
     );
@@ -679,7 +779,7 @@ function pickBestGoal(
     if (!assignedStationId || repairs.status !== 'active') return false;
     if (needsMapScan) return false; // Wait until someone scans the ship map in map_room
     const st = REPAIR_STATION_MAP.get(assignedStationId);
-    if (!st || social?.closedRooms.has(st.roomId)) return false;
+    if (!st || social?.closedRooms.has(st.roomId) || !canJobRepair(self.job, st.roomId).ok) return false;
     if (setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y)) {
       if (canBotChat() && rng() < 0.2) {
         const roomName = getRoomById(st.roomId)?.shortName ?? 'trạm';
@@ -752,6 +852,8 @@ function pickBestGoal(
     if (hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer) {
       if (tryGoalRoom('shields', false)) return;
     }
+    const myHomeRoom = getJobMeta(self.job)?.homeRoomId;
+    if (myHomeRoom && tryGoalRoom(myHomeRoom, false)) return;
     const basePrepRooms: RoomId[] =
       bot.specialty === 'defense'
         ? ['armory', 'shields', 'ore_refinery', 'turret', 'helm', 'asteroid_collector']
@@ -944,7 +1046,7 @@ function pickBestGoal(
     if (tryGoalRoom('asteroid_collector', false)) return;
   }
 
-  // 6. Specialty-driven ship maintenance with randomized rotation so bots spread across all 30 rooms
+  // 6. Specialty-driven ship maintenance with randomized rotation so bots spread across all 31 rooms
   const maintenanceQueue: RoomId[] = [];
   if (hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer) {
     maintenanceQueue.push('shields');
@@ -960,9 +1062,9 @@ function pickBestGoal(
 
   const specialtyRooms: RoomId[] =
     bot.specialty === 'support'
-      ? ['supply_dock', 'cargo_bay', 'map_room', 'comms', 'dining', 'lounge', 'navigation_archive', 'observatory', 'shuttle_bay']
+      ? ['supply_dock', 'cargo_bay', 'map_room', 'comms', 'dining', 'lounge', 'navigation_archive', 'observatory', 'shuttle_bay', 'career_hall']
       : bot.specialty === 'medical'
-      ? ['medbay', 'bio_lab', 'hydroponics', 'zen_oxygen', 'dining', 'water_plant', 'sleep_bay']
+      ? ['medbay', 'bio_lab', 'hydroponics', 'zen_oxygen', 'dining', 'water_plant', 'sleep_bay', 'career_hall']
       : bot.specialty === 'defense'
       ? ['shields', 'turret', 'armory', 'helm', 'ore_refinery', 'asteroid_collector', 'shuttle_bay', 'observatory']
       : ['main_engine', 'electrical', 'aux_engine_1', 'aux_engine_2', 'aux_engine_3', 'ore_refinery', 'gym', 'dorm', 'robotics_bay', 'sleep_bay', 'water_plant'];
@@ -972,11 +1074,14 @@ function pickBestGoal(
     maintenanceQueue.push(specialtyRooms[(specRot + i) % specialtyRooms.length]);
   }
 
+  const myHomeRoom = getJobMeta(self.job)?.homeRoomId;
+  if (myHomeRoom) maintenanceQueue.unshift(myHomeRoom);
+
   for (const rid of maintenanceQueue) {
     if (tryMissionOrUpstream(rid, false)) return;
   }
 
-  // 7. Buddy-pairing during blackout or active outbreak; otherwise spread patrol
+  // 7. Buddy-pairing during blackout or active outbreak; otherwise stay near own room or lounge
   if ((hazards.powerOutage || hazards.outbreak?.active) && rng() < 0.72) {
     const buddy = Array.from(players.values()).find(
       (p) => p.id !== self.id && !p.isDead && p.roomId && !social?.closedRooms.has(p.roomId)
@@ -987,9 +1092,12 @@ function pickBestGoal(
       return;
     }
   }
-  const room = ROOMS[Math.floor(rng() * ROOMS.length)];
-  if (room) {
-    setBotGoal(bot, self.x, self.y, 'patrol', null, room.id, room.waypointX, room.waypointY);
+  const idleTargetRoom =
+    myHomeRoom && !social?.closedRooms.has(myHomeRoom) && rng() < 0.65
+      ? getRoomById(myHomeRoom)
+      : ROOMS[Math.floor(rng() * ROOMS.length)];
+  if (idleTargetRoom) {
+    setBotGoal(bot, self.x, self.y, 'patrol', null, idleTargetRoom.id, idleTargetRoom.waypointX, idleTargetRoom.waypointY);
   }
   bot.nextThinkAt = now + 2000;
 }
@@ -1071,7 +1179,15 @@ export function tickCrewBots(
   }
 
   const clampedDt = Math.max(0.05, Math.min(0.4, dtSec));
-  const repairAssignments = buildRepairAssignments(brains, players, repairs, social?.roles, now);
+  const shipResources = getShipResources(hazards);
+  const repairAssignments = buildRepairAssignments(
+    brains,
+    players,
+    repairs,
+    social?.roles,
+    now,
+    shipResources.spareParts ?? 0
+  );
   const repairTimeLeftMs = repairs.status === 'active' ? repairs.endsAt - now : Infinity;
   const repairUrgent = repairTimeLeftMs <= REPAIR_URGENT_MS;
   const repairCritical = repairTimeLeftMs <= REPAIR_CRITICAL_MS;
@@ -1346,17 +1462,37 @@ export function tickCrewBots(
         bot.nextThinkAt = now + 600 + Math.round(rng() * 900);
 
         if (finishedKind === 'repair' && finishedTarget) {
-          actions.push({ type: 'repair_complete', botId: bot.id, stationId: finishedTarget });
-          if (now >= bot.nextEmoteAt && rng() < 0.55) {
-            bot.nextEmoteAt = now + 9000 + Math.round(rng() * 8000);
-            actions.push({ type: 'emote', botId: bot.id, emote: 'ok' });
+          const st = REPAIR_STATION_MAP.get(finishedTarget);
+          if (st && canJobRepair(self.job, st.roomId).ok && (getShipResources(hazards).spareParts ?? 0) >= 1) {
+            actions.push({ type: 'repair_complete', botId: bot.id, stationId: finishedTarget });
+            if (now >= bot.nextEmoteAt && rng() < 0.55) {
+              bot.nextEmoteAt = now + 9000 + Math.round(rng() * 8000);
+              actions.push({ type: 'emote', botId: bot.id, emote: 'ok' });
+            }
           }
         } else if (finishedKind === 'weld_breach' && finishedTarget && myRole === 'crew') {
-          actions.push({ type: 'weld_breach', botId: bot.id, breachId: finishedTarget });
+          if (canJobWeldBreach(self.job).ok && (getShipResources(hazards).spareParts ?? 0) >= 1) {
+            actions.push({ type: 'weld_breach', botId: bot.id, breachId: finishedTarget });
+          }
         } else if (finishedKind === 'scan_map' && myRole === 'crew') {
-          actions.push({ type: 'scan_map', botId: bot.id });
+          if (self.job === 'radar_scanner') {
+            actions.push({ type: 'scan_map', botId: bot.id });
+          }
         } else if (finishedKind === 'mission' && finishedTarget && myRole === 'crew') {
-          actions.push({ type: 'mission_complete', botId: bot.id, missionId: finishedTarget });
+          const mis = getMissionById(finishedTarget);
+          if (mis && canJobDoMission(self.job, mis.roomId).ok) {
+            actions.push({ type: 'mission_complete', botId: bot.id, missionId: finishedTarget });
+          }
+        } else if (finishedKind === 'restroom') {
+          actions.push({ type: 'use_restroom', botId: bot.id });
+        } else if (finishedKind === 'buy_food') {
+          const botCredits = self.credits ?? INITIAL_CREDITS;
+          const resStock = getShipResources(hazards);
+          const preferredIds = ['zero_g_pho', 'space_bento', 'energy_bar'];
+          const pick = preferredIds.find((id) => canBuyCanteenItem(botCredits, id, resStock).ok);
+          if (pick) {
+            actions.push({ type: 'buy_food', botId: bot.id, itemId: pick });
+          }
         }
         // Note: 'fake_repair' deliberately does NOT emit repair_complete!
       }
@@ -1382,18 +1518,19 @@ export function tickCrewBots(
       }
     }
 
-    // Emergency sabotage overrides idle/patrol/mission goals for crew bots immediately
+    // Emergency sabotage overrides idle/patrol/mission goals ONLY for technicians/room specialist WITH spareParts
     if (
       myRole === 'crew' &&
       social?.emergency?.active &&
-      bot.targetId !== social.emergency.stationId
+      bot.targetId !== social.emergency.stationId &&
+      (shipResources.spareParts ?? 0) >= 1
     ) {
       const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
-      if (emSt) {
+      if (emSt && !social.closedRooms.has(emSt.roomId) && canJobRepair(self.job, emSt.roomId).ok) {
         setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y);
       }
     } else if (myRole === 'crew' && repairs.status === 'active') {
-      // Redirect assigned bots to broken stations when patrolling, or interrupt non-combat missions when timer is low!
+      // Redirect assigned specialist bots to broken stations when patrolling, or interrupt non-combat missions when timer is low!
       const assignedRepairId = repairAssignments.get(bot.id);
       if (
         assignedRepairId &&
@@ -1402,7 +1539,7 @@ export function tickCrewBots(
         (repairCritical || bot.workingUntil === 0)
       ) {
         const st = REPAIR_STATION_MAP.get(assignedRepairId);
-        if (st && !social?.closedRooms.has(st.roomId)) {
+        if (st && !social?.closedRooms.has(st.roomId) && canJobRepair(self.job, st.roomId).ok) {
           setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y);
         }
       }
@@ -1532,6 +1669,10 @@ export function tickCrewBots(
       actions.push({ type: 'emote', botId: bot.id, emote: 'wrench' });
     } else if (bot.goalKind === 'scan_map') {
       bot.workingUntil = now + 1800;
+    } else if (bot.goalKind === 'restroom') {
+      bot.workingUntil = now + 1900;
+    } else if (bot.goalKind === 'buy_food') {
+      bot.workingUntil = now + 1600;
     } else if (bot.goalKind === 'sleep') {
       actions.push({ type: 'sleep', botId: bot.id, sleeping: true });
     } else if (bot.goalKind === 'patrol' || bot.goalKind === 'hunt') {

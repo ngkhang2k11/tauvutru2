@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Camera, VideoOff, X } from 'lucide-react';
 import { CCTV_ROOMS, ZOMBIE_VARIANT_META, pruneExpiredPings } from '../shared/enhancements';
 import { getRoomById } from '../shared/shipLayout';
+import { isCctvDisabled, isMagneticStormActive } from '../shared/voyageSystems';
 import { SUIT_COLORS, type PlayerState, type ShipHazardState } from '../shared/types';
 
 interface CctvModalProps {
@@ -18,13 +19,13 @@ function CameraFeedCanvas({
   roomId,
   players,
   hazards,
-  powerOutage,
+  offlineReason,
   nowMs,
 }: {
   roomId: (typeof CCTV_ROOMS)[number];
   players: PlayerState[];
   hazards: ShipHazardState | null;
-  powerOutage: boolean;
+  offlineReason: string | null;
   nowMs: number;
 }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -39,7 +40,7 @@ function CameraFeedCanvas({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    if (powerOutage) {
+    if (offlineReason) {
       ctx.fillStyle = '#070b14';
       ctx.fillRect(0, 0, w, h);
       for (let i = 0; i < 420; i++) {
@@ -49,10 +50,10 @@ function CameraFeedCanvas({
         ctx.fillStyle = `rgb(${v},${v + 8},${v + 16})`;
         ctx.fillRect(rx, ry, 2, 2);
       }
-      ctx.fillStyle = 'rgba(244,63,94,0.85)';
+      ctx.fillStyle = 'rgba(244,63,94,0.88)';
       ctx.font = '700 11px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('MẤT TÍN HIỆU · MẤT ĐIỆN', w / 2, h / 2);
+      ctx.fillText(offlineReason, w / 2, h / 2);
       return;
     }
 
@@ -154,7 +155,7 @@ function CameraFeedCanvas({
       ctx.arc(ping.x * scale + ox, ping.y * scale + oy, 9, 0, Math.PI * 2);
       ctx.stroke();
     }
-  }, [roomId, players, hazards, powerOutage, nowMs]);
+  }, [roomId, players, hazards, offlineReason, nowMs]);
 
   return (
     <canvas
@@ -169,6 +170,22 @@ function CameraFeedCanvas({
 export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalProps) {
   if (!open) return null;
   const powerOutage = Boolean(hazards?.powerOutage);
+  const storm = isMagneticStormActive(hazards?.voyage, nowMs);
+  const sabotaged = isCctvDisabled(hazards?.voyage, nowMs) && !storm;
+  const offlineReason = powerOutage
+    ? 'MẤT TÍN HIỆU · MẤT ĐIỆN'
+    : storm
+    ? 'NHIỄU SÓNG · BÃO TỪ'
+    : sabotaged
+    ? 'CÁP CAMERA BỊ CẮT!'
+    : null;
+  const offlineDesc = powerOutage
+    ? 'Hệ thống mất điện — toàn bộ camera tạm ngưng hoạt động.'
+    : storm
+    ? 'Bão từ vũ trụ đang gây nhiễu — ổn định tại Phòng Liên lạc hoặc bảng Hành trình.'
+    : sabotaged
+    ? `Nguồn camera bị kẻ phá hoại cắt! Khôi phục sau ${Math.max(0, Math.ceil(((hazards?.voyage?.cctvDisabledUntil ?? 0) - nowMs) / 1000))}s.`
+    : 'Theo dõi trực tiếp 6 khu vực trọng yếu trên tàu K-8';
 
   return (
     <div
@@ -181,7 +198,7 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
       >
         <div className="mb-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            {powerOutage ? (
+            {offlineReason ? (
               <VideoOff className="h-5 w-5 text-rose-400" />
             ) : (
               <Camera className="h-5 w-5 text-cyan-300" />
@@ -190,11 +207,7 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
               <h2 className="font-display text-lg font-bold tracking-wide text-slate-100">
                 CAMERA AN NINH (CCTV)
               </h2>
-              <p className="text-xs text-slate-400">
-                {powerOutage
-                  ? 'Hệ thống mất điện — toàn bộ camera tạm ngưng hoạt động.'
-                  : 'Theo dõi trực tiếp 6 khu vực trọng yếu trên tàu K-8'}
-              </p>
+              <p className="text-xs text-slate-400">{offlineDesc}</p>
             </div>
           </div>
           <button
@@ -226,14 +239,14 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
                     CAM 0{idx + 1} · {room?.shortName ?? roomId}
                   </span>
                   <span className="font-mono text-[11px] text-slate-400">
-                    {powerOutage ? 'OFF' : `👤${pCount}${zCount > 0 ? ` · ☣${zCount}` : ''}`}
+                    {offlineReason ? 'OFF' : `👤${pCount}${zCount > 0 ? ` · ☣${zCount}` : ''}`}
                   </span>
                 </div>
                 <CameraFeedCanvas
                   roomId={roomId}
                   players={players}
                   hazards={hazards}
-                  powerOutage={powerOutage}
+                  offlineReason={offlineReason}
                   nowMs={nowMs}
                 />
               </div>

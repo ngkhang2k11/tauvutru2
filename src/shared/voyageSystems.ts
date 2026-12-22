@@ -614,3 +614,34 @@ export function pickUnusedSuitColor(players: Iterable<PlayerState>, allColorIds:
 export function canRescuedCrewJoin(currentCount: number, maxCap: number): number {
   return Math.max(0, maxCap - currentCount);
 }
+
+export const LOCKDOWN_SECTORS: { id: string; label: string; rooms: RoomId[] }[] = [
+  { id: 'north', label: 'Khóa khu Bắc (Điện · Ngủ · Ăn)', rooms: ['electrical', 'dorm', 'dining'] },
+  { id: 'mid', label: 'Khóa Trung tâm (Khách · Thiên · Lá chắn)', rooms: ['lounge', 'zen_oxygen', 'shields'] },
+  { id: 'bow', label: 'Khóa Mũi tàu (Lái · Kháng virus · Kho)', rooms: ['helm', 'bio_lab', 'cargo_bay'] },
+  { id: 'stern', label: 'Khóa Đuôi tàu (ĐC chính · Phụ 1 · Phụ 2)', rooms: ['main_engine', 'aux_engine_1', 'aux_engine_2'] },
+];
+
+export const OBSERVATORY_SCAN_COOLDOWN_MS = 25_000;
+
+export function canPlayerUseVent(role: PlayerRole | undefined, subRole?: SubRole): boolean {
+  return role === 'impostor' || subRole === 'underground_engineer' || subRole === 'double_agent';
+}
+
+export function canSabotageCctv(
+  role: PlayerRole | undefined,
+  subRole: SubRole | undefined,
+  powerOutage: boolean,
+  voyage: VoyageState | undefined,
+  now: number
+): { ok: boolean; reason?: string } {
+  const allowed = role === 'impostor' || subRole === 'double_agent';
+  if (!allowed) return { ok: false, reason: 'Chỉ Sát nhân hoặc Đặc vụ hai mang mới cắt được Camera!' };
+  if (!powerOutage) return { ok: false, reason: 'Chỉ cắt được nguồn Camera khi tàu đang mất điện!' };
+  if ((voyage?.cctvSabotageCooldownUntil ?? 0) > now) {
+    const sec = Math.ceil(((voyage?.cctvSabotageCooldownUntil ?? 0) - now) / 1000);
+    return { ok: false, reason: `Hồi chiêu cắt Camera: ${sec}s` };
+  }
+  return { ok: true };
+}
+

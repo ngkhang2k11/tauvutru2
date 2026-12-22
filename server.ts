@@ -53,6 +53,7 @@ import {
   createInitialHazards,
   createInitialVitals,
   defeatNearestAsteroid,
+  getShipResources,
   maybeSpawnOutbreakNest,
   rechargeShieldLayer,
   revealAllNests,
@@ -118,6 +119,60 @@ import {
   sanitizeRoomSettings,
 } from './src/shared/enhancements';
 import {
+  BASE_BREACH_PAY,
+  BASE_MISSION_PAY,
+  BASE_REPAIR_PAY,
+  DOCTOR_REVIVE_PAY,
+  INITIAL_CREDITS,
+  NON_DOCTOR_REVIVE_PAY,
+  canBuyCanteenItem,
+  canJobDoMission,
+  canJobRepair,
+  canJobWeldBreach,
+  computeWorkSalary,
+  getBrainSpecialtyForJob,
+  getJobAsteroidOreBonus,
+  getJobMeta,
+  getJobMoraleBonus,
+  getJobRepairBonusSec,
+  isValidJobId,
+  pickBalancedBotJob,
+} from './src/shared/jobs';
+import {
+  CARRY_RANGE,
+  REQUIRED_CARRIERS,
+  canJoinCarry,
+  canTreatDowned,
+  computeCarriedPosition,
+  getReviveHp,
+  isInsideMedbayForTreatment,
+  shouldEnterDownedInsteadOfTeleport,
+} from './src/shared/rescue';
+import {
+  CCTV_SABOTAGE_COOLDOWN_MS,
+  CCTV_SABOTAGE_DURATION_MS,
+  DRONE_META,
+  MERCHANT_OFFERS,
+  ROUTE_META,
+  SUB_ROLE_META,
+  advanceCampaignProgress,
+  assignSubRoles,
+  buildShipDrone,
+  canRescuedCrewJoin,
+  canSabotageCctv,
+  createInitialVoyageState,
+  damageCampaignBoss,
+  ensureVoyageState,
+  getMoraleValue,
+  getSectorMeta,
+  hasResourceCost,
+  spawnRandomVoyageEvent,
+  spendResourceCost,
+  tickPlayerMorale,
+  tickShipDrones,
+  upgradeShipDrone,
+} from './src/shared/voyageSystems';
+import {
   EMOTES,
   MAX_PLAYERS_PER_ROOM,
   PLAYER_RADIUS,
@@ -146,6 +201,9 @@ import {
   type ShipHazardState,
   type ShipUpgrades,
   type SocialState,
+  type SubRole,
+  type CampaignRouteKind,
+  type DroneKind,
 } from './src/shared/types';
 
 const VALID_GAME_MODES = new Set<GameMode>(['classic', 'survival', 'zombie']);
@@ -194,6 +252,13 @@ const VALID_ROOM_IDS = new Set<RoomId>([
   'supply_dock',
   'asteroid_collector',
   'ore_refinery',
+  'observatory',
+  'sleep_bay',
+  'robotics_bay',
+  'navigation_archive',
+  'water_plant',
+  'shuttle_bay',
+  'career_hall',
 ]);
 
 interface RoomRecord {
@@ -224,6 +289,7 @@ interface RoomRecord {
   gameMode: GameMode;
   settings: RoomSettings;
   specialties: Map<string, CrewSpecialty>;
+  subRoles: Map<string, SubRole>;
   lastFlashlightDrainAt: number;
 }
 
@@ -350,9 +416,11 @@ function sendRoleToEntry(room: RoomRecord, playerId: string): void {
   if (!entry || !entry.client) return;
   const role = room.roles.get(playerId) ?? 'crew';
   const specialty = role === 'crew' ? room.specialties.get(playerId) : undefined;
+  const subRole = role === 'crew' ? room.subRoles.get(playerId) ?? 'normal' : 'normal';
   send(entry.client.ws, {
     type: 'role_assigned',
     role,
+    subRole,
     fellowImpostorIds: getFellowImpostorIds(room, playerId),
     killCooldownUntil: role === 'impostor' ? room.killCooldowns.get(playerId) ?? 0 : 0,
     ...(specialty ? { specialty } : {}),
@@ -371,8 +439,13 @@ function assignMatchRolesInRoom(room: RoomRecord, now: number): void {
     room.gameMode === 'classic'
       ? assignCrewSpecialties(ids, room.roles, Math.random)
       : new Map();
+  room.subRoles =
+    room.gameMode === 'classic'
+      ? assignSubRoles(ids, room.roles, Math.random)
+      : new Map();
   for (const [id, entry] of room.players) {
     entry.state.specialty = room.specialties.get(id);
+    entry.state.subRole = room.subRoles.get(id) ?? 'normal';
   }
   room.killCooldowns.clear();
   for (const [id, role] of room.roles) {
@@ -672,16 +745,20 @@ function yieldBotsForHumanInRoom(room: RoomRecord, now: number): PlayerRole {
   return inheritedRole;
 }
 
-function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void {
-  if (room.players.size >= MAX_PLAYERS_PER_ROOM) return;
+function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean, isRescued = false): PlayerState | null {
+  if (room.players.size >= MAX_PLAYERS_PER_ROOM) return null;
   const states = Array.from(room.players.values()).map((e) => e.state);
   const identity = pickBotIdentity(states);
-  const spawn = pickOpenSpawn(room);
+  const spawn = isRescued
+    ? { x: getRoomById('shuttle_bay')?.waypointX ?? SPAWN_POINTS[0].x, y: getRoomById('shuttle_bay')?.waypointY ?? SPAWN_POINTS[0].y }
+    : pickOpenSpawn(room);
   const botId = `bot_${++room.botSeq}_${crypto.randomBytes(2).toString('hex')}`;
+  const botJob = pickBalancedBotJob(states);
+  const botJobMeta = getJobMeta(botJob);
 
   const botState: PlayerState = {
     id: botId,
-    name: identity.name,
+    name: isRescued ? `${identity.name} (SOS)` : identity.name,
     colorId: identity.colorId,
     x: spawn.x,
     y: spawn.y,
@@ -689,11 +766,14 @@ function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void 
     vy: 0,
     facing: 0,
     roomId: getRoomAtPoint(spawn.x, spawn.y),
-    emote: null,
-    emoteUntil: 0,
+    emote: isRescued ? 'wave' : null,
+    emoteUntil: isRescued ? now + 4000 : 0,
     isMoving: false,
     isBot: true,
+    ...(isRescued ? { isRescued: true } : {}),
     isDead: false,
+    job: botJob,
+    credits: INITIAL_CREDITS,
     vitals: createInitialVitals(),
     inventory: [],
   };
@@ -709,13 +789,21 @@ function spawnBotInRoom(room: RoomRecord, now: number, announce: boolean): void 
       now,
       Math.random,
       false,
-      pickBalancedSpecialty(room.botSeq)
+      getBrainSpecialtyForJob(botJob) ?? pickBalancedSpecialty(room.botSeq)
     )
   );
   broadcast(room, { type: 'player_joined', player: botState });
   if (announce) {
-    emitBotChatInRoom(room, botState, pickRandomGreeting(), now);
+    emitBotChatInRoom(
+      room,
+      botState,
+      isRescued
+        ? `Cảm ơn cả đội đã cứu tôi từ tàu SOS! Tôi nhận nghề ${botJobMeta?.icon ?? ''} ${botJobMeta?.name ?? botJob}.`
+        : pickRandomGreeting(),
+      now
+    );
   }
+  return botState;
 }
 
 function resetBotBrainInRoom(
@@ -727,7 +815,11 @@ function resetBotBrainInRoom(
   immediate = false
 ): void {
   if (!room.botBrains.has(playerId)) return;
-  room.botBrains.set(playerId, createBotBrain(playerId, x, y, now, Math.random, immediate));
+  const botJob = room.players.get(playerId)?.state.job;
+  room.botBrains.set(
+    playerId,
+    createBotBrain(playerId, x, y, now, Math.random, immediate, botJob ? getBrainSpecialtyForJob(botJob) : undefined)
+  );
 }
 
 function leaveCurrentRoom(client: ClientRecord): void {
@@ -915,6 +1007,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         gameMode,
         settings,
         specialties: new Map(),
+        subRoles: new Map(),
         lastFlashlightDrainAt: 0,
       };
       rooms.set(code, room);
@@ -968,6 +1061,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const entry = room.players.get(client.id);
       if (!entry) return;
       if (room.meeting?.active && !entry.state.isDead) return;
+      if (entry.state.isDowned && !entry.state.isDead) return;
 
       const clamped = clampToWalkable(Number(msg.x), Number(msg.y), entry.state.x, entry.state.y);
       const closedRooms = getClosedRoomSet(room.doorLocks, now);
@@ -1012,6 +1106,44 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         },
         client.id
       );
+
+      // Drag any downed teammate if 2 carriers are holding them together
+      for (const other of room.players.values()) {
+        if (!other.state.isDowned || !other.state.carrierIds?.includes(client.id)) continue;
+        if (other.state.carrierIds.length >= REQUIRED_CARRIERS) {
+          const carriers = other.state.carrierIds
+            .map((cid) => room.players.get(cid)?.state)
+            .filter((s): s is PlayerState => Boolean(s && !s.isDead && !s.isDowned));
+          const pos = computeCarriedPosition(carriers);
+          if (pos) {
+            const cPos = clampToWalkable(pos.x, pos.y, other.state.x, other.state.y);
+            other.state.x = cPos.x;
+            other.state.y = cPos.y;
+            other.state.roomId = getRoomAtPoint(cPos.x, cPos.y);
+            other.state.isMoving = true;
+            broadcast(room, {
+              type: 'player_moved',
+              playerId: other.state.id,
+              x: cPos.x,
+              y: cPos.y,
+              vx: 0,
+              vy: 0,
+              facing: other.state.facing,
+              isMoving: false,
+              roomId: other.state.roomId,
+            });
+            broadcast(room, {
+              type: 'player_rescue_state',
+              playerId: other.state.id,
+              isDowned: true,
+              carrierIds: other.state.carrierIds,
+              x: cPos.x,
+              y: cPos.y,
+              roomId: other.state.roomId,
+            });
+          }
+        }
+      }
       break;
     }
 
@@ -1090,6 +1222,24 @@ function handleClientMessage(client: ClientRecord, data: string): void {
 
       const prevStatus = room.repairs.status;
       if (prevStatus === 'failed') return;
+      const stationRoomId = REPAIR_STATION_MAP.get(msg.stationId)?.roomId;
+      const jobCheck = canJobRepair(entry.state.job, stationRoomId);
+      if (!jobCheck.ok) {
+        if (!entry.state.isBot) {
+          send(entry.client?.ws, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành sửa chữa!' });
+        }
+        return;
+      }
+      const repairRes = getShipResources(room.hazards);
+      if ((repairRes.spareParts ?? 0) < 1) {
+        if (!entry.state.isBot) {
+          send(entry.client?.ws, {
+            type: 'error',
+            message: 'Thiếu Linh kiện sửa chữa! Cần Lọc quặng / Xưởng robot / Mở kiện hàng.',
+          });
+        }
+        return;
+      }
       const wasEmergency = room.emergency?.active && room.emergency.stationId === msg.stationId;
       const res = markStationRepaired(room.repairs, msg.stationId, entry.state.name, now);
       room.repairs = res.round;
@@ -1099,6 +1249,15 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         broadcastSocialState(room);
       }
       if (res.changed) {
+        const curRes = getShipResources(room.hazards);
+        room.hazards = {
+          ...room.hazards,
+          resources: {
+            ...curRes,
+            spareParts: Math.max(0, (curRes.spareParts ?? 0) - 1),
+          },
+        };
+        broadcast(room, { type: 'hazard_state', hazards: room.hazards });
         const combo = applyMissionCombo(entry.state, now);
         entry.state.missionCombo = combo.nextCombo;
         entry.state.comboExpiresAt = combo.comboExpiresAt;
@@ -1106,6 +1265,18 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         entry.state.currentTask = `Vừa sửa ${roomName}`;
         const isEngineer = entry.state.specialty === 'engineer';
         const engBonus = isEngineer ? 20 : 0;
+        const jobTimeBonus = getJobRepairBonusSec(entry.state.job);
+        if (jobTimeBonus > 0) {
+          room.repairs = addBonusTime(room.repairs, jobTimeBonus);
+        }
+        const repairRoomId = REPAIR_STATION_MAP.get(msg.stationId)?.roomId;
+        const repairPay = computeWorkSalary(entry.state.job, repairRoomId, BASE_REPAIR_PAY);
+        entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + repairPay;
+        send(entry.client?.ws, {
+          type: 'player_rescue_state',
+          playerId: entry.state.id,
+          credits: entry.state.credits,
+        });
         const saveTool = combo.toolSave || (isEngineer && Math.random() < 0.5);
 
         const wrench = getActiveItemByType(entry.state.inventory, 'repair_wrench');
@@ -1336,7 +1507,8 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         Boolean(room.meeting?.active),
         Boolean(room.matchEnd),
         lastUsed,
-        now
+        now,
+        room.subRoles.get(client.id)
       );
       if (!check.ok || !check.to) {
         if (check.reason) send(client.ws, { type: 'error', message: check.reason });
@@ -1486,6 +1658,26 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         if (now < readyAt) return;
       }
 
+      // Non-chefs cannot self-cook at dining — they must buy food with salary credits at the Canteen!
+      if (mission.type === 'cook' && entry.state.job !== 'chef') {
+        if (!entry.state.isBot) {
+          send(entry.client?.ws, {
+            type: 'error',
+            message: 'Bạn không phải Đầu bếp nên không thể tự nấu ăn! Hãy dùng tiền lương mua đồ ăn tại quầy Căng tin [F].',
+          });
+        }
+        return;
+      }
+
+      // Strict specialty gating for ALL players (humans and AI bots) on work rooms with a dedicated job
+      const jobCheck = canJobDoMission(entry.state.job, mission.roomId);
+      if (!jobCheck.ok) {
+        if (!entry.state.isBot) {
+          send(entry.client?.ws, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành!' });
+        }
+        return;
+      }
+
       const costCheck = checkMissionResourceCost(room.hazards, mission.type, now);
       if (!costCheck.ok) {
         if (costCheck.reason) {
@@ -1495,9 +1687,16 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       }
 
       let hz: ShipHazardState = applyMissionResourceDelta({ ...room.hazards }, mission.type, now);
+      const salaryPay = computeWorkSalary(entry.state.job, mission.roomId, BASE_MISSION_PAY);
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + salaryPay;
+      send(entry.client?.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
       let repairsChanged = false;
       let eventKind: 'shield_recharged' | 'asteroid_defeated' | 'mission_done' = 'mission_done';
-      let eventMessage = `${entry.state.name} hoàn thành: ${mission.shortName}!`;
+      let eventMessage = `${entry.state.name} hoàn thành: ${mission.shortName} (+${salaryPay}🪙)!`;
 
       // Apply personal survival stat refills (Máu, Độ no, Thể lực, Thuốc kháng virus)
       const currentVitals = entry.state.vitals ?? createInitialVitals();
@@ -1551,7 +1750,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         }
         case 'cook':
           hz = { ...hz, crewScore: hz.crewScore + 100 };
-          eventMessage = `${entry.state.name} dùng 1 Lương thực nấu bữa nóng!`;
+          eventMessage = `${entry.state.name} (Đầu bếp) nấu xong mẻ đồ ăn (-1 Lương thực → +3 Suất ăn, +${salaryPay}🪙 lương)!`;
           break;
         case 'heal':
           hz = {
@@ -1614,7 +1813,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           break;
         case 'lounge_coffee':
           hz = { ...hz, crewScore: hz.crewScore + 65 };
-          eventMessage = `${entry.state.name} pha cà phê hồi thể lực & độ no!`;
+          eventMessage = `${entry.state.name} nghỉ ngơi tại Phòng khách (+25 thể lực, +20 tinh thần)!`;
           break;
         case 'turbine_tune':
           hz = {
@@ -1632,7 +1831,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         }
         case 'sort_cargo':
           hz = { ...hz, crewScore: hz.crewScore + 80 };
-          eventMessage = `${entry.state.name} mở kiện tiếp tế (+8 đạn, +1 Lương, +1 Y tế, +1 Thuốc)!`;
+          eventMessage = `${entry.state.name} mở kiện tiếp tế (+8 đạn, +1 Lương, +1 Y tế, +1 Linh kiện)!`;
           break;
         case 'hydro_harvest':
           hz = {
@@ -1640,7 +1839,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
             crewScore: hz.crewScore + 80,
             oxygenLevel: Math.min(100, hz.oxygenLevel + 14),
           };
-          eventMessage = `${entry.state.name} thu hoạch rau thủy canh (+1 Lương thực, +14% O₂)!`;
+          eventMessage = `${entry.state.name} thu hoạch rau thủy canh (+2 Lương thực, +14% O₂)!`;
           break;
         case 'gym_workout':
           hz = { ...hz, crewScore: hz.crewScore + 75 };
@@ -1699,8 +1898,8 @@ function handleClientMessage(client: ClientRecord, data: string): void {
               : {}),
           };
           eventMessage = isMechanic
-            ? `${entry.state.name} (Thợ máy) điều chế quặng → +3 Tinh thể, +3 Dầu, +6 Đạn!`
-            : `${entry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
+            ? `${entry.state.name} (Thợ máy) điều chế quặng → +3 Tinh thể, +3 Dầu, +2 Linh kiện, +6 Đạn!`
+            : `${entry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +2 Linh kiện, +6 Đạn!`;
           break;
         }
         case 'observe_stars': {
@@ -1715,7 +1914,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           break;
         case 'assemble_drone':
           hz = { ...hz, crewScore: hz.crewScore + 80 };
-          eventMessage = `${entry.state.name} lắp ráp robot tại Xưởng cơ khí (+1 Kiện, +3 Đạn)!`;
+          eventMessage = `${entry.state.name} lắp ráp robot tại Xưởng cơ khí (+1 Kiện, +2 Linh kiện, +3 Đạn)!`;
           break;
         case 'archive_data':
           hz = { ...hz, crewScore: hz.crewScore + 80 };
@@ -1727,10 +1926,25 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
           eventMessage = `${entry.state.name} lọc nước sinh khí (+75đ, +14% O₂)!`;
           break;
-        case 'shuttle_prep':
-          hz = { ...hz, crewScore: hz.crewScore + 85 };
-          eventMessage = `${entry.state.name} hoàn tất chuyến trinh sát con thoi (+2 Quặng, +1 TT)!`;
+        case 'shuttle_prep': {
+          const oreExtra = getJobAsteroidOreBonus(entry.state.job);
+          const r = hz.resources ?? { rawOre: 0, crystals: 0, engineOil: 0, supplyCrates: 0, rations: 0, medkits: 0 };
+          hz = {
+            ...hz,
+            crewScore: hz.crewScore + 85 + (oreExtra > 0 ? 25 : 0),
+            ...(oreExtra > 0 ? { resources: { ...r, rawOre: Math.min(30, r.rawOre + oreExtra) } } : {}),
+          };
+          eventMessage = `${entry.state.name} hoàn tất chuyến trinh sát con thoi (+${2 + oreExtra} Quặng, +1 TT)!`;
           break;
+        }
+        case 'assign_career': {
+          const v = entry.state.vitals ?? createInitialVitals();
+          entry.state.vitals = { ...v, morale: Math.min(100, (v.morale ?? 85) + 12 + getJobMoraleBonus(entry.state.job)) };
+          send(entry.client?.ws, { type: 'player_vitals', playerId: entry.state.id, vitals: entry.state.vitals });
+          hz = { ...hz, crewScore: hz.crewScore + 60 };
+          eventMessage = `${entry.state.name} cập nhật phân công nghề nghiệp (+12 Tinh thần, +60đ)!`;
+          break;
+        }
       }
 
       if (combo.bonusScore > 0) {
@@ -1969,12 +2183,46 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const entry = room.players.get(client.id);
       if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
       if (typeof msg.breachId !== 'string') return;
+      const weldCheck = canJobWeldBreach(entry.state.job);
+      if (!weldCheck.ok) {
+        if (!entry.state.isBot) {
+          send(client.ws, { type: 'error', message: weldCheck.reason ?? 'Không đúng chuyên ngành hàn vỏ tàu!' });
+        }
+        return;
+      }
+      const weldRes = getShipResources(room.hazards);
+      if ((weldRes.spareParts ?? 0) < 1) {
+        if (!entry.state.isBot) {
+          send(client.ws, {
+            type: 'error',
+            message: 'Thiếu Linh kiện hàn vỏ tàu! Cần Lọc quặng / Xưởng robot / Mở kiện hàng.',
+          });
+        }
+        return;
+      }
       const welded = weldHullBreach(room.hazards, entry.state.x, entry.state.y, msg.breachId);
       if (!welded.ok) {
         send(client.ws, { type: 'error', message: welded.reason });
         return;
       }
-      room.hazards = welded.state;
+      const postWeldRes = getShipResources(welded.state);
+      room.hazards = {
+        ...welded.state,
+        resources: {
+          ...postWeldRes,
+          spareParts: Math.max(0, (postWeldRes.spareParts ?? 0) - 1),
+        },
+      };
+      const weldPay =
+        entry.state.job === 'mechanic' || entry.state.job === 'electrician'
+          ? Math.round(BASE_BREACH_PAY * 1.5)
+          : BASE_BREACH_PAY;
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + weldPay;
+      send(entry.client?.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
       const rn = getRoomById(welded.welded.roomId)?.shortName ?? welded.welded.roomId;
       broadcast(room, {
         type: 'hazard_state',
@@ -1982,7 +2230,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         event: {
           id: crypto.randomUUID(),
           kind: 'breach_welded',
-          message: `${entry.state.name} đã hàn kín vết nứt tại ${rn}!`,
+          message: `${entry.state.name} đã hàn kín vết nứt tại ${rn} (+${weldPay}🪙 lương)!`,
           timestamp: now,
         },
       });
@@ -2105,6 +2353,538 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       }
       break;
     }
+
+    case 'voyage_action': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const voyage = ensureVoyageState(room.hazards, now);
+
+      if (msg.action === 'stabilize_storm') {
+        if (!voyage.activeEvent || voyage.activeEvent.kind !== 'magnetic_storm' || voyage.activeEvent.resolved) return;
+        voyage.activeEvent = { ...voyage.activeEvent, resolved: true, outcomeText: `${entry.state.name} đã ổn định sóng liên lạc!` };
+        room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 45, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: { id: crypto.randomUUID(), kind: 'voyage_event', message: `${entry.state.name} đã ổn định lại Bão từ tại Liên lạc!`, timestamp: now },
+        });
+      } else if (msg.action === 'rescue_sos') {
+        const ev = voyage.activeEvent;
+        if (!ev || ev.kind !== 'sos_ship' || ev.resolved) return;
+        const wanted = Math.max(1, Math.min(3, ev.survivorCount ?? 1));
+        const openSlots = canRescuedCrewJoin(room.players.size, MAX_PLAYERS_PER_ROOM);
+        const actualRescued = Math.min(wanted, openSlots);
+        for (let i = 0; i < actualRescued; i++) {
+          spawnBotInRoom(room, now, true, true);
+        }
+        voyage.rescuedCount += actualRescued;
+        const res = { ...room.hazards.resources };
+        res.rawOre = Math.min(99, res.rawOre + 3);
+        res.crystals = Math.min(99, res.crystals + 2);
+        res.supplyCrates = Math.min(99, res.supplyCrates + 2);
+        let outcome = `Đã cứu ${actualRescued}/${wanted} người sống sót · +3 Quặng, +2 TT, +2 Hàng!`;
+        if (ev.hasRisk) {
+          const infected = maybeSpawnOutbreakNest({ ...room.hazards, resources: res }, now);
+          if (infected.spawnedNest) {
+            room.hazards = { ...infected.state, resources: res };
+            outcome += ' ⚠ Cảnh báo: Có ký sinh trùng lẻn lên tàu!';
+          } else {
+            room.hazards = { ...room.hazards, resources: res };
+          }
+        } else {
+          room.hazards = { ...room.hazards, resources: res };
+        }
+        voyage.activeEvent = { ...ev, resolved: true, outcomeText: outcome };
+        room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 65, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: { id: crypto.randomUUID(), kind: 'sos_rescued', message: `Tàu SOS: ${outcome}`, timestamp: now },
+        });
+      } else if (msg.action === 'claim_planet') {
+        if (!voyage.campaign.planetStopAvailable) return;
+        const sector = getSectorMeta(voyage.campaign.sectorIndex);
+        const routeMul = ROUTE_META[voyage.campaign.selectedRoute].oreMul;
+        const oreGain = sector.rewardOre * routeMul;
+        const cryGain = sector.rewardCrystals;
+        const res = { ...room.hazards.resources };
+        res.rawOre = Math.min(99, res.rawOre + oreGain);
+        res.crystals = Math.min(99, res.crystals + cryGain);
+        res.rations = Math.min(99, res.rations + 2);
+        voyage.campaign.planetStopAvailable = false;
+        voyage.campaign.planetClaimedCount += 1;
+        room.hazards = { ...room.hazards, resources: res, crewScore: room.hazards.crewScore + 80, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: { id: crypto.randomUUID(), kind: 'planet_harvested', message: `Đội thám hiểm thu hoạch +${oreGain} Quặng, +${cryGain} Tinh thể, +2 Lương thực!`, timestamp: now },
+        });
+      } else if (msg.action === 'strike_boss') {
+        if (!voyage.campaign.bossActive) return;
+        if (room.hazards.ammoCount <= 0) {
+          send(entry.client?.ws, { type: 'error', message: 'Cần ít nhất 1 Đạn để khai hỏa vào Trùm!' });
+          return;
+        }
+        const dmg = 35;
+        const hit = damageCampaignBoss(voyage, dmg);
+        const nextAmmo = Math.max(0, room.hazards.ammoCount - 1);
+        const res = { ...room.hazards.resources };
+        if (hit.defeated && hit.clearedSector) {
+          res.rawOre = Math.min(99, res.rawOre + hit.clearedSector.rewardOre);
+          res.crystals = Math.min(99, res.crystals + hit.clearedSector.rewardCrystals);
+          res.medkits = Math.min(99, res.medkits + 2);
+        }
+        room.hazards = {
+          ...room.hazards,
+          ammoCount: nextAmmo,
+          resources: res,
+          crewScore: room.hazards.crewScore + (hit.defeated ? 150 : 25),
+          voyage: { ...voyage },
+        };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: hit.defeated ? 'boss_defeated' : 'boss_hit',
+            message: hit.defeated
+              ? `HẠ GỤC ${hit.clearedSector?.bossName}! Chuyển sang chương: ${hit.nextSector?.name}!`
+              : `${entry.state.name} bắn trúng ${voyage.campaign.bossName} (-${dmg} HP · còn ${voyage.campaign.bossHp}/${voyage.campaign.bossMaxHp})`,
+            timestamp: now,
+          },
+        });
+      } else if (msg.action === 'boost_morale') {
+        const curV = entry.state.vitals ?? createInitialVitals();
+        const boost = entry.state.roomId === 'lounge' || entry.state.roomId === 'zen_oxygen' ? 18 : 12;
+        const nextMorale = Math.min(100, getMoraleValue(curV) + boost);
+        entry.state.vitals = { ...curV, morale: nextMorale, stamina: Math.min(100, curV.stamina + 10) };
+        send(entry.client?.ws, { type: 'player_vitals', playerId: entry.state.id, vitals: entry.state.vitals });
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: { ...room.hazards, crewScore: room.hazards.crewScore + 10 },
+          event: { id: crypto.randomUUID(), kind: 'morale_boosted', message: `${entry.state.name} hồi phục Tinh thần (+${boost} · ${Math.round(nextMorale)}%)!`, timestamp: now },
+        });
+      }
+      break;
+    }
+
+    case 'merchant_trade': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const voyage = ensureVoyageState(room.hazards, now);
+      if (!voyage.activeEvent || voyage.activeEvent.kind !== 'merchant_ship' || voyage.activeEvent.resolved) {
+        send(entry.client?.ws, { type: 'error', message: 'Hiện không có tàu thương nhân nào đang cập bến.' });
+        return;
+      }
+      if ((voyage.merchantTradesLeft ?? 0) <= 0) {
+        send(entry.client?.ws, { type: 'error', message: 'Thương nhân đã hết lượt giao dịch!' });
+        return;
+      }
+      const offer = MERCHANT_OFFERS.find((o) => o.id === msg.offerId);
+      if (!offer) return;
+      const res = { ...room.hazards.resources };
+      if (!hasResourceCost(res, offer.cost)) {
+        send(entry.client?.ws, { type: 'error', message: `Chưa đủ tài nguyên (${offer.costLabel}).` });
+        return;
+      }
+      spendResourceCost(res, offer.cost);
+      if (offer.giveResources) {
+        for (const [k, v] of Object.entries(offer.giveResources) as [keyof typeof res, number][]) {
+          res[k] = Math.min(99, (res[k] ?? 0) + (v ?? 0));
+        }
+      }
+      let nextAmmo = room.hazards.ammoCount;
+      if (offer.giveAmmo) nextAmmo = Math.min(99, nextAmmo + offer.giveAmmo);
+      if (offer.giveItem) {
+        const added = addOrRefillInventoryItem(entry.state.inventory, offer.giveItem, now);
+        entry.state.inventory = added.inventory;
+        sendInventoryToEntry(room, entry.state.id);
+      }
+      voyage.merchantTradesLeft = Math.max(0, (voyage.merchantTradesLeft ?? 1) - 1);
+      if (voyage.merchantTradesLeft === 0) {
+        voyage.activeEvent = { ...voyage.activeEvent, resolved: true, outcomeText: 'Đã giao dịch hết hàng!' };
+      }
+      room.hazards = { ...room.hazards, resources: res, ammoCount: nextAmmo, voyage: { ...voyage } };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: { id: crypto.randomUUID(), kind: 'merchant_trade', message: `${entry.state.name} đổi ${offer.costLabel} lấy ${offer.label}!`, timestamp: now },
+      });
+      break;
+    }
+
+    case 'select_route': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd) return;
+      const route: CampaignRouteKind = msg.route === 'risky_shortcut' ? 'risky_shortcut' : 'safe_detour';
+      const voyage = ensureVoyageState(room.hazards, now);
+      voyage.campaign.selectedRoute = route;
+      voyage.lastObservatoryScanAt = now;
+      room.hazards = { ...room.hazards, voyage: { ...voyage } };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: { id: crypto.randomUUID(), kind: 'voyage_event', message: `${entry.state.name} chọn tuyến: ${ROUTE_META[route].name}!`, timestamp: now },
+      });
+      break;
+    }
+
+    case 'drone_action': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const kind: DroneKind = msg.kind === 'repair' || msg.kind === 'collector' || msg.kind === 'scout' ? msg.kind : 'repair';
+      const voyage = ensureVoyageState(room.hazards, now);
+      const res = { ...room.hazards.resources };
+      if (msg.action === 'build') {
+        const built = buildShipDrone(voyage, res, kind, now);
+        if (!built.ok || !built.drone) {
+          send(entry.client?.ws, { type: 'error', message: built.error ?? 'Không thể chế tạo drone.' });
+          return;
+        }
+        room.hazards = { ...room.hazards, resources: res, crewScore: room.hazards.crewScore + 40, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: { id: crypto.randomUUID(), kind: 'drone_built', message: `${entry.state.name} chế tạo ${built.drone.name} tại Xưởng Robot!`, timestamp: now },
+        });
+      } else {
+        const up = upgradeShipDrone(voyage, res, kind);
+        if (!up.ok || !up.drone) {
+          send(entry.client?.ws, { type: 'error', message: up.error ?? 'Không thể nâng cấp drone.' });
+          return;
+        }
+        room.hazards = { ...room.hazards, resources: res, crewScore: room.hazards.crewScore + 35, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: { id: crypto.randomUUID(), kind: 'drone_upgraded', message: `${entry.state.name} nâng cấp ${DRONE_META[kind].name} lên Cấp ${up.drone.level}!`, timestamp: now },
+        });
+      }
+      break;
+    }
+
+    case 'sabotage_cctv': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || room.matchEnd || room.meeting?.active) return;
+      const voyage = ensureVoyageState(room.hazards, now);
+      const check = canSabotageCctv(
+        room.roles.get(client.id),
+        room.subRoles.get(client.id),
+        Boolean(room.hazards.powerOutage),
+        voyage,
+        now
+      );
+      if (!check.ok) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      voyage.cctvDisabledUntil = now + CCTV_SABOTAGE_DURATION_MS;
+      voyage.cctvSabotageCooldownUntil = now + CCTV_SABOTAGE_COOLDOWN_MS;
+      room.hazards = { ...room.hazards, voyage: { ...voyage } };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: { id: crypto.randomUUID(), kind: 'cctv_sabotaged', message: '⚠ Nguồn Camera an ninh (CCTV) vừa bị cắt đột ngột!', timestamp: now },
+      });
+      break;
+    }
+
+    case 'select_job': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || entry.state.isDowned || room.matchEnd) return;
+      if (!isValidJobId(msg.job)) return;
+      entry.state.job = msg.job;
+      const meta = getJobMeta(msg.job);
+      entry.state.currentTask = meta ? `Nghề: ${meta.shortName}` : entry.state.currentTask;
+      broadcast(room, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        job: entry.state.job,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'job_changed',
+          message: `${entry.state.name} đã nhận nghề ${meta?.icon ?? ''} ${meta?.name ?? msg.job}!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'carry_downed': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      const target = typeof msg.targetId === 'string' ? room.players.get(msg.targetId) : undefined;
+      if (!entry || !target || room.matchEnd || room.meeting?.active) return;
+      const check = canJoinCarry(entry.state, target.state, CARRY_RANGE);
+      if (!check.ok) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      // Detach rescuer from any previous downed teammate first
+      for (const other of room.players.values()) {
+        if (other.state.id !== target.state.id && other.state.carrierIds?.includes(entry.state.id)) {
+          other.state.carrierIds = other.state.carrierIds.filter((id) => id !== entry.state.id);
+          broadcast(room, {
+            type: 'player_rescue_state',
+            playerId: other.state.id,
+            isDowned: Boolean(other.state.isDowned),
+            carrierIds: other.state.carrierIds,
+          });
+        }
+      }
+      const nextCarriers = [...(target.state.carrierIds ?? []), entry.state.id].slice(0, REQUIRED_CARRIERS);
+      target.state.carrierIds = nextCarriers;
+      broadcast(room, {
+        type: 'player_rescue_state',
+        playerId: target.state.id,
+        isDowned: true,
+        carrierIds: nextCarriers,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'player_carried',
+          message:
+            nextCarriers.length >= REQUIRED_CARRIERS
+              ? `${entry.state.name} cùng đồng đội đang khiêng ${target.state.name} về Phòng Y tế!`
+              : `${entry.state.name} đang giữ ${target.state.name} (1/2) — cần thêm 1 người/AI phụ khiêng!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'drop_downed': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      for (const other of room.players.values()) {
+        if (msg.targetId && other.state.id !== msg.targetId) continue;
+        if (!other.state.carrierIds?.includes(entry.state.id)) continue;
+        other.state.carrierIds = other.state.carrierIds.filter((id) => id !== entry.state.id);
+        broadcast(room, {
+          type: 'player_rescue_state',
+          playerId: other.state.id,
+          isDowned: Boolean(other.state.isDowned),
+          carrierIds: other.state.carrierIds,
+        });
+      }
+      break;
+    }
+
+    case 'treat_downed': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      const target = typeof msg.targetId === 'string' ? room.players.get(msg.targetId) : undefined;
+      if (!entry || !target || room.matchEnd || room.meeting?.active) return;
+      const medRes = getShipResources(room.hazards);
+      const check = canTreatDowned(entry.state, target.state, undefined, true, medRes.medkits);
+      if (!check.ok) {
+        if (!entry.state.isBot && check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      room.hazards = {
+        ...room.hazards,
+        resources: {
+          ...medRes,
+          medkits: Math.max(0, medRes.medkits - 1),
+        },
+      };
+      const reviveHp = getReviveHp(entry.state.job);
+      const doctorPay = entry.state.job === 'doctor' ? DOCTOR_REVIVE_PAY : NON_DOCTOR_REVIVE_PAY;
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + doctorPay;
+      send(entry.client?.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
+      target.state.isDowned = false;
+      target.state.downedAt = undefined;
+      target.state.carrierIds = [];
+      target.state.treatmentProgress = 0;
+      const tv = target.state.vitals ?? createInitialVitals();
+      target.state.vitals = {
+        ...tv,
+        hp: reviveHp,
+        hunger: Math.max(tv.hunger, 55),
+        stamina: Math.max(tv.stamina, 65),
+        morale: Math.min(100, (tv.morale ?? 80) + 10),
+      };
+      broadcast(room, {
+        type: 'player_rescue_state',
+        playerId: target.state.id,
+        isDowned: false,
+        carrierIds: [],
+        treatmentProgress: 0,
+      });
+      broadcast(room, {
+        type: 'player_vitals',
+        playerId: target.state.id,
+        vitals: target.state.vitals,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'player_revived',
+          message: `${entry.state.name} đã chữa trị thành công cho ${target.state.name} (+${reviveHp} HP, +${doctorPay}🪙 lương)!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'buy_food': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || entry.state.isDowned || room.matchEnd || room.meeting?.active) return;
+      if (entry.state.roomId !== 'dining') {
+        send(entry.client?.ws, {
+          type: 'error',
+          message: 'Hãy vào Phòng nấu ăn (Căng tin) để mua đồ ăn!',
+        });
+        return;
+      }
+      if (typeof msg.itemId !== 'string') return;
+      const curCredits = entry.state.credits ?? INITIAL_CREDITS;
+      const curRes = getShipResources(room.hazards);
+      const check = canBuyCanteenItem(curCredits, msg.itemId, curRes);
+      if (!check.ok || !check.item) {
+        if (check.reason) send(entry.client?.ws, { type: 'error', message: check.reason });
+        return;
+      }
+      const item = check.item;
+      room.hazards = {
+        ...room.hazards,
+        resources: {
+          ...curRes,
+          ...(item.mealCost ? { cookedMeals: Math.max(0, (curRes.cookedMeals ?? 0) - item.mealCost) } : {}),
+          ...(item.medkitCost ? { medkits: Math.max(0, curRes.medkits - item.medkitCost) } : {}),
+        },
+      };
+      entry.state.credits = curCredits - item.price;
+      let chefTipNote = '';
+      if (item.mealCost && item.mealCost > 0) {
+        const chefEntry = Array.from(room.players.values()).find(
+          (p) => !p.state.isDead && p.state.job === 'chef' && p.state.id !== entry.state.id
+        );
+        if (chefEntry) {
+          const tip = Math.floor(item.price * 0.5);
+          chefEntry.state.credits = (chefEntry.state.credits ?? INITIAL_CREDITS) + tip;
+          if (!chefEntry.state.isBot) {
+            send(chefEntry.client?.ws, {
+              type: 'player_rescue_state',
+              playerId: chefEntry.state.id,
+              credits: chefEntry.state.credits,
+            });
+          }
+          chefTipNote = ` · Đầu bếp ${chefEntry.state.name} +${tip}🪙`;
+        }
+      }
+      const cv = entry.state.vitals ?? createInitialVitals();
+      const bladderDrop = item.id === 'space_coffee' || item.id === 'zen_tea' || item.id === 'smoothie_boost' ? 10 : 6;
+      entry.state.vitals = {
+        ...cv,
+        hunger: Math.min(100, cv.hunger + item.hunger),
+        hp: Math.min(100, cv.hp + item.hp),
+        stamina: Math.min(100, cv.stamina + item.stamina),
+        morale: Math.min(100, (cv.morale ?? 80) + item.morale),
+        bladder: Math.max(0, (cv.bladder ?? 100) - bladderDrop),
+        antivirusCharges: Math.min(6, cv.antivirusCharges + (item.antivirusCharges ?? 0)),
+      };
+      send(entry.client?.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
+      send(entry.client?.ws, {
+        type: 'player_vitals',
+        playerId: entry.state.id,
+        vitals: entry.state.vitals,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'food_bought',
+          message: `${entry.state.name} mua ${item.icon} ${item.name} (-${item.price}🪙${chefTipNote})!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'use_restroom': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || entry.state.isDowned || room.matchEnd || room.meeting?.active) return;
+      if (entry.state.roomId !== 'restroom') {
+        send(entry.client?.ws, {
+          type: 'error',
+          message: 'Hãy vào Phòng Vệ sinh để giải quyết nhu cầu!',
+        });
+        return;
+      }
+      const cv = entry.state.vitals ?? createInitialVitals();
+      entry.state.vitals = {
+        ...cv,
+        bladder: 100,
+        stamina: Math.min(100, cv.stamina + 10),
+        morale: Math.min(100, (cv.morale ?? 80) + 12),
+      };
+      send(entry.client?.ws, {
+        type: 'player_vitals',
+        playerId: entry.state.id,
+        vitals: entry.state.vitals,
+      });
+      send(entry.client?.ws, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'restroom_used',
+          message: 'Đã đi vệ sinh xong! Thoải mái hẳn (WC 100% · +12 Tinh thần).',
+          timestamp: now,
+        },
+      });
+      break;
+    }
   }
 }
 
@@ -2133,9 +2913,305 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     matchEnded: Boolean(room.matchEnd),
     gameMode: room.gameMode,
   });
+
+  // --- Non-classic AI 2-carrier rescue & medbay treatment override ---
+  const busyRescueBots = new Set<string>();
+  if (shouldEnterDownedInsteadOfTeleport(room.gameMode) && !room.meeting?.active && !room.matchEnd) {
+    const downedEntries = Array.from(room.players.values()).filter(
+      (e) => !e.state.isDead && e.state.isDowned
+    );
+    for (const targetEntry of downedEntries) {
+      const target = targetEntry.state;
+      // Prune dead/downed/missing carriers
+      const validCarriers = (target.carrierIds ?? []).filter((cid) => {
+        const ce = room.players.get(cid);
+        return Boolean(ce && !ce.state.isDead && !ce.state.isDowned);
+      });
+      if (validCarriers.length !== (target.carrierIds ?? []).length) {
+        target.carrierIds = validCarriers;
+        broadcast(room, {
+          type: 'player_rescue_state',
+          playerId: target.id,
+          isDowned: true,
+          carrierIds: validCarriers,
+        });
+      }
+
+      // Recruit up to 2 available crew AI bots to carry; if patient is already inside medbay, only send a Doctor bot!
+      const alreadyInMedbay = isInsideMedbayForTreatment(target);
+      const assignedBots: { state: PlayerState; client: ClientRecord | null }[] = [];
+      if (alreadyInMedbay) {
+        const doctorBot = Array.from(room.players.values())
+          .filter(
+            (e) =>
+              e.state.isBot &&
+              !e.state.isDead &&
+              !e.state.isDowned &&
+              e.state.job === 'doctor' &&
+              !busyRescueBots.has(e.state.id) &&
+              room.roles.get(e.state.id) !== 'impostor'
+          )
+          .sort(
+            (a, b) =>
+              Math.hypot(a.state.x - target.x, a.state.y - target.y) -
+              Math.hypot(b.state.x - target.x, b.state.y - target.y)
+          )[0];
+        if (doctorBot) {
+          assignedBots.push(doctorBot);
+          busyRescueBots.add(doctorBot.state.id);
+        }
+      } else {
+        for (const cid of validCarriers) {
+          const ce = room.players.get(cid);
+          if (ce && ce.state.isBot) {
+            assignedBots.push(ce);
+            busyRescueBots.add(ce.state.id);
+          }
+        }
+        const needCount = REQUIRED_CARRIERS - validCarriers.length;
+        if (needCount > 0) {
+          const candidates = Array.from(room.players.values())
+            .filter(
+              (e) =>
+                e.state.isBot &&
+                !e.state.isDead &&
+                !e.state.isDowned &&
+                !busyRescueBots.has(e.state.id) &&
+                !validCarriers.includes(e.state.id) &&
+                room.roles.get(e.state.id) !== 'impostor'
+            )
+            .sort(
+              (a, b) =>
+                Math.hypot(a.state.x - target.x, a.state.y - target.y) -
+                Math.hypot(b.state.x - target.x, b.state.y - target.y)
+            )
+            .slice(0, needCount);
+          for (const cand of candidates) {
+            assignedBots.push(cand);
+            busyRescueBots.add(cand.state.id);
+          }
+        }
+      }
+
+      for (const botEntry of assignedBots) {
+        const bot = botEntry.state;
+        const isAttached = (target.carrierIds ?? []).includes(bot.id);
+        const targetDist = Math.hypot(target.x - bot.x, target.y - bot.y);
+        let goalX = target.x;
+        let goalY = target.y;
+
+        if (alreadyInMedbay) {
+          // Only a Doctor bot with a medkit may treat the patient once inside Phòng Y tế!
+          if (bot.job === 'doctor' && targetDist <= CARRY_RANGE) {
+            const medRes = getShipResources(room.hazards);
+            if (medRes.medkits < 1) {
+              continue;
+            }
+            room.hazards = {
+              ...room.hazards,
+              resources: {
+                ...medRes,
+                medkits: Math.max(0, medRes.medkits - 1),
+              },
+            };
+            const reviveHp = getReviveHp(bot.job);
+            bot.credits = (bot.credits ?? INITIAL_CREDITS) + DOCTOR_REVIVE_PAY;
+            target.isDowned = false;
+            target.downedAt = undefined;
+            target.carrierIds = [];
+            target.treatmentProgress = 0;
+            const tv = target.vitals ?? createInitialVitals();
+            target.vitals = {
+              ...tv,
+              hp: reviveHp,
+              hunger: Math.max(tv.hunger, 55),
+              stamina: Math.max(tv.stamina, 65),
+              morale: Math.min(100, (tv.morale ?? 80) + 10),
+            };
+            broadcast(room, {
+              type: 'player_rescue_state',
+              playerId: target.id,
+              isDowned: false,
+              carrierIds: [],
+              treatmentProgress: 0,
+            });
+            broadcast(room, {
+              type: 'player_vitals',
+              playerId: target.id,
+              vitals: target.vitals,
+            });
+            broadcast(room, {
+              type: 'hazard_state',
+              hazards: room.hazards,
+              event: {
+                id: crypto.randomUUID(),
+                kind: 'player_revived',
+                message: `🩺 Bác sĩ AI ${bot.name} đã dùng 1 Bộ y tế chữa trị cho ${target.name} tại Phòng Y tế (+${reviveHp} HP)!`,
+                timestamp: now,
+              },
+            });
+            break;
+          }
+        } else if (!isAttached) {
+          if (targetDist <= CARRY_RANGE - 15) {
+            const nextC = [...(target.carrierIds ?? []), bot.id].slice(0, REQUIRED_CARRIERS);
+            target.carrierIds = nextC;
+            broadcast(room, {
+              type: 'player_rescue_state',
+              playerId: target.id,
+              isDowned: true,
+              carrierIds: nextC,
+            });
+            broadcast(room, {
+              type: 'hazard_state',
+              hazards: room.hazards,
+              event: {
+                id: crypto.randomUUID(),
+                kind: 'player_carried',
+                message:
+                  nextC.length >= REQUIRED_CARRIERS
+                    ? `AI ${bot.name} đã phụ khiêng ${target.name} về Phòng Y tế!`
+                    : `AI ${bot.name} đang giữ ${target.name} (1/2), chờ thêm 1 người/AI!`,
+                timestamp: now,
+              },
+            });
+          }
+        } else if ((target.carrierIds?.length ?? 0) >= REQUIRED_CARRIERS) {
+          // 2 carriers attached: carry straight to medbay!
+          goalX = MEDBAY_RESPAWN_POINT.x;
+          goalY = MEDBAY_RESPAWN_POINT.y;
+          if (isInsideMedbayForTreatment(target)) {
+            const medRes = getShipResources(room.hazards);
+            if (bot.job === 'doctor' && medRes.medkits >= 1) {
+              room.hazards = {
+                ...room.hazards,
+                resources: {
+                  ...medRes,
+                  medkits: Math.max(0, medRes.medkits - 1),
+                },
+              };
+              const reviveHp = getReviveHp(bot.job);
+              bot.credits = (bot.credits ?? INITIAL_CREDITS) + DOCTOR_REVIVE_PAY;
+              target.isDowned = false;
+              target.downedAt = undefined;
+              target.carrierIds = [];
+              target.treatmentProgress = 0;
+              const tv = target.vitals ?? createInitialVitals();
+              target.vitals = {
+                ...tv,
+                hp: reviveHp,
+                hunger: Math.max(tv.hunger, 55),
+                stamina: Math.max(tv.stamina, 65),
+                morale: Math.min(100, (tv.morale ?? 80) + 10),
+              };
+              broadcast(room, {
+                type: 'player_rescue_state',
+                playerId: target.id,
+                isDowned: false,
+                carrierIds: [],
+                treatmentProgress: 0,
+              });
+              broadcast(room, {
+                type: 'player_vitals',
+                playerId: target.id,
+                vitals: target.vitals,
+              });
+              broadcast(room, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: {
+                  id: crypto.randomUUID(),
+                  kind: 'player_revived',
+                  message: `🩺 Bác sĩ AI ${bot.name} đã dùng 1 Bộ y tế chữa trị cho ${target.name} tại Phòng Y tế (+${reviveHp} HP)!`,
+                  timestamp: now,
+                },
+              });
+            } else {
+              // Non-doctor carriers or out-of-medkits doctor set the patient down safely inside Phòng Y tế!
+              target.carrierIds = [];
+              broadcast(room, {
+                type: 'player_rescue_state',
+                playerId: target.id,
+                isDowned: true,
+                carrierIds: [],
+              });
+              broadcast(room, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: {
+                  id: crypto.randomUUID(),
+                  kind: 'player_carried',
+                  message:
+                    bot.job === 'doctor'
+                      ? `Đã đưa ${target.name} vào Phòng Y tế — đang chờ Bộ y tế để chữa trị!`
+                      : `Đã khiêng ${target.name} vào Phòng Y tế — đang chờ 🩺 Bác sĩ chữa trị!`,
+                  timestamp: now,
+                },
+              });
+            }
+            break;
+          }
+        }
+
+        const dx = goalX - bot.x;
+        const dy = goalY - bot.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 14) {
+          const speed = 195;
+          const step = Math.min(dist, speed * dtSec);
+          const nx = bot.x + (dx / dist) * step;
+          const ny = bot.y + (dy / dist) * step;
+          const clamped = clampToWalkable(nx, ny, bot.x, bot.y);
+          bot.x = clamped.x;
+          bot.y = clamped.y;
+          bot.vx = (dx / dist) * speed;
+          bot.vy = (dy / dist) * speed;
+          bot.facing = Math.atan2(dy, dx);
+          bot.isMoving = true;
+          bot.roomId = getRoomAtPoint(clamped.x, clamped.y);
+          broadcast(room, {
+            type: 'player_moved',
+            playerId: bot.id,
+            x: clamped.x,
+            y: clamped.y,
+            vx: bot.vx,
+            vy: bot.vy,
+            facing: bot.facing,
+            isMoving: true,
+            roomId: bot.roomId,
+          });
+        }
+      }
+
+      if (target.isDowned && (target.carrierIds?.length ?? 0) >= REQUIRED_CARRIERS) {
+        const carriers = (target.carrierIds ?? [])
+          .map((cid) => room.players.get(cid)?.state)
+          .filter((s): s is PlayerState => Boolean(s && !s.isDead && !s.isDowned));
+        const pos = computeCarriedPosition(carriers);
+        if (pos) {
+          const cPos = clampToWalkable(pos.x, pos.y, target.x, target.y);
+          target.x = cPos.x;
+          target.y = cPos.y;
+          target.roomId = getRoomAtPoint(cPos.x, cPos.y);
+          broadcast(room, {
+            type: 'player_moved',
+            playerId: target.id,
+            x: cPos.x,
+            y: cPos.y,
+            vx: 0,
+            vy: 0,
+            facing: target.facing,
+            isMoving: false,
+            roomId: target.roomId,
+          });
+        }
+      }
+    }
+  }
+
   for (const action of actions) {
     const botEntry = room.players.get(action.botId);
-    if (!botEntry) continue;
+    if (!botEntry || botEntry.state.isDowned || busyRescueBots.has(action.botId)) continue;
 
     if (action.type === 'move') {
       const clamped = clampToWalkable(action.x, action.y, botEntry.state.x, botEntry.state.y);
@@ -2171,10 +3247,25 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     } else if (action.type === 'chat') {
       emitBotChatInRoom(room, botEntry.state, action.text, now);
     } else if (action.type === 'repair_complete') {
+      const stationRoomId = REPAIR_STATION_MAP.get(action.stationId)?.roomId;
+      if (!canJobRepair(botEntry.state.job, stationRoomId).ok) continue;
+      const repairRes = getShipResources(room.hazards);
+      if ((repairRes.spareParts ?? 0) < 1) continue;
       const prevStatus = room.repairs.status;
       const res = markStationRepaired(room.repairs, action.stationId, botEntry.state.name, now);
       room.repairs = res.round;
       if (res.changed) {
+        const curRes = getShipResources(room.hazards);
+        room.hazards = {
+          ...room.hazards,
+          resources: {
+            ...curRes,
+            spareParts: Math.max(0, (curRes.spareParts ?? 0) - 1),
+          },
+        };
+        const repairPay = computeWorkSalary(botEntry.state.job, stationRoomId, BASE_REPAIR_PAY);
+        botEntry.state.credits = (botEntry.state.credits ?? INITIAL_CREDITS) + repairPay;
+        broadcast(room, { type: 'hazard_state', hazards: room.hazards });
         broadcast(room, {
           type: 'repair_state',
           repairs: room.repairs,
@@ -2186,7 +3277,11 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     } else if (action.type === 'mission_complete') {
       const mission = getMissionById(action.missionId);
       if (!mission) continue;
+      if (mission.type === 'cook' && botEntry.state.job !== 'chef') continue;
+      if (!canJobDoMission(botEntry.state.job, mission.roomId).ok) continue;
       if (!checkMissionResourceCost(room.hazards, mission.type, now).ok) continue;
+      const salaryPay = computeWorkSalary(botEntry.state.job, mission.roomId, BASE_MISSION_PAY);
+      botEntry.state.credits = (botEntry.state.credits ?? INITIAL_CREDITS) + salaryPay;
       botEntry.state.vitals = applyMissionRewardsToVitals(
         botEntry.state.vitals ?? createInitialVitals(),
         mission.type
@@ -2223,9 +3318,13 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           hz = { ...hz, crewScore: hz.crewScore + 75, oxygenLevel: Math.min(100, hz.oxygenLevel + 16) };
           eventMessage = `${botEntry.state.name} tạo thêm ô xi (+16% O₂)!`;
           break;
+        case 'cook':
+          hz = { ...hz, crewScore: hz.crewScore + 100 };
+          eventMessage = `${botEntry.state.name} (Đầu bếp) nấu xong mẻ đồ ăn (-1 Lương thực → +3 Suất ăn)!`;
+          break;
         case 'hydro_harvest':
           hz = { ...hz, crewScore: hz.crewScore + 80, oxygenLevel: Math.min(100, hz.oxygenLevel + 14) };
-          eventMessage = `${botEntry.state.name} thu hoạch rau thủy canh (+1 Lương, +14% O₂)!`;
+          eventMessage = `${botEntry.state.name} thu hoạch rau thủy canh (+2 Lương thực, +14% O₂)!`;
           break;
         case 'ammo_reload':
           hz = { ...hz, crewScore: hz.crewScore + 60 };
@@ -2241,7 +3340,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           break;
         case 'refine_ore':
           hz = { ...hz, crewScore: hz.crewScore + 70 };
-          eventMessage = `${botEntry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +6 Đạn!`;
+          eventMessage = `${botEntry.state.name} điều chế quặng → +2 Tinh thể, +2 Dầu, +2 Linh kiện, +6 Đạn!`;
           break;
         case 'map_scan':
         case 'comms_decode':
@@ -2271,7 +3370,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           break;
         case 'assemble_drone':
           hz = { ...hz, crewScore: hz.crewScore + 80 };
-          eventMessage = `${botEntry.state.name} lắp ráp robot tại Xưởng cơ khí (+1 Kiện, +3 Đạn)!`;
+          eventMessage = `${botEntry.state.name} lắp ráp robot tại Xưởng cơ khí (+1 Kiện, +2 Linh kiện, +3 Đạn)!`;
           break;
         case 'archive_data':
           hz = { ...hz, crewScore: hz.crewScore + 80 };
@@ -2348,11 +3447,27 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       botEntry.state.inventory = used.inventory;
       botEntry.state.vitals = used.vitals;
     } else if (action.type === 'weld_breach') {
+      if (!canJobWeldBreach(botEntry.state.job).ok) continue;
+      const weldRes = getShipResources(room.hazards);
+      if ((weldRes.spareParts ?? 0) < 1) continue;
       const welded = weldHullBreach(room.hazards, botEntry.state.x, botEntry.state.y, action.breachId);
       if (!welded.ok) continue;
-      room.hazards = welded.state;
+      const weldPay =
+        botEntry.state.job === 'mechanic' || botEntry.state.job === 'electrician'
+          ? Math.round(BASE_BREACH_PAY * 1.5)
+          : BASE_BREACH_PAY;
+      botEntry.state.credits = (botEntry.state.credits ?? INITIAL_CREDITS) + weldPay;
+      const postWeldRes = getShipResources(welded.state);
+      room.hazards = {
+        ...welded.state,
+        resources: {
+          ...postWeldRes,
+          spareParts: Math.max(0, (postWeldRes.spareParts ?? 0) - 1),
+        },
+      };
       broadcast(room, { type: 'hazard_state', hazards: room.hazards });
     } else if (action.type === 'scan_map') {
+      if (botEntry.state.job !== 'radar_scanner') continue;
       if (room.hazards.faultsRevealedRound === room.repairs.roundNumber) continue;
       room.hazards = {
         ...room.hazards,
@@ -2360,6 +3475,70 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         faultsRevealedAt: now,
       };
       broadcast(room, { type: 'hazard_state', hazards: room.hazards });
+    } else if (action.type === 'buy_food') {
+      if (botEntry.state.roomId !== 'dining') continue;
+      const curCredits = botEntry.state.credits ?? INITIAL_CREDITS;
+      const curRes = getShipResources(room.hazards);
+      const check = canBuyCanteenItem(curCredits, action.itemId, curRes);
+      if (!check.ok || !check.item) continue;
+      const item = check.item;
+      room.hazards = {
+        ...room.hazards,
+        resources: {
+          ...curRes,
+          ...(item.mealCost ? { cookedMeals: Math.max(0, (curRes.cookedMeals ?? 0) - item.mealCost) } : {}),
+          ...(item.medkitCost ? { medkits: Math.max(0, curRes.medkits - item.medkitCost) } : {}),
+        },
+      };
+      botEntry.state.credits = curCredits - item.price;
+      let chefTipNote = '';
+      if (item.mealCost && item.mealCost > 0) {
+        const chefEntry = Array.from(room.players.values()).find(
+          (p) => !p.state.isDead && p.state.job === 'chef' && p.state.id !== botEntry.state.id
+        );
+        if (chefEntry) {
+          const tip = Math.floor(item.price * 0.5);
+          chefEntry.state.credits = (chefEntry.state.credits ?? INITIAL_CREDITS) + tip;
+          if (!chefEntry.state.isBot) {
+            send(chefEntry.client?.ws, {
+              type: 'player_rescue_state',
+              playerId: chefEntry.state.id,
+              credits: chefEntry.state.credits,
+            });
+          }
+          chefTipNote = ` · Đầu bếp ${chefEntry.state.name} +${tip}🪙`;
+        }
+      }
+      const cv = botEntry.state.vitals ?? createInitialVitals();
+      const bladderDrop = item.id === 'space_coffee' || item.id === 'zen_tea' || item.id === 'smoothie_boost' ? 10 : 6;
+      botEntry.state.vitals = {
+        ...cv,
+        hunger: Math.min(100, cv.hunger + item.hunger),
+        hp: Math.min(100, cv.hp + item.hp),
+        stamina: Math.min(100, cv.stamina + item.stamina),
+        morale: Math.min(100, (cv.morale ?? 80) + item.morale),
+        bladder: Math.max(0, (cv.bladder ?? 100) - bladderDrop),
+        antivirusCharges: Math.min(6, cv.antivirusCharges + (item.antivirusCharges ?? 0)),
+      };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'food_bought',
+          message: `${botEntry.state.name} mua ${item.icon} ${item.name} (-${item.price}🪙${chefTipNote})!`,
+          timestamp: now,
+        },
+      });
+    } else if (action.type === 'use_restroom') {
+      if (botEntry.state.roomId !== 'restroom') continue;
+      const cv = botEntry.state.vitals ?? createInitialVitals();
+      botEntry.state.vitals = {
+        ...cv,
+        bladder: 100,
+        stamina: Math.min(100, cv.stamina + 10),
+        morale: Math.min(100, (cv.morale ?? 80) + 12),
+      };
     } else if (action.type === 'sleep') {
       const curV = botEntry.state.vitals ?? createInitialVitals();
       if (action.sleeping && !isSleepRoom(botEntry.state.roomId)) continue;
@@ -2884,6 +4063,44 @@ async function startServer(): Promise<void> {
               },
             });
             hzChanged = false;
+          } else if (shouldEnterDownedInsteadOfTeleport(room.gameMode)) {
+            if (!entry.state.isDowned) {
+              entry.state.isDowned = true;
+              entry.state.downedAt = now;
+              entry.state.carrierIds = [];
+              entry.state.treatmentProgress = 0;
+              entry.state.vx = 0;
+              entry.state.vy = 0;
+              entry.state.isMoving = false;
+              entry.state.vitals = { ...curV, hp: 0, isSleeping: false };
+              broadcast(room, {
+                type: 'player_rescue_state',
+                playerId: entry.state.id,
+                isDowned: true,
+                downedAt: now,
+                carrierIds: [],
+                treatmentProgress: 0,
+                x: entry.state.x,
+                y: entry.state.y,
+                roomId: entry.state.roomId,
+              });
+              broadcast(room, {
+                type: 'player_vitals',
+                playerId: entry.state.id,
+                vitals: entry.state.vitals,
+              });
+              broadcast(room, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: {
+                  id: crypto.randomUUID(),
+                  kind: 'player_downed',
+                  message: `🆘 ${entry.state.name} đã kiệt sức! Cần 2 người/AI khiêng về Phòng Y tế và chữa trị!`,
+                  timestamp: now,
+                },
+              });
+              hzChanged = false;
+            }
           } else {
             entry.state.x = MEDBAY_RESPAWN_POINT.x;
             entry.state.y = MEDBAY_RESPAWN_POINT.y;
@@ -2944,7 +4161,15 @@ async function startServer(): Promise<void> {
         }
       }
 
-      // Tick gentle survival drift (hunger, stamina, low O2, starvation, sleep)
+      // Tick gentle survival drift (hunger, stamina, low O2, starvation, sleep, morale)
+      const nearBodySet = new Set<string>();
+      for (const b of room.deadBodies) {
+        for (const entry of room.players.values()) {
+          if (!entry.state.isDead && Math.hypot(entry.state.x - b.x, entry.state.y - b.y) < 280) {
+            nearBodySet.add(entry.state.id);
+          }
+        }
+      }
       for (const entry of room.players.values()) {
         if (entry.state.isDead) continue;
         const curV = entry.state.vitals ?? createInitialVitals();
@@ -2956,42 +4181,149 @@ async function startServer(): Promise<void> {
           dayTick.clock,
           dayTick.dayRolledOver
         );
-        entry.state.vitals = sleptVitals;
+        const moraleVitals = tickPlayerMorale(sleptVitals, entry.state.roomId, 1, {
+          powerOutage: Boolean(room.hazards.powerOutage),
+          dayClock: dayTick.clock,
+          nearDeadBody: nearBodySet.has(entry.state.id),
+        });
+        entry.state.vitals = moraleVitals;
         if (dr.needsRespawn) {
-          entry.state.x = MEDBAY_RESPAWN_POINT.x;
-          entry.state.y = MEDBAY_RESPAWN_POINT.y;
-          entry.state.roomId = 'medbay';
-          resetBotBrainInRoom(room, entry.state.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
-          send(entry.client?.ws, {
-            type: 'player_vitals',
-            playerId: entry.state.id,
-            vitals: sleptVitals,
-            respawned: { ...MEDBAY_RESPAWN_POINT },
-          });
-          broadcast(room, {
-            type: 'player_moved',
-            playerId: entry.state.id,
-            x: MEDBAY_RESPAWN_POINT.x,
-            y: MEDBAY_RESPAWN_POINT.y,
-            vx: 0,
-            vy: 0,
-            facing: 0,
-            isMoving: false,
-            roomId: 'medbay',
-          }, entry.state.id);
+          if (shouldEnterDownedInsteadOfTeleport(room.gameMode)) {
+            if (!entry.state.isDowned) {
+              entry.state.isDowned = true;
+              entry.state.downedAt = now;
+              entry.state.carrierIds = [];
+              entry.state.treatmentProgress = 0;
+              entry.state.vx = 0;
+              entry.state.vy = 0;
+              entry.state.isMoving = false;
+              entry.state.vitals = { ...moraleVitals, hp: 0, isSleeping: false };
+              broadcast(room, {
+                type: 'player_rescue_state',
+                playerId: entry.state.id,
+                isDowned: true,
+                downedAt: now,
+                carrierIds: [],
+                treatmentProgress: 0,
+                x: entry.state.x,
+                y: entry.state.y,
+                roomId: entry.state.roomId,
+              });
+              broadcast(room, {
+                type: 'player_vitals',
+                playerId: entry.state.id,
+                vitals: entry.state.vitals,
+              });
+              broadcast(room, {
+                type: 'hazard_state',
+                hazards: room.hazards,
+                event: {
+                  id: crypto.randomUUID(),
+                  kind: 'player_downed',
+                  message: `🆘 ${entry.state.name} đã kiệt sức! Cần 2 người/AI khiêng về Phòng Y tế và chữa trị!`,
+                  timestamp: now,
+                },
+              });
+            } else {
+              entry.state.vitals = { ...moraleVitals, hp: 0, isSleeping: false };
+            }
+          } else {
+            entry.state.x = MEDBAY_RESPAWN_POINT.x;
+            entry.state.y = MEDBAY_RESPAWN_POINT.y;
+            entry.state.roomId = 'medbay';
+            resetBotBrainInRoom(room, entry.state.id, MEDBAY_RESPAWN_POINT.x, MEDBAY_RESPAWN_POINT.y, now);
+            send(entry.client?.ws, {
+              type: 'player_vitals',
+              playerId: entry.state.id,
+              vitals: moraleVitals,
+              respawned: { ...MEDBAY_RESPAWN_POINT },
+            });
+            broadcast(room, {
+              type: 'player_moved',
+              playerId: entry.state.id,
+              x: MEDBAY_RESPAWN_POINT.x,
+              y: MEDBAY_RESPAWN_POINT.y,
+              vx: 0,
+              vy: 0,
+              facing: 0,
+              isMoving: false,
+              roomId: 'medbay',
+            }, entry.state.id);
+          }
         } else if (
-          Math.floor(curV.hp) !== Math.floor(sleptVitals.hp) ||
-          Math.floor(curV.hunger) !== Math.floor(sleptVitals.hunger) ||
-          Math.floor(curV.stamina) !== Math.floor(sleptVitals.stamina) ||
-          Boolean(curV.isSleeping) !== Boolean(sleptVitals.isSleeping) ||
-          Math.floor((curV.sleepHoursToday ?? 0) * 4) !== Math.floor((sleptVitals.sleepHoursToday ?? 0) * 4) ||
-          Math.floor(curV.sleepDebtHours ?? 0) !== Math.floor(sleptVitals.sleepDebtHours ?? 0)
+          Math.floor(curV.hp) !== Math.floor(moraleVitals.hp) ||
+          Math.floor(curV.hunger) !== Math.floor(moraleVitals.hunger) ||
+          Math.floor(curV.stamina) !== Math.floor(moraleVitals.stamina) ||
+          Math.floor(curV.morale ?? 85) !== Math.floor(moraleVitals.morale ?? 85) ||
+          Boolean(curV.isSleeping) !== Boolean(moraleVitals.isSleeping) ||
+          Math.floor((curV.sleepHoursToday ?? 0) * 4) !== Math.floor((moraleVitals.sleepHoursToday ?? 0) * 4) ||
+          Math.floor(curV.sleepDebtHours ?? 0) !== Math.floor(moraleVitals.sleepDebtHours ?? 0)
         ) {
           broadcast(room, {
             type: 'player_vitals',
             playerId: entry.state.id,
-            vitals: sleptVitals,
+            vitals: moraleVitals,
           });
+        }
+      }
+
+      // Tick Voyage random events, campaign progression & autonomous drones
+      const voyage = ensureVoyageState(room.hazards, now);
+      if (voyage.activeEvent && now >= voyage.activeEvent.expiresAt) {
+        voyage.activeEvent = null;
+        hzChanged = true;
+      } else if (!voyage.activeEvent && now >= voyage.nextEventAt && !room.meeting?.active) {
+        const evt = spawnRandomVoyageEvent(voyage, now);
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: { ...room.hazards, voyage: { ...voyage } },
+          event: { id: crypto.randomUUID(), kind: 'voyage_event', message: `${evt.title}: ${evt.description}`, timestamp: now },
+        });
+        hzChanged = false;
+      }
+      if (!room.meeting?.active && !room.matchEnd) {
+        const prog = advanceCampaignProgress(voyage, 0.55);
+        if (prog.bossSpawned) {
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: { ...room.hazards, voyage: { ...voyage } },
+            event: { id: crypto.randomUUID(), kind: 'voyage_event', message: `CẢNH BÁO TRÙM: ${prog.bossSpawned} đang chặn đường tàu K-8!`, timestamp: now },
+          });
+          hzChanged = false;
+        }
+        const droneTick = tickShipDrones(voyage, room.hazards, room.repairs, now, 1);
+        if (voyage.drones.length > 0) hzChanged = true;
+        if (droneTick.repairedStationId) {
+          const repRes = markStationRepaired(room.repairs, droneTick.repairedStationId, 'Drone Sửa chữa', now);
+          if (repRes.changed) {
+            room.repairs = repRes.round;
+            broadcast(room, { type: 'repair_state', repairs: room.repairs, lastFixed: { stationId: droneTick.repairedStationId, playerName: 'Drone' } });
+          }
+        }
+        if (droneTick.weldedBreachId) {
+          const targetBreach = (room.hazards.hullBreaches ?? []).find((b) => b.id === droneTick.weldedBreachId);
+          if (targetBreach) {
+            const wb = weldHullBreach(room.hazards, targetBreach.x, targetBreach.y, targetBreach.id, 9999);
+            if (wb.ok) room.hazards = { ...wb.state, voyage: { ...voyage } };
+          }
+        }
+        if (droneTick.collectedOre) {
+          room.hazards = {
+            ...room.hazards,
+            resources: { ...room.hazards.resources, rawOre: Math.min(99, room.hazards.resources.rawOre + droneTick.collectedOre) },
+            voyage: { ...voyage },
+          };
+          hzChanged = true;
+        }
+        if (droneTick.scoutAlert) {
+          const p = createMapPing('zombie', droneTick.scoutAlert.roomId, { id: 'drone', name: 'Drone Trinh sát', colorId: 'jade' }, now, crypto.randomUUID());
+          room.hazards = { ...room.hazards, pings: [...pruneExpiredPings(room.hazards.pings, now).slice(-4), p], voyage: { ...voyage } };
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: room.hazards,
+            event: { id: crypto.randomUUID(), kind: 'ping_sent', message: droneTick.scoutAlert.label, timestamp: now },
+          });
+          hzChanged = false;
         }
       }
 

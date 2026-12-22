@@ -31,7 +31,8 @@ export type RoomId =
   | 'robotics_bay'
   | 'navigation_archive'
   | 'water_plant'
-  | 'shuttle_bay';
+  | 'shuttle_bay'
+  | 'career_hall';
 
 export interface Rect {
   x: number;
@@ -232,6 +233,8 @@ export interface PlayerVitals {
   sleepDebtHours?: number;
   /** Crew morale / Tinh thần 0..100 */
   morale?: number;
+  /** Bladder comfort / Vệ sinh 0..100 (100 = thoải mái, 0 = rất cần đi vệ sinh) */
+  bladder?: number;
 }
 
 export type SubRole = 'normal' | 'underground_engineer' | 'double_agent';
@@ -256,14 +259,49 @@ export interface PlayerState {
   vitals?: PlayerVitals;
   inventory?: InventoryItem[];
   specialty?: CrewSpecialty;
+  job?: CrewJobId;
+  /** Tiền lương dùng để mua đồ ăn tại căng tin (Phòng nấu ăn) */
+  credits?: number;
   subRole?: SubRole;
   currentTask?: string;
   missionCombo?: number;
   comboExpiresAt?: number;
+  /** Non-classic downed state: stays in place until 2 players/AI carry to medbay & treat */
+  isDowned?: boolean;
+  downedAt?: number;
+  carrierIds?: string[];
+  treatmentProgress?: number;
 }
 
-// --- Special Crew Roles & Room Custom Settings ---
+// --- Special Crew Roles, Selectable Careers (0-1 per room) & Room Custom Settings ---
 export type CrewSpecialty = 'engineer' | 'medic' | 'scout' | 'mechanic';
+export type CrewJobId =
+  | 'doctor'            // medbay
+  | 'chef'              // dining
+  | 'chief_pilot'       // helm
+  | 'asteroid_breaker'  // turret
+  | 'electrician'       // electrical
+  | 'mechanic'          // main_engine
+  | 'turbine_tech_1'    // aux_engine_1
+  | 'turbine_tech_2'    // aux_engine_2
+  | 'turbine_tech_3'    // aux_engine_3
+  | 'shield_operator'   // shields
+  | 'radar_scanner'     // map_room
+  | 'patroller'         // armory
+  | 'biologist'         // bio_lab
+  | 'quartermaster'     // cargo_bay
+  | 'botanist'          // hydroponics
+  | 'zen_keeper'        // zen_oxygen
+  | 'fitness_coach'     // gym
+  | 'comms_officer'     // comms
+  | 'miner'             // asteroid_collector
+  | 'logistics_officer' // supply_dock
+  | 'refinery_worker'   // ore_refinery
+  | 'astronomer'        // observatory
+  | 'robotics_engineer' // robotics_bay
+  | 'archivist'         // navigation_archive
+  | 'water_engineer'    // water_plant
+  | 'shuttle_pilot';    // shuttle_bay
 export type DifficultyLevel = 'easy' | 'normal' | 'hard';
 
 export interface RoomSettings {
@@ -406,7 +444,8 @@ export type RoomMissionType =
   | 'assemble_drone'
   | 'archive_data'
   | 'purify_water'
-  | 'shuttle_prep';
+  | 'shuttle_prep'
+  | 'assign_career';
 
 export interface RepairStationDef {
   id: string;
@@ -607,8 +646,12 @@ export interface ShipResources {
   supplyCrates: number;
   /** Lương thực (nhận từ tàu tiếp tế hoặc thu hoạch nhà kính) */
   rations: number;
-  /** Bộ vật tư y tế (nhận từ tàu tiếp tế) */
+  /** Bộ vật tư y tế (nhận từ tàu tiếp tế hoặc kho hàng) */
   medkits: number;
+  /** Suất ăn đã nấu chín (chỉ Đầu bếp nấu từ Lương thực tại Phòng ăn, dùng để bán ở Căng tin) */
+  cookedMeals?: number;
+  /** Linh kiện sửa chữa & hàn vỏ tàu (do Thợ luyện quặng, Kỹ sư Robot hoặc Thủ kho sản xuất) */
+  spareParts?: number;
 }
 
 export interface ShipHazardState {
@@ -784,7 +827,14 @@ export interface ShipEventNotice {
     | 'boss_hit'
     | 'boss_defeated'
     | 'cctv_sabotaged'
-    | 'morale_boosted';
+    | 'morale_boosted'
+    | 'job_changed'
+    | 'player_downed'
+    | 'player_carried'
+    | 'player_revived'
+    | 'salary_paid'
+    | 'food_bought'
+    | 'restroom_used';
   message: string;
   timestamp: number;
 }
@@ -832,6 +882,12 @@ export type ClientToServerMessage =
   | { type: 'select_route'; route: CampaignRouteKind }
   | { type: 'drone_action'; action: 'build' | 'upgrade'; kind: DroneKind }
   | { type: 'sabotage_cctv' }
+  | { type: 'select_job'; job: CrewJobId }
+  | { type: 'buy_food'; itemId: string }
+  | { type: 'use_restroom' }
+  | { type: 'carry_downed'; targetId: string }
+  | { type: 'drop_downed'; targetId?: string }
+  | { type: 'treat_downed'; targetId: string }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -871,6 +927,19 @@ export type ServerToClientMessage =
   | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
   | { type: 'player_inventory'; playerId: string; inventory: InventoryItem[] }
+  | {
+      type: 'player_rescue_state';
+      playerId: string;
+      job?: CrewJobId;
+      credits?: number;
+      isDowned?: boolean;
+      downedAt?: number;
+      carrierIds?: string[];
+      treatmentProgress?: number;
+      x?: number;
+      y?: number;
+      roomId?: RoomId | null;
+    }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 
 // Fast peer-to-peer data channel packet
