@@ -1,3 +1,12 @@
+import type {
+  AiCommandKind,
+  MvpBadgeAward,
+  PersonalUpgradeKey,
+  PersonalUpgrades,
+  PlayerMatchStats,
+  ShiftGoal,
+} from './features';
+
 export type GamePhase = 'title' | 'playing';
 export type GameMode = 'classic' | 'survival' | 'zombie';
 
@@ -271,6 +280,14 @@ export interface PlayerState {
   downedAt?: number;
   carrierIds?: string[];
   treatmentProgress?: number;
+  /** Personal credit upgrades & active shift goals */
+  personalUpgrades?: PersonalUpgrades;
+  shiftGoals?: ShiftGoal[];
+  matchStats?: PlayerMatchStats;
+  /** When active, hides player's true suit color and name from others (saboteur disguise) */
+  disguisedUntil?: number;
+  /** Timestamp when this crew member is due for their next routine medical checkup */
+  nextCheckupAt?: number;
 }
 
 // --- Special Crew Roles, Selectable Careers (0-1 per room) & Room Custom Settings ---
@@ -375,10 +392,13 @@ export interface MatchEndState {
     | 'crew_eliminated'
     | 'emergency_expired'
     | 'zombies_eradicated'
-    | 'zombie_wiped';
+    | 'zombie_wiped'
+    | 'ship_sabotaged';
   impostorIds: string[];
   impostorNames: string[];
   endedAt: number;
+  leaderboard?: PlayerMatchStats[];
+  mvpAwards?: MvpBadgeAward[];
 }
 
 export interface SocialState {
@@ -402,6 +422,12 @@ export interface SocialState {
   rosterLockAt?: number;
   /** Active match mode */
   gameMode?: GameMode;
+  /** True if a hidden saboteur is active in survival mode (does not reveal identity) */
+  survivalSaboteurActive?: boolean;
+  /** Private cooldown maps for the recipient's saboteur abilities */
+  disguiseCooldowns?: Record<string, number>;
+  blackoutCooldowns?: Record<string, number>;
+  damageCooldowns?: Record<string, number>;
 }
 
 export type RepairTaskType =
@@ -834,7 +860,18 @@ export interface ShipEventNotice {
     | 'player_revived'
     | 'salary_paid'
     | 'food_bought'
-    | 'restroom_used';
+    | 'restroom_used'
+    | 'personal_upgrade'
+    | 'shift_completed'
+    | 'ai_command'
+    | 'saboteur_blackout'
+    | 'saboteur_disguise'
+    | 'saboteur_damage'
+    | 'planet_landed'
+    | 'medical_checkup'
+    | 'armory_weapon_taken'
+    | 'boarding_victory'
+    | 'boarding_defeat';
   message: string;
   timestamp: number;
 }
@@ -888,6 +925,28 @@ export type ClientToServerMessage =
   | { type: 'carry_downed'; targetId: string }
   | { type: 'drop_downed'; targetId?: string }
   | { type: 'treat_downed'; targetId: string }
+  | { type: 'buy_personal_upgrade'; key: PersonalUpgradeKey | 'medkit' }
+  | { type: 'ai_command'; command: AiCommandKind }
+  | { type: 'saboteur_blackout' }
+  | { type: 'saboteur_disguise' }
+  | { type: 'saboteur_damage' }
+  | {
+      type: 'planet_collect';
+      loot?: Partial<ShipResources>;
+      ammo?: number;
+      rescuedName?: string;
+      rescuedColorId?: string;
+      secretSaboteur?: boolean;
+    }
+  | { type: 'perform_checkup'; targetId: string }
+  | { type: 'take_armory_weapon'; itemType: 'laser_rifle' | 'plasma_sprayer' | 'nano_shield' }
+  | {
+      type: 'boarding_result';
+      outcome: 'victory' | 'defeat';
+      enemiesDefeated: number;
+      alliesSurvived: number;
+      loot?: Partial<ShipResources>;
+    }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -910,6 +969,7 @@ export type ServerToClientMessage =
       specialty?: CrewSpecialty;
       fellowImpostorIds?: string[];
       killCooldownUntil?: number;
+      isSurvivalSaboteur?: boolean;
       gameMode?: GameMode;
       settings?: RoomSettings;
       isHost: boolean;
@@ -923,10 +983,19 @@ export type ServerToClientMessage =
   | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }
   | { type: 'hazard_state'; hazards: ShipHazardState; event?: ShipEventNotice }
   | { type: 'social_state'; social: SocialState }
-  | { type: 'role_assigned'; role: PlayerRole; specialty?: CrewSpecialty; subRole?: SubRole; fellowImpostorIds: string[]; killCooldownUntil: number }
+  | { type: 'role_assigned'; role: PlayerRole; specialty?: CrewSpecialty; subRole?: SubRole; isSurvivalSaboteur?: boolean; fellowImpostorIds: string[]; killCooldownUntil: number }
   | { type: 'vent_teleported'; playerId: string; x: number; y: number; roomId: RoomId; toVentId: string }
   | { type: 'player_vitals'; playerId: string; vitals: PlayerVitals; respawned?: { x: number; y: number; toSpawn?: boolean; afterMeeting?: boolean } }
   | { type: 'player_inventory'; playerId: string; inventory: InventoryItem[] }
+  | {
+      type: 'player_features';
+      playerId: string;
+      personalUpgrades?: PersonalUpgrades;
+      shiftGoals?: ShiftGoal[];
+      disguisedUntil?: number;
+      matchStats?: PlayerMatchStats;
+      nextCheckupAt?: number;
+    }
   | {
       type: 'player_rescue_state';
       playerId: string;

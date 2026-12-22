@@ -58,6 +58,12 @@ export function DiningShopModal({
     if (item.antivirusCharges) {
       parts.push({ label: `+${item.antivirusCharges} Kháng virus`, cls: 'text-lime-300 border-lime-400/30 bg-lime-500/10' });
     }
+    if (item.grantInventoryItem) {
+      parts.push({
+        label: '🎒 Cất vào túi đồ [I]',
+        cls: 'text-cyan-200 border-cyan-400/45 bg-cyan-500/15',
+      });
+    }
     return parts;
   };
 
@@ -194,6 +200,8 @@ export function DiningShopModal({
                       ? 'Hết Bộ y tế'
                       : !canAfford
                       ? `Thiếu ${item.price - credits} 🪙`
+                      : item.grantInventoryItem
+                      ? `Mua cất vào túi (${item.price} 🪙)`
                       : `Mua ngay (${item.price} 🪙)`}
                   </button>
                 </div>

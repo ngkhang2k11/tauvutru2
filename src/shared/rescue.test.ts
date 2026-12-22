@@ -21,11 +21,14 @@ import {
   DOCTOR_REVIVE_HP,
   DOCTOR_TREAT_DURATION_SEC,
   DOWNED_REVIVE_HP,
+  DUO_CARRY_SPEED_MUL,
   REQUIRED_CARRIERS,
+  SOLO_CARRY_SPEED_MUL,
   TREAT_DURATION_SEC,
   canJoinCarry,
   canTreatDowned,
   computeCarriedPosition,
+  getCarrySpeedMultiplier,
   getReviveHp,
   getTreatDurationSec,
   shouldEnterDownedInsteadOfTeleport,
@@ -53,7 +56,10 @@ test('carrying a downed player enforces 2 distinct nearby living carriers', () =
   downed.carrierIds = ['p1'];
   assert.equal(canJoinCarry(r1, downed).ok, false);
   assert.equal(canJoinCarry(r2, downed).ok, true);
-  assert.equal(computeCarriedPosition([r1]), null);
+  assert.deepEqual(computeCarriedPosition([r1]), { x: 520, y: 510 });
+  assert.equal(getCarrySpeedMultiplier(1), SOLO_CARRY_SPEED_MUL);
+  assert.equal(getCarrySpeedMultiplier(2), DUO_CARRY_SPEED_MUL);
+  assert.ok(SOLO_CARRY_SPEED_MUL < DUO_CARRY_SPEED_MUL);
 
   downed.carrierIds = ['p1', 'p2'];
   assert.equal(canJoinCarry(r3, downed).ok, false);

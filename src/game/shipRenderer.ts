@@ -5,6 +5,7 @@ import {
   getFlashlightProfile,
   pruneExpiredPings,
 } from '../shared/enhancements';
+import { getPersonalVisionMul } from '../shared/features';
 import { ROOM_MISSIONS } from '../shared/missions';
 import { FAULT_TYPE_META, REPAIR_STATIONS, REPAIR_STATION_MAP } from '../shared/repairs';
 import { CORRIDORS, DOORWAYS, PROPS, ROOMS, ROOM_MAP } from '../shared/shipLayout';
@@ -459,8 +460,9 @@ export class ShipRenderer {
       const selfScreenX = viewportW / 2 + shakeX + (selfPlayer.x - camX) * zoom;
       const selfScreenY = viewportH / 2 + shakeY + (selfPlayer.y - camY) * zoom;
       const profile = getFlashlightProfile(selfPlayer.inventory, hazards.upgrades, selfPlayer.specialty);
-      const innerR = Math.max(70, profile.innerR * zoom);
-      const outerR = Math.max(115, profile.outerR * zoom);
+      const opticMul = getPersonalVisionMul(selfPlayer.personalUpgrades);
+      const innerR = Math.max(70, profile.innerR * opticMul * zoom);
+      const outerR = Math.max(115, profile.outerR * opticMul * zoom);
 
       ctx.save();
       if (profile.hasFlashlight) {
@@ -474,7 +476,7 @@ export class ShipRenderer {
         ctx.fillRect(0, 0, viewportW, viewportH);
 
         // Bright directional beam cone along facing direction
-        const coneLen = profile.coneLen * zoom;
+        const coneLen = profile.coneLen * opticMul * zoom;
         const coneGrad = ctx.createRadialGradient(selfScreenX, selfScreenY, 8, selfScreenX, selfScreenY, coneLen);
         coneGrad.addColorStop(0, 'rgba(254, 249, 195, 0.28)');
         coneGrad.addColorStop(0.6, 'rgba(253, 224, 71, 0.14)');
@@ -505,12 +507,14 @@ export class ShipRenderer {
       ctx.restore();
     }
 
-    // Subtle pulsing red emergency edge glow when repair timer is low, power is out, or HP is critical
+    // Subtle pulsing red/amber emergency edge glow when repair timer is low, power is out, night alert, or HP is critical
     const lowTimer = repairRound?.status === 'active' && repairRound.endsAt - Date.now() < 25000;
     const lowHp = Boolean(selfPlayer && !viewerIsDead && (selfPlayer.vitals?.hp ?? 100) < 35);
-    if (lowTimer || hazards?.powerOutage || lowHp) {
-      const pulse = (Math.sin(time * (lowHp ? 6.5 : 3.2)) + 1) * 0.5;
-      const alpha = lowHp ? 0.18 + pulse * 0.18 : 0.07 + pulse * 0.09;
+    const isNightAlert = hazards?.dayClock?.phase === 'night';
+    if (lowTimer || hazards?.powerOutage || lowHp || isNightAlert) {
+      const pulse = (Math.sin(time * (lowHp ? 6.5 : isNightAlert && !lowTimer ? 1.8 : 3.2)) + 1) * 0.5;
+      const alpha = lowHp ? 0.18 + pulse * 0.18 : lowTimer || hazards?.powerOutage ? 0.07 + pulse * 0.09 : 0.045 + pulse * 0.04;
+      const color = lowHp || lowTimer || hazards?.powerOutage ? '244, 63, 94' : '99, 102, 241';
       ctx.save();
       const edge = ctx.createRadialGradient(
         viewportW / 2,
@@ -520,8 +524,8 @@ export class ShipRenderer {
         viewportH / 2,
         Math.max(viewportW, viewportH) * 0.65
       );
-      edge.addColorStop(0, 'rgba(244, 63, 94, 0)');
-      edge.addColorStop(1, `rgba(244, 63, 94, ${alpha})`);
+      edge.addColorStop(0, `rgba(${color}, 0)`);
+      edge.addColorStop(1, `rgba(${color}, ${alpha})`);
       ctx.fillStyle = edge;
       ctx.fillRect(0, 0, viewportW, viewportH);
       ctx.restore();
@@ -3649,7 +3653,10 @@ export class ShipRenderer {
     // Dead players leave bodies on the floor only — no ghosts are rendered for anyone.
     if (p.isDead) return;
 
-    const suit = SUIT_MAP.get(p.colorId) ?? SUIT_COLORS[0];
+    const isDisguised = Boolean(p.disguisedUntil && p.disguisedUntil > Date.now() && !p.isDead);
+    const suit = isDisguised
+      ? { id: 'stealth', label: 'Ẩn', primary: '#1e293b', shadow: '#090d16', visor: '#64748b' }
+      : SUIT_MAP.get(p.colorId) ?? SUIT_COLORS[0];
     const bob = p.isDead
       ? Math.sin(time * 3.4 + p.x * 0.04) * 6 - 6
       : p.isMoving
@@ -3660,6 +3667,8 @@ export class ShipRenderer {
     ctx.translate(p.x, p.y);
     if (p.isDead) {
       ctx.globalAlpha = isSelf ? 0.62 : 0.45;
+    } else if (isDisguised) {
+      ctx.globalAlpha = isSelf ? 0.58 : 0.72;
     }
 
     if (isSelf) {
@@ -3743,10 +3752,15 @@ export class ShipRenderer {
 
     const jobMeta = getJobMeta(p.job);
     const jobPrefix = jobMeta ? `${jobMeta.icon} ` : '';
+    const hideIdentity = isDisguised && !isSelf && !isFellowImpostor;
     const labelText = p.isDead
       ? `${p.name} (Hồn)`
       : isDowned
-      ? `🆘 ${p.name}`
+      ? `🆘 ${hideIdentity ? '???' : p.name}`
+      : hideIdentity
+      ? '???'
+      : isDisguised && isSelf
+      ? `${p.name} (Ẩn)`
       : p.isRescued
       ? `★ ${jobPrefix}${p.name}`
       : `${jobPrefix}${p.name}`;
@@ -3754,6 +3768,8 @@ export class ShipRenderer {
     const textW = Math.max(40, ctx.measureText(labelText).width + 12);
     ctx.fillStyle = isDowned
       ? 'rgba(136, 19, 55, 0.92)'
+      : hideIdentity
+      ? 'rgba(15, 23, 42, 0.92)'
       : isSelf
       ? 'rgba(15, 23, 42, 0.88)'
       : p.isRescued
@@ -3766,6 +3782,8 @@ export class ShipRenderer {
       ? '#bae6fd'
       : isDowned
       ? '#fecdd3'
+      : hideIdentity
+      ? '#94a3b8'
       : isFellowImpostor
       ? '#fb7185'
       : isSelf

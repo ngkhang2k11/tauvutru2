@@ -1,6 +1,13 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { normalizeRoomCode } from '../shared/physics';
 import type {
+  AiCommandKind,
+  PersonalUpgradeKey,
+  PersonalUpgrades,
+  PlayerMatchStats,
+  ShiftGoal,
+} from '../shared/features';
+import type {
   CampaignRouteKind,
   ChatMessage,
   ClientToServerMessage,
@@ -24,6 +31,7 @@ import type {
   ServerToClientMessage,
   ShipEventNotice,
   ShipHazardState,
+  ShipResources,
   ShipUpgrades,
   SocialState,
   SubRole,
@@ -46,6 +54,7 @@ export interface NetworkCallbacks {
     role?: PlayerRole;
     fellowImpostorIds?: string[];
     killCooldownUntil?: number;
+    isSurvivalSaboteur?: boolean;
     isHost: boolean;
     gameMode?: GameMode;
     specialty?: CrewSpecialty;
@@ -74,9 +83,18 @@ export interface NetworkCallbacks {
   onRoleAssigned?: (payload: {
     role: PlayerRole;
     subRole?: SubRole;
+    isSurvivalSaboteur?: boolean;
     fellowImpostorIds: string[];
     killCooldownUntil: number;
     specialty?: CrewSpecialty;
+  }) => void;
+  onPlayerFeatures?: (payload: {
+    playerId: string;
+    personalUpgrades?: PersonalUpgrades;
+    shiftGoals?: ShiftGoal[];
+    disguisedUntil?: number;
+    matchStats?: PlayerMatchStats;
+    nextCheckupAt?: number;
   }) => void;
   onPlayerVitals?: (payload: {
     playerId: string;
@@ -877,6 +895,53 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'treat_downed', targetId });
   }
 
+  sendBuyPersonalUpgrade(key: PersonalUpgradeKey | 'medkit'): void {
+    this.sendCommand({ type: 'buy_personal_upgrade', key });
+  }
+
+  sendAiCommand(command: AiCommandKind): void {
+    this.sendCommand({ type: 'ai_command', command });
+  }
+
+  sendSaboteurBlackout(): void {
+    this.sendCommand({ type: 'saboteur_blackout' });
+  }
+
+  sendSaboteurDisguise(): void {
+    this.sendCommand({ type: 'saboteur_disguise' });
+  }
+
+  sendSaboteurDamage(): void {
+    this.sendCommand({ type: 'saboteur_damage' });
+  }
+
+  sendPlanetCollect(payload: {
+    loot?: Partial<ShipResources>;
+    ammo?: number;
+    rescuedName?: string;
+    rescuedColorId?: string;
+    secretSaboteur?: boolean;
+  }): void {
+    this.sendCommand({ type: 'planet_collect', ...payload });
+  }
+
+  sendPerformCheckup(targetId: string): void {
+    this.sendCommand({ type: 'perform_checkup', targetId });
+  }
+
+  sendTakeArmoryWeapon(itemType: 'laser_rifle' | 'plasma_sprayer' | 'nano_shield'): void {
+    this.sendCommand({ type: 'take_armory_weapon', itemType });
+  }
+
+  sendBoardingResult(payload: {
+    outcome: 'victory' | 'defeat';
+    enemiesDefeated: number;
+    alliesSurvived: number;
+    loot?: Partial<ShipResources>;
+  }): void {
+    this.sendCommand({ type: 'boarding_result', ...payload });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -907,6 +972,7 @@ export class ShipNetworkClient {
           role: msg.role,
           fellowImpostorIds: msg.fellowImpostorIds,
           killCooldownUntil: msg.killCooldownUntil,
+          isSurvivalSaboteur: msg.isSurvivalSaboteur,
           isHost: msg.isHost,
           gameMode: msg.gameMode,
           specialty: msg.specialty,
@@ -1002,9 +1068,21 @@ export class ShipNetworkClient {
         this.cb.onRoleAssigned?.({
           role: msg.role,
           subRole: msg.subRole,
+          isSurvivalSaboteur: msg.isSurvivalSaboteur,
           fellowImpostorIds: msg.fellowImpostorIds,
           killCooldownUntil: msg.killCooldownUntil,
           specialty: msg.specialty,
+        });
+        break;
+
+      case 'player_features':
+        this.cb.onPlayerFeatures?.({
+          playerId: msg.playerId,
+          personalUpgrades: msg.personalUpgrades,
+          shiftGoals: msg.shiftGoals,
+          disguisedUntil: msg.disguisedUntil,
+          matchStats: msg.matchStats,
+          nextCheckupAt: msg.nextCheckupAt,
         });
         break;
 

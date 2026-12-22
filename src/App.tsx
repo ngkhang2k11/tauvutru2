@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BoardingBattleModal } from './components/BoardingBattleModal';
 import { CctvModal } from './components/CctvModal';
 import { DefeatModal } from './components/DefeatModal';
 import { DiningShopModal } from './components/DiningShopModal';
@@ -11,6 +12,7 @@ import { MatchEndModal } from './components/MatchEndModal';
 import { MeetingModal } from './components/MeetingModal';
 import { MissionModal } from './components/MissionModal';
 import { MobileControls } from './components/MobileControls';
+import { PlanetLandingModal } from './components/PlanetLandingModal';
 import { RepairMinigameModal } from './components/RepairMinigameModal';
 import { ShipMapModal } from './components/ShipMapModal';
 import { ShipUpgradesModal } from './components/ShipUpgradesModal';
@@ -22,6 +24,7 @@ import { ShipGameEngine, type HudSnapshot } from './game/engine';
 import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
 import { CREW_SPECIALTY_META } from './shared/enhancements';
+import { CHECKUP_RANGE, isCheckupDue, type AiCommandKind, type PersonalUpgradeKey } from './shared/features';
 import { isSleepRoom } from './shared/dayNight';
 import {
   INITIAL_CREDITS,
@@ -91,7 +94,10 @@ export default function App() {
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
   const [ventPanelOpen, setVentPanelOpen] = useState(false);
   const [helmOpen, setHelmOpen] = useState(false);
+  const [boardingOpen, setBoardingOpen] = useState(false);
   const [voyageOpen, setVoyageOpen] = useState(false);
+  const [planetOpen, setPlanetOpen] = useState(false);
+  const [planetLandCount, setPlanetLandCount] = useState(0);
   const [jobHallOpen, setJobHallOpen] = useState(false);
   const [diningShopOpen, setDiningShopOpen] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -103,6 +109,7 @@ export default function App() {
   const [hazards, setHazards] = useState<ShipHazardState | null>(null);
   const [socialState, setSocialState] = useState<SocialState | null>(null);
   const [selfRole, setSelfRole] = useState<PlayerRole>('crew');
+  const [isSurvivalSaboteur, setIsSurvivalSaboteur] = useState(false);
   const [selfSubRole, setSelfSubRole] = useState<SubRole>('normal');
   const [selfSpecialty, setSelfSpecialty] = useState<CrewSpecialty | null>(null);
   const [fellowImpostorIds, setFellowImpostorIds] = useState<string[]>([]);
@@ -200,6 +207,7 @@ export default function App() {
         setVentPanelOpen(false);
         setHelmOpen(false);
         setVoyageOpen(false);
+        setPlanetOpen(false);
         setJobHallOpen(false);
         setDiningShopOpen(false);
         setActiveRepairStationId(null);
@@ -208,6 +216,7 @@ export default function App() {
         setHazards(null);
         setSocialState(null);
         setSelfRole('crew');
+        setIsSurvivalSaboteur(false);
         setSelfSubRole('normal');
         setSelfSpecialty(null);
         setFellowImpostorIds([]);
@@ -225,6 +234,7 @@ export default function App() {
         hazards: nextHazards,
         social,
         role,
+        isSurvivalSaboteur: joinedSaboteur,
         specialty,
         fellowImpostorIds: fellowIds,
         gameMode: joinedMode,
@@ -243,6 +253,7 @@ export default function App() {
         setHazards(nextHazards);
         setSocialState(social ?? null);
         setSelfRole(role ?? 'crew');
+        setIsSurvivalSaboteur(Boolean(joinedSaboteur));
         setSelfSpecialty(specialty ?? null);
         setFellowImpostorIds(fellowIds ?? []);
         const me = players.find((p) => p.id === myId);
@@ -281,6 +292,9 @@ export default function App() {
       },
       onPlayerRescueState: (payload) => {
         engineRef.current?.applyRescueState(payload);
+      },
+      onPlayerFeatures: (payload) => {
+        engineRef.current?.setPlayerFeatures(payload);
       },
       onPlayerJoined: (player) => {
         engineRef.current?.upsertRemotePlayer(player);
@@ -419,6 +433,32 @@ export default function App() {
           } else if (event.kind === 'food_bought' || event.kind === 'restroom_used') {
             sound.playShieldCharge();
             showRepairToast(event.message, 'sky');
+          } else if (
+            event.kind === 'shift_completed' ||
+            event.kind === 'personal_upgrade' ||
+            event.kind === 'planet_landed' ||
+            event.kind === 'medical_checkup' ||
+            event.kind === 'boarding_victory'
+          ) {
+            sound.playRoundComplete();
+            showRepairToast(event.message, 'emerald');
+          } else if (event.kind === 'armory_weapon_taken') {
+            sound.playShieldCharge();
+            showRepairToast(event.message, 'sky');
+          } else if (event.kind === 'boarding_defeat') {
+            sound.playHullImpact();
+            showRepairToast(event.message, 'rose');
+          } else if (event.kind === 'ai_command') {
+            sound.playClick();
+            showRepairToast(event.message, 'cyan');
+          } else if (
+            event.kind === 'saboteur_blackout' ||
+            event.kind === 'saboteur_damage' ||
+            event.kind === 'saboteur_disguise'
+          ) {
+            sound.playOutbreakAlert();
+            if (event.kind !== 'saboteur_disguise') engineRef.current?.triggerImpactShake();
+            showRepairToast(event.message, 'rose');
           }
           // Intentionally omit toasts for routine player/AI actions (shooting asteroids, missions, crafting, upgrades, defenses, welding, scanning, etc.)
         }
@@ -430,15 +470,18 @@ export default function App() {
         }
         engineRef.current?.setSocialState(nextSocial);
       },
-      onRoleAssigned: ({ role, subRole, specialty, fellowImpostorIds: fellowIds }) => {
+      onRoleAssigned: ({ role, isSurvivalSaboteur: assignedSaboteur, subRole, specialty, fellowImpostorIds: fellowIds }) => {
         const nextSub = subRole ?? 'normal';
         setSelfRole(role);
+        setIsSurvivalSaboteur(Boolean(assignedSaboteur));
         setSelfSubRole(nextSub);
         setSelfSpecialty(specialty ?? null);
         setFellowImpostorIds(fellowIds);
         engineRef.current?.setRoleInfo(role, fellowIds, nextSub);
         if (role === 'impostor') {
           showRepairToast('Vai trò bí mật: BẠN LÀ KẺ SÁT NHÂN! [Q] Giết · [C] Cửa · [V] Cống · [X] Lỗi khẩn.', 'rose');
+        } else if (assignedSaboteur) {
+          showRepairToast('Vai trò bí mật: KẺ PHÁ HOẠI (Cầm cự)! Phá tàu, bật mất điện & ẩn màu da để tàu hỏng!', 'rose');
         } else if (nextSub !== 'normal') {
           const meta = SUB_ROLE_META[nextSub];
           showRepairToast(`Vai trò đặc biệt: ${meta.name}! ${meta.desc}`, 'cyan');
@@ -558,14 +601,16 @@ export default function App() {
         doorPanelOpen ||
         ventPanelOpen ||
         helmOpen ||
+        boardingOpen ||
         voyageOpen ||
+        planetOpen ||
         jobHallOpen ||
         diningShopOpen ||
         meetingActive ||
         Boolean(matchEnd) ||
         isDefeated
     );
-  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, voyageOpen, jobHallOpen, diningShopOpen, meetingActive, matchEnd, isDefeated]);
+  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, boardingOpen, voyageOpen, planetOpen, jobHallOpen, diningShopOpen, meetingActive, matchEnd, isDefeated]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -580,6 +625,7 @@ export default function App() {
       setVentPanelOpen(false);
       setHelmOpen(false);
       setVoyageOpen(false);
+      setPlanetOpen(false);
       setJobHallOpen(false);
       setDiningShopOpen(false);
     }
@@ -711,18 +757,19 @@ export default function App() {
           !doorPanelOpen &&
           !ventPanelOpen &&
           !helmOpen &&
+          !boardingOpen &&
           !voyageOpen &&
           !jobHallOpen &&
           !diningShopOpen;
 
-        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !voyageOpen && !jobHallOpen) {
+        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !voyageOpen && !jobHallOpen) {
           ev.preventDefault();
           handleOpenMap();
-        } else if (key === 'y' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !jobHallOpen) {
+        } else if (key === 'y' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !jobHallOpen) {
           ev.preventDefault();
           sound.playClick();
           setVoyageOpen((open) => !open);
-        } else if (key === 'j' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !voyageOpen) {
+        } else if (key === 'j' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !voyageOpen) {
           ev.preventDefault();
           sound.playClick();
           setJobHallOpen((open) => !open);
@@ -734,13 +781,33 @@ export default function App() {
             ev.preventDefault();
             netRef.current?.sendCarryDowned(hud.nearestDownedId);
           }
-        } else if (key === 't' && noOverlay && !hud.selfIsDead && !hud.selfIsDowned && hud.nearestDownedId && hud.nearestDownedRoomId === 'medbay') {
-          ev.preventDefault();
-          const check = canJobTreatDowned(hud.selfJob);
-          if (!check.ok) {
-            showRepairToast(check.reason ?? 'Chỉ Bác sĩ mới chữa trị được!', 'rose');
-          } else {
-            netRef.current?.sendTreatDowned(hud.nearestDownedId);
+        } else if (key === 't' && noOverlay && !hud.selfIsDead && !hud.selfIsDowned) {
+          if (hud.nearestDownedId && hud.nearestDownedRoomId === 'medbay') {
+            ev.preventDefault();
+            const check = canJobTreatDowned(hud.selfJob);
+            if (!check.ok) {
+              showRepairToast(check.reason ?? 'Chỉ Bác sĩ mới chữa trị được!', 'rose');
+            } else {
+              netRef.current?.sendTreatDowned(hud.nearestDownedId);
+            }
+          } else if (hud.selfJob === 'doctor') {
+            const selfP = hud.players.find((p) => p.id === selfId);
+            if (selfP) {
+              const nowCheck = Date.now();
+              const dueTarget = hud.players.find(
+                (p) =>
+                  p.id !== selfId &&
+                  !p.isDead &&
+                  !p.isDowned &&
+                  isCheckupDue(p.nextCheckupAt, nowCheck) &&
+                  (Math.hypot(p.x - selfP.x, p.y - selfP.y) <= CHECKUP_RANGE ||
+                    (selfP.roomId === 'medbay' && p.roomId === 'medbay'))
+              );
+              if (dueTarget) {
+                ev.preventDefault();
+                netRef.current?.sendPerformCheckup(dueTarget.id);
+              }
+            }
           }
         } else if (key === 'n' && noOverlay && !hud.selfIsDead && !hud.selfIsDowned && hud.currentRoomId === 'restroom') {
           ev.preventDefault();
@@ -889,6 +956,7 @@ export default function App() {
     doorPanelOpen,
     ventPanelOpen,
     helmOpen,
+    boardingOpen,
     voyageOpen,
     jobHallOpen,
     diningShopOpen,
@@ -968,6 +1036,7 @@ export default function App() {
     setVentPanelOpen(false);
     setHelmOpen(false);
     setVoyageOpen(false);
+    setPlanetOpen(false);
     setJobHallOpen(false);
     setDiningShopOpen(false);
     setActiveRepairStationId(null);
@@ -976,6 +1045,7 @@ export default function App() {
     setHazards(null);
     setSocialState(null);
     setSelfRole('crew');
+    setIsSurvivalSaboteur(false);
     setSelfSubRole('normal');
     setSelfSpecialty(null);
     setRoomSettings(null);
@@ -1197,6 +1267,45 @@ export default function App() {
     }
   }, []);
 
+  const handleBuyPersonalUpgrade = useCallback((key: PersonalUpgradeKey | 'medkit') => {
+    sound.unlock();
+    sound.playClick();
+    netRef.current?.sendBuyPersonalUpgrade(key);
+  }, []);
+
+  const handleAiCommand = useCallback((command: AiCommandKind) => {
+    sound.unlock();
+    sound.playPing();
+    netRef.current?.sendAiCommand(command);
+  }, []);
+
+  const handleSaboteurBlackout = useCallback(() => {
+    sound.unlock();
+    sound.playOutbreakAlert();
+    netRef.current?.sendSaboteurBlackout();
+  }, []);
+
+  const handleSaboteurDisguise = useCallback(() => {
+    sound.unlock();
+    sound.playVent();
+    netRef.current?.sendSaboteurDisguise();
+  }, []);
+
+  const handleSaboteurDamage = useCallback(() => {
+    sound.unlock();
+    sound.playHullImpact();
+    netRef.current?.sendSaboteurDamage();
+  }, []);
+
+  const handleOpenPlanetLanding = useCallback(() => {
+    if (hud.selfIsDead) return;
+    sound.unlock();
+    sound.playShieldCharge();
+    setVoyageOpen(false);
+    setPlanetLandCount((c) => c + 1);
+    setPlanetOpen(true);
+  }, [hud.selfIsDead]);
+
   const fellowImpostorSet = useMemo(() => new Set(fellowImpostorIds), [fellowImpostorIds]);
 
   const activeRepairTask =
@@ -1373,6 +1482,31 @@ export default function App() {
               sound.playClick();
               netRef.current?.sendTreatDowned(targetId);
             }}
+            isSurvivalSaboteur={isSurvivalSaboteur}
+            onAiCommand={handleAiCommand}
+            onSaboteurBlackout={handleSaboteurBlackout}
+            onSaboteurDisguise={handleSaboteurDisguise}
+            onSaboteurDamage={handleSaboteurDamage}
+            onLandPlanet={handleOpenPlanetLanding}
+            onPerformCheckup={(targetId) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendPerformCheckup(targetId);
+            }}
+            onTakeArmoryWeapon={(itemType) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendTakeArmoryWeapon(itemType);
+            }}
+            onQuickEatRation={(itemId) => {
+              handleUseItem(itemId);
+            }}
+            onStartBoarding={() => {
+              sound.unlock();
+              sound.playClick();
+              setHelmOpen(false);
+              setBoardingOpen(true);
+            }}
           />
 
           <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
@@ -1384,6 +1518,26 @@ export default function App() {
             selfId={selfId}
             hazards={hazards}
             onCombatEvent={handleHelmCombatEvent}
+            onStartBoarding={() => {
+              setHelmOpen(false);
+              setBoardingOpen(true);
+            }}
+          />
+
+          <BoardingBattleModal
+            open={boardingOpen}
+            players={hud.players}
+            selfId={selfId}
+            inventory={inventory}
+            onTakeWeapon={(itemType) => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendTakeArmoryWeapon(itemType);
+            }}
+            onFinish={(outcome) => {
+              netRef.current?.sendBoardingResult(outcome);
+            }}
+            onClose={() => setBoardingOpen(false)}
           />
 
           <ShipMapModal
@@ -1413,9 +1567,12 @@ export default function App() {
             hazards={hazards}
             currentRoomId={hud.currentRoomId}
             selfIsDead={hud.selfIsDead}
+            selfCredits={hud.selfCredits}
+            personalUpgrades={hud.players.find((p) => p.id === selfId)?.personalUpgrades}
             onUpgradeShip={handleUpgradeShip}
             onPlaceDefense={handlePlaceDefense}
             onActivateFog={handleActivateFog}
+            onBuyPersonalUpgrade={handleBuyPersonalUpgrade}
           />
 
           <InventoryModal
@@ -1443,6 +1600,21 @@ export default function App() {
             onMerchantTrade={handleMerchantTrade}
             onSelectRoute={handleSelectRoute}
             onDroneAction={handleDroneAction}
+            onLandPlanet={handleOpenPlanetLanding}
+          />
+
+          <PlanetLandingModal
+            open={planetOpen}
+            sectorIndex={(hazards?.voyage?.campaign?.sectorIndex ?? 0) + planetLandCount}
+            gameMode={gameMode}
+            onClose={() => {
+              setPlanetOpen(false);
+              netRef.current?.sendVoyageAction('claim_planet');
+            }}
+            onCollect={(payload) => {
+              sound.playShieldCharge();
+              netRef.current?.sendPlanetCollect(payload);
+            }}
           />
 
           <JobHallModal

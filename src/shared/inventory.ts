@@ -334,6 +334,7 @@ export function useConsumableItem(
   } else if (item.type === 'ration_pack') {
     nextVitals.hunger = clamp(nextVitals.hunger + 45);
     nextVitals.stamina = clamp(nextVitals.stamina + 25);
+    nextVitals.morale = clamp((nextVitals.morale ?? 80) + 6);
   } else {
     return {
       ok: false,

@@ -191,8 +191,8 @@ export function createInitialResources(): ShipResources {
 }
 
 export const INITIAL_BLADDER = 92;
-export const BLADDER_DRAIN_MOVE_PER_SEC = 0.42;
-export const BLADDER_DRAIN_IDLE_PER_SEC = 0.28;
+export const BLADDER_DRAIN_MOVE_PER_SEC = 0.14;
+export const BLADDER_DRAIN_IDLE_PER_SEC = 0.08;
 export const BLADDER_URGENT_THRESHOLD = 20;
 
 export function getBladderValue(vitals?: PlayerVitals | null): number {
@@ -1608,11 +1608,15 @@ export function tickPlayerVitals(
   vitals: PlayerVitals,
   oxygenLevel: number,
   isMoving: boolean,
-  dtSec: number
+  dtSec: number,
+  bladderDrainMul = 1
 ): { vitals: PlayerVitals; needsRespawn: boolean } {
   const clamp = (v: number) => Math.max(0, Math.min(100, v));
   const hungerDrain = (isMoving ? 0.52 : 0.34) * dtSec;
-  const bladderDrain = (isMoving ? BLADDER_DRAIN_MOVE_PER_SEC : BLADDER_DRAIN_IDLE_PER_SEC) * dtSec;
+  const bladderDrain =
+    (isMoving ? BLADDER_DRAIN_MOVE_PER_SEC : BLADDER_DRAIN_IDLE_PER_SEC) *
+    dtSec *
+    Math.max(0.2, Math.min(1.5, bladderDrainMul));
   const bladder = clamp((vitals.bladder ?? INITIAL_BLADDER) - bladderDrain);
   const staminaDelta = (isMoving ? -0.65 : 1.8) * dtSec - (bladder <= 15 ? 0.4 * dtSec : 0);
 

@@ -55,6 +55,7 @@ interface VoyageHubModalProps {
   onMerchantTrade: (offerId: string) => void;
   onSelectRoute: (route: CampaignRouteKind) => void;
   onDroneAction: (action: 'build' | 'upgrade', kind: DroneKind) => void;
+  onLandPlanet?: () => void;
 }
 
 const DRONE_KINDS: DroneKind[] = ['repair', 'collector', 'scout'];
@@ -84,6 +85,7 @@ export function VoyageHubModal({
   onMerchantTrade,
   onSelectRoute,
   onDroneAction,
+  onLandPlanet,
 }: VoyageHubModalProps) {
   const [tab, setTab] = useState<VoyageTab>('events');
   // Simple interactive relaxation mini-game in Morale tab (match 3 glowing tiles in order)
@@ -462,14 +464,26 @@ export function VoyageHubModal({
                       Phát hiện mỏ khoáng sản tại {sectorMeta.name}. Cử đội xuống thu thập Quặng, Tinh thể & Dầu động cơ!
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={selfIsDead}
-                    onClick={() => onVoyageAction('claim_planet')}
-                    className="min-h-[40px] rounded-lg bg-cyan-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-cyan-300 disabled:opacity-50"
-                  >
-                    Thu thập khoáng sản
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    {onLandPlanet && (
+                      <button
+                        type="button"
+                        disabled={selfIsDead}
+                        onClick={onLandPlanet}
+                        className="min-h-[40px] rounded-lg bg-emerald-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-300 disabled:opacity-50"
+                      >
+                        Hạ cánh khám phá & cứu người
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={selfIsDead}
+                      onClick={() => onVoyageAction('claim_planet')}
+                      className="min-h-[40px] rounded-lg bg-cyan-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-cyan-300 disabled:opacity-50"
+                    >
+                      Thu thập khoáng sản
+                    </button>
+                  </div>
                 </div>
               )}
 

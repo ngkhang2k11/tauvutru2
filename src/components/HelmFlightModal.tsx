@@ -17,6 +17,7 @@ interface HelmFlightModalProps {
   selfId: string;
   hazards: ShipHazardState | null;
   onCombatEvent: (event: HelmCombatEventPayload) => void;
+  onStartBoarding?: () => void;
 }
 
 interface Vec2 {
@@ -46,6 +47,19 @@ interface EnemyShip {
   maxHp: number;
   fireCd: number;
   facing: number;
+  isFlagship?: boolean;
+  label: string;
+}
+
+interface AllyShip {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: number;
+  fireCd: number;
 }
 
 interface Bolt {
@@ -78,6 +92,7 @@ export function HelmFlightModal({
   selfId,
   hazards,
   onCombatEvent,
+  onStartBoarding,
 }: HelmFlightModalProps) {
   const [stage, setStage] = useState<'setup' | 'flying'>('setup');
   const [role, setRole] = useState<HelmRole>('pilot');
@@ -206,20 +221,28 @@ export function HelmFlightModal({
       });
     };
 
+    const allyShips: AllyShip[] = [
+      { id: 1, name: 'Hộ tống Alpha', x: ARENA_W * 0.36, y: ARENA_H * 0.3, vx: 0, vy: 0, facing: 0, fireCd: 0.7 },
+      { id: 2, name: 'Hộ tống Beta', x: ARENA_W * 0.36, y: ARENA_H * 0.7, vx: 0, vy: 0, facing: 0, fireCd: 1.0 },
+    ];
+
     const spawnEnemy = () => {
-      const fromRight = Math.random() < 0.5;
-      const x = fromRight ? ARENA_W + 26 : -26;
+      const fromRight = Math.random() < 0.6;
+      const x = fromRight ? ARENA_W + 28 : -28;
       const y = 60 + Math.random() * (ARENA_H - 120);
+      const isFlagship = Math.random() < 0.32;
       enemies.push({
         id: nextId++,
         x,
         y,
-        vx: fromRight ? -75 : 75,
-        vy: (Math.random() - 0.5) * 50,
-        hp: 4,
-        maxHp: 4,
-        fireCd: 1.4 + Math.random() * 1.1,
+        vx: fromRight ? -70 : 70,
+        vy: (Math.random() - 0.5) * 45,
+        hp: isFlagship ? 8 : 4,
+        maxHp: isFlagship ? 8 : 4,
+        fireCd: 1.3 + Math.random() * 1.0,
         facing: fromRight ? Math.PI : 0,
+        isFlagship,
+        label: isFlagship ? 'Chiến hạm địch' : 'Tàu địch',
       });
     };
 
@@ -277,9 +300,9 @@ export function HelmFlightModal({
         rockSpawnCd = 1.45 + Math.random() * 0.9;
       }
       enemySpawnCd -= dt;
-      if (enemySpawnCd <= 0 && enemies.length < 3) {
+      if (enemySpawnCd <= 0 && enemies.length < 5) {
         spawnEnemy();
-        enemySpawnCd = 6.2 + Math.random() * 3.0;
+        enemySpawnCd = 4.6 + Math.random() * 2.4;
       }
 
       // --- PILOT CONTROL (Player OR Smart Predictive AI Pilot) ---
@@ -511,8 +534,34 @@ export function HelmFlightModal({
 
         en.fireCd -= dt;
         if (en.fireCd <= 0) {
-          fireBolt(en.x, en.y, en.facing, false, 310);
-          en.fireCd = 2.0 + Math.random() * 1.0;
+          fireBolt(en.x, en.y, en.facing, false, en.isFlagship ? 335 : 300);
+          en.fireCd = (en.isFlagship ? 1.55 : 2.0) + Math.random() * 0.9;
+        }
+      }
+
+      // --- UPDATE ALLIED ESCORT FIGHTERS ---
+      for (let i = 0; i < allyShips.length; i++) {
+        const al = allyShips[i];
+        const orbitAng = now * 0.0008 + i * Math.PI;
+        const targetX = shipX + Math.cos(orbitAng) * 95;
+        const targetY = shipY + Math.sin(orbitAng) * 78;
+        al.vx += (targetX - al.x) * 3.2 * dt;
+        al.vy += (targetY - al.y) * 3.2 * dt;
+        al.vx *= Math.pow(0.12, dt);
+        al.vy *= Math.pow(0.12, dt);
+        al.x = Math.max(20, Math.min(ARENA_W - 20, al.x + al.vx * dt));
+        al.y = Math.max(20, Math.min(ARENA_H - 20, al.y + al.vy * dt));
+        let nearest: EnemyShip | null = null;
+        let nd = Infinity;
+        for (const en of enemies) {
+          const d = Math.hypot(en.x - al.x, en.y - al.y);
+          if (d < nd) { nd = d; nearest = en; }
+        }
+        al.facing = nearest ? Math.atan2(nearest.y - al.y, nearest.x - al.x) : shipFacing;
+        al.fireCd -= dt;
+        if (nearest && nd < 480 && al.fireCd <= 0) {
+          fireBolt(al.x, al.y, al.facing, true, 490);
+          al.fireCd = 0.85 + Math.random() * 0.35;
         }
       }
 
@@ -645,12 +694,37 @@ export function HelmFlightModal({
         ctx.restore();
       }
 
-      // Enemy Raider Ships
+      // Allied Escort Fighters (BLUE/GREEN names)
+      for (const al of allyShips) {
+        ctx.save();
+        ctx.translate(al.x, al.y);
+        ctx.rotate(al.facing);
+        ctx.fillStyle = '#0f766e';
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(11, 0);
+        ctx.lineTo(-9, -7);
+        ctx.lineTo(-6, 0);
+        ctx.lineTo(-9, 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = 'bold 10px "Be Vietnam Pro", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(al.name, al.x, al.y - 14);
+      }
+
+      // Enemy Raider & Flagship Warships (RED names)
       for (const en of enemies) {
+        const sc = en.isFlagship ? 1.45 : 1;
         ctx.save();
         ctx.translate(en.x, en.y);
         ctx.rotate(en.facing);
-        ctx.fillStyle = '#881337';
+        ctx.scale(sc, sc);
+        ctx.fillStyle = en.isFlagship ? '#4c0519' : '#881337';
         ctx.strokeStyle = '#fb7185';
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -662,11 +736,16 @@ export function HelmFlightModal({
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-        // HP bar
+        // HP bar + red name label
+        const bw = en.isFlagship ? 44 : 32;
         ctx.fillStyle = 'rgba(15,23,42,0.85)';
-        ctx.fillRect(en.x - 16, en.y - 22, 32, 4);
+        ctx.fillRect(en.x - bw / 2, en.y - 22 * sc, bw, 4);
         ctx.fillStyle = '#fb7185';
-        ctx.fillRect(en.x - 15, en.y - 21, 30 * (en.hp / en.maxHp), 2);
+        ctx.fillRect(en.x - bw / 2 + 1, en.y - 22 * sc + 1, (bw - 2) * (en.hp / en.maxHp), 2);
+        ctx.fillStyle = '#fb7185';
+        ctx.font = en.isFlagship ? 'bold 11px "Be Vietnam Pro", sans-serif' : '600 9.5px "Be Vietnam Pro", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(en.label, en.x, en.y - 26 * sc);
       }
 
       // Bolts
@@ -767,10 +846,10 @@ export function HelmFlightModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface flex w-full max-w-5xl flex-col overflow-hidden rounded-2xl"
+        className="hud-surface flex max-h-[calc(100dvh-1rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl sm:max-h-[calc(100dvh-2rem)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-700/60 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
             <Navigation className="h-5 w-5 text-sky-300" />
             <div>
@@ -797,102 +876,120 @@ export function HelmFlightModal({
         </div>
 
         {stage === 'setup' ? (
-          <div className="space-y-4 p-4 sm:p-5">
-            <div>
-              <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                <Crosshair className="h-4 w-4 text-amber-300" />
-                Chọn vai trò bạn đảm nhiệm
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 touch-pan-y space-y-4 overflow-y-auto overscroll-contain p-4 sm:p-5">
+              <div>
+                <span className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <Crosshair className="h-4 w-4 text-amber-300" />
+                  Chọn vai trò bạn đảm nhiệm
+                </span>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setRole('pilot')}
+                    className={`rounded-xl border p-3 text-left transition ${
+                      role === 'pilot'
+                        ? 'border-sky-400 bg-sky-500/20 text-white'
+                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold">
+                      <Navigation className="h-4 w-4 text-sky-300" /> Lái tàu (Pilot)
+                    </div>
+                    <p className="mt-1 text-xs text-slate-300">
+                      Bạn lái tàu K-8 né thiên thạch & đạn địch; AI cộng sự tự động bắn trả.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRole('gunner')}
+                    className={`rounded-xl border p-3 text-left transition ${
+                      role === 'gunner'
+                        ? 'border-amber-400 bg-amber-500/20 text-white'
+                        : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-bold">
+                      <Crosshair className="h-4 w-4 text-amber-300" /> Bắn đạn (Gunner)
+                    </div>
+                    <p className="mt-1 text-xs text-slate-300">
+                      Bạn ngắm bắn tàu thù địch & thiên thạch; AI cộng sự tự động lái né.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs">
+                  <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+                    <Users className="h-4 w-4 text-emerald-300" />
+                    Chọn cộng sự AI (tối thiểu 2 AI)
+                  </span>
+                  <span className="font-mono text-emerald-300">
+                    Đã chọn: {selectedBotIds.length}/4
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {availableBots.map((bot) => {
+                    const picked = selectedBotIds.includes(bot.id);
+                    return (
+                      <button
+                        key={bot.id}
+                        type="button"
+                        onClick={() => toggleBot(bot.id)}
+                        className={`rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition ${
+                          picked
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                            : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        <div className="truncate">{bot.name}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          {picked ? '✓ Cộng sự buồng lái' : 'Chọn hỗ trợ'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {availableBots.length < 2 && (
+                  <p className="mt-2 text-xs text-rose-300">
+                    Cần ít nhất 2 AI còn sống trên tàu để khởi động chế độ lái tàu.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-700/60 bg-[#0d1624] px-4 py-3 sm:px-5">
+              <span className="text-xs text-slate-400">
+                {selectedBotIds.length < 2
+                  ? 'Chọn tối thiểu 2 AI để xuất kích'
+                  : `Sẵn sàng với ${selectedBotIds.length} cộng sự AI`}
               </span>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center gap-2">
+                {onStartBoarding && (
+                  <button
+                    type="button"
+                    onClick={onStartBoarding}
+                    className="shrink-0 rounded-xl border border-rose-400/60 bg-rose-500/20 px-4 py-2.5 text-sm font-bold text-rose-100 transition hover:bg-rose-500/35"
+                  >
+                    ⚔ Đổ bộ giáp lá cà
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setRole('pilot')}
-                  className={`rounded-xl border p-3 text-left transition ${
-                    role === 'pilot'
-                      ? 'border-sky-400 bg-sky-500/20 text-white'
-                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
-                  }`}
+                  disabled={selectedBotIds.length < 2}
+                  onClick={() => setStage('flying')}
+                  className="shrink-0 rounded-xl bg-sky-400 px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  <div className="flex items-center gap-2 font-bold">
-                    <Navigation className="h-4 w-4 text-sky-300" /> Lái tàu (Pilot)
-                  </div>
-                  <p className="mt-1 text-xs text-slate-300">
-                    Bạn lái tàu K-8 né thiên thạch & đạn địch; AI cộng sự tự động bắn trả.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRole('gunner')}
-                  className={`rounded-xl border p-3 text-left transition ${
-                    role === 'gunner'
-                      ? 'border-amber-400 bg-amber-500/20 text-white'
-                      : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 font-bold">
-                    <Crosshair className="h-4 w-4 text-amber-300" /> Bắn đạn (Gunner)
-                  </div>
-                  <p className="mt-1 text-xs text-slate-300">
-                    Bạn ngắm bắn tàu thù địch & thiên thạch; AI cộng sự tự động lái né.
-                  </p>
+                  Bắt đầu xuất kích ({selectedBotIds.length} AI)
                 </button>
               </div>
-            </div>
-
-            <div>
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-slate-200">
-                  <Users className="h-4 w-4 text-emerald-300" />
-                  Chọn cộng sự AI (tối thiểu 2 AI)
-                </span>
-                <span className="font-mono text-emerald-300">
-                  Đã chọn: {selectedBotIds.length}/4
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {availableBots.map((bot) => {
-                  const picked = selectedBotIds.includes(bot.id);
-                  return (
-                    <button
-                      key={bot.id}
-                      type="button"
-                      onClick={() => toggleBot(bot.id)}
-                      className={`rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition ${
-                        picked
-                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
-                          : 'border-slate-700 bg-slate-900/70 text-slate-300 hover:border-slate-500'
-                      }`}
-                    >
-                      <div className="truncate">{bot.name}</div>
-                      <div className="text-[10px] font-normal text-slate-400">
-                        {picked ? '✓ Cộng sự buồng lái' : 'Chọn hỗ trợ'}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-              {availableBots.length < 2 && (
-                <p className="mt-2 text-xs text-rose-300">
-                  Cần ít nhất 2 AI còn sống trên tàu để khởi động chế độ lái tàu.
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={selectedBotIds.length < 2}
-                onClick={() => setStage('flying')}
-                className="rounded-xl bg-sky-400 px-5 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Bắt đầu xuất kích ({selectedBotIds.length} AI)
-              </button>
             </div>
           </div>
         ) : (
-          <div className="flex flex-col">
+          <div className="flex min-h-0 flex-1 flex-col">
             {/* Compact top telemetry bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#050a14] px-3 py-1.5 font-mono text-[11px] sm:px-4">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#050a14] px-3 py-1.5 font-mono text-[11px] sm:px-4">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="flex items-center gap-1 text-sky-300">
                   <Shield className="h-3.5 w-3.5" /> Khiên: {shieldHits}
@@ -907,18 +1004,33 @@ export function HelmFlightModal({
                   <Sparkles className="h-3.5 w-3.5" /> Hạ: {kills} tàu · {rocksCleared} đá
                 </span>
               </div>
-              <div className="text-slate-300">
-                Quặng +{lootSummary.ore} · TT +{lootSummary.crystals} · Dầu +{lootSummary.oil} · Đạn +{lootSummary.ammo}
-                {partnerNames.length > 0 && ` · AI: ${partnerNames.join(', ')}`}
+              <div className="flex flex-wrap items-center gap-2 text-slate-300">
+                <span>
+                  Quặng +{lootSummary.ore} · TT +{lootSummary.crystals} · Dầu +{lootSummary.oil} · Đạn +{lootSummary.ammo}
+                  {partnerNames.length > 0 && ` · AI: ${partnerNames.join(', ')}`}
+                </span>
+                {onStartBoarding && (
+                  <button
+                    type="button"
+                    onClick={onStartBoarding}
+                    className={`rounded-lg border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                      kills >= 3 || breachCount > 0
+                        ? 'animate-pulse border-rose-300 bg-rose-500/35 text-white hover:bg-rose-500/50'
+                        : 'border-rose-400/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/30'
+                    }`}
+                  >
+                    ⚔ Tràn sang tàu địch!
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="relative bg-[#040812]">
+            <div className="relative flex min-h-0 flex-1 items-center justify-center bg-[#040812]">
               <canvas
                 ref={canvasRef}
                 width={ARENA_W}
                 height={ARENA_H}
-                className="block h-auto max-h-[68vh] w-full cursor-crosshair touch-none"
+                className="block h-auto max-h-[68vh] max-w-full w-full cursor-crosshair touch-none"
                 onMouseMove={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * ARENA_W;

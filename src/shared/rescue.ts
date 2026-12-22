@@ -1,6 +1,8 @@
 import type { GameMode, PlayerState } from './types';
 
 export const REQUIRED_CARRIERS = 2;
+export const SOLO_CARRY_SPEED_MUL = 0.56;
+export const DUO_CARRY_SPEED_MUL = 0.92;
 export const CARRY_RANGE = 115;
 export const TREAT_RANGE = 135;
 export const TREAT_DURATION_SEC = 3.2;
@@ -86,10 +88,16 @@ export function canTreatDowned(
   return { ok: true };
 }
 
+export function getCarrySpeedMultiplier(carrierCount: number): number {
+  if (carrierCount <= 0) return 1;
+  if (carrierCount === 1) return SOLO_CARRY_SPEED_MUL;
+  return DUO_CARRY_SPEED_MUL;
+}
+
 export function computeCarriedPosition(
   carriers: Pick<PlayerState, 'x' | 'y'>[]
 ): { x: number; y: number } | null {
-  if (carriers.length < REQUIRED_CARRIERS) return null;
+  if (carriers.length < 1) return null;
   let sx = 0;
   let sy = 0;
   for (const c of carriers) {

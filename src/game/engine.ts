@@ -13,8 +13,9 @@ import { getPlayerSpeedMultiplier } from '../shared/enhancements';
 import { HULL_BREACH_WELD_RANGE, getBladderSpeedMultiplier } from '../shared/shipHazards';
 import { ITEM_CATALOG, getBestAntiZombieWeapon } from '../shared/inventory';
 import { canPlayerUseVent, getMoraleSpeedMultiplier } from '../shared/voyageSystems';
+import { getPersonalSpeedMul } from '../shared/features';
 import { INITIAL_CREDITS, getJobSpeedMul } from '../shared/jobs';
-import { CARRY_RANGE, TREAT_RANGE } from '../shared/rescue';
+import { CARRY_RANGE, TREAT_RANGE, getCarrySpeedMultiplier } from '../shared/rescue';
 import {
   PLAYER_SPEED,
   SHIP_SCALE,
@@ -434,6 +435,24 @@ export class ShipGameEngine {
     const p = this.players.get(playerId);
     if (!p) return;
     p.inventory = inventory;
+    this.hudDirty = true;
+  }
+
+  setPlayerFeatures(payload: {
+    playerId: string;
+    personalUpgrades?: PlayerState['personalUpgrades'];
+    shiftGoals?: PlayerState['shiftGoals'];
+    disguisedUntil?: number;
+    matchStats?: PlayerState['matchStats'];
+    nextCheckupAt?: number;
+  }): void {
+    const p = this.players.get(payload.playerId);
+    if (!p) return;
+    if (payload.personalUpgrades) p.personalUpgrades = payload.personalUpgrades;
+    if (payload.shiftGoals) p.shiftGoals = payload.shiftGoals;
+    if (typeof payload.disguisedUntil === 'number') p.disguisedUntil = payload.disguisedUntil;
+    if (payload.matchStats) p.matchStats = payload.matchStats;
+    if (typeof payload.nextCheckupAt === 'number') p.nextCheckupAt = payload.nextCheckupAt;
     this.hudDirty = true;
   }
 
@@ -953,12 +972,21 @@ export class ShipGameEngine {
     const mag = Math.hypot(ix, iy);
     let vx = 0;
     let vy = 0;
+    let carrySpeedMul = 1;
+    for (const pl of this.players.values()) {
+      if (pl.isDowned && !pl.isDead && pl.carrierIds?.includes(self.id)) {
+        carrySpeedMul = getCarrySpeedMultiplier(pl.carrierIds.length);
+        break;
+      }
+    }
     const speedMul =
       getPlayerSpeedMultiplier(self, this.hazards?.upgrades, Date.now()) *
       getSleepSpeedMultiplier(self.vitals, this.hazards?.dayClock) *
       getMoraleSpeedMultiplier(self.vitals) *
       getBladderSpeedMultiplier(self.vitals) *
-      getJobSpeedMul(self.job);
+      getJobSpeedMul(self.job) *
+      getPersonalSpeedMul(self.personalUpgrades) *
+      carrySpeedMul;
     if (mag > 0.05) {
       const scale = Math.min(1, mag);
       vx = (ix / mag) * PLAYER_SPEED * speedMul * scale;

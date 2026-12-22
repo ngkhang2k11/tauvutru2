@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Shield, Sparkles, Wind, Wrench, X } from 'lucide-react';
+import { Coins, Shield, Sparkles, Wind, Wrench, X } from 'lucide-react';
 import {
   DEFENSE_CATALOG,
   DEFENSE_PROTECTED_ROOMS,
@@ -13,6 +13,14 @@ import {
   createInitialUpgrades,
   getUpgradeCost,
 } from '../shared/enhancements';
+import {
+  PERSONAL_UPGRADE_CATALOG,
+  PORTABLE_MEDKIT_COST,
+  createInitialPersonalUpgrades,
+  getPersonalUpgradeCost,
+  type PersonalUpgradeKey,
+  type PersonalUpgrades,
+} from '../shared/features';
 import { getRoomById } from '../shared/shipLayout';
 import { getShipResources } from '../shared/shipHazards';
 import type { DefenseKind, RoomId, ShipHazardState, ShipUpgrades } from '../shared/types';
@@ -23,9 +31,12 @@ interface ShipUpgradesModalProps {
   hazards: ShipHazardState | null;
   currentRoomId: RoomId | null;
   selfIsDead: boolean;
+  selfCredits?: number;
+  personalUpgrades?: PersonalUpgrades;
   onUpgradeShip: (upgrade: keyof ShipUpgrades) => void;
   onPlaceDefense: (kind: DefenseKind, roomId: RoomId) => void;
   onActivateFog: (roomId: RoomId) => void;
+  onBuyPersonalUpgrade?: (key: PersonalUpgradeKey | 'medkit') => void;
 }
 
 const UPGRADE_KEYS: (keyof ShipUpgrades)[] = [
@@ -41,11 +52,14 @@ export function ShipUpgradesModal({
   hazards,
   currentRoomId,
   selfIsDead,
+  selfCredits = 0,
+  personalUpgrades,
   onUpgradeShip,
   onPlaceDefense,
   onActivateFog,
+  onBuyPersonalUpgrade,
 }: ShipUpgradesModalProps) {
-  const [tab, setTab] = useState<'upgrades' | 'defense'>('upgrades');
+  const [tab, setTab] = useState<'upgrades' | 'personal' | 'defense'>('upgrades');
   const [selectedRoom, setSelectedRoom] = useState<RoomId>('electrical');
 
   if (!open || !hazards) return null;
@@ -93,11 +107,11 @@ export function ShipUpgradesModal({
           </button>
         </div>
 
-        <div className="mb-4 flex gap-2">
+        <div className="mb-4 flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setTab('upgrades')}
-            className={`flex-1 rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+            className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold transition sm:text-sm ${
               tab === 'upgrades'
                 ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
                 : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:text-slate-200'
@@ -108,15 +122,27 @@ export function ShipUpgradesModal({
           </button>
           <button
             type="button"
+            onClick={() => setTab('personal')}
+            className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold transition sm:text-sm ${
+              tab === 'personal'
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Coins className="mr-1.5 inline h-4 w-4" />
+            Cá nhân ({selfCredits}🪙)
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('defense')}
-            className={`flex-1 rounded-xl border px-3 py-2 text-sm font-semibold transition ${
+            className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold transition sm:text-sm ${
               tab === 'defense'
                 ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
                 : 'border-slate-700 bg-slate-900/70 text-slate-400 hover:text-slate-200'
             }`}
           >
             <Shield className="mr-1.5 inline h-4 w-4" />
-            Phòng thủ & Khử trùng
+            Phòng thủ
           </button>
         </div>
 
@@ -165,6 +191,68 @@ export function ShipUpgradesModal({
                 </div>
               );
             })}
+          </div>
+        ) : tab === 'personal' ? (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(Object.keys(PERSONAL_UPGRADE_CATALOG) as PersonalUpgradeKey[]).map((key) => {
+                const meta = PERSONAL_UPGRADE_CATALOG[key];
+                const upg = { ...createInitialPersonalUpgrades(), ...(personalUpgrades ?? {}) };
+                const lv = upg[key] ?? 0;
+                const cost = getPersonalUpgradeCost(upg, key);
+                const maxed = lv >= meta.maxLv;
+                return (
+                  <div
+                    key={key}
+                    className="flex flex-col justify-between rounded-xl border border-slate-700/70 bg-slate-900/70 p-3"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-100">
+                          {meta.icon} {meta.name}
+                        </span>
+                        <span className="font-mono text-xs text-emerald-300">
+                          Lv.{lv}/{meta.maxLv}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-slate-400">{meta.desc}</p>
+                      <div className="mt-2 flex gap-1">
+                        {Array.from({ length: meta.maxLv }).map((_, i) => (
+                          <div
+                            key={i}
+                            className={`h-1.5 flex-1 rounded-full ${
+                              i < lv ? 'bg-emerald-400' : 'bg-slate-700'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={selfIsDead || maxed || selfCredits < cost || !onBuyPersonalUpgrade}
+                      onClick={() => onBuyPersonalUpgrade?.(key)}
+                      className="mt-3 w-full rounded-lg border border-emerald-500/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {maxed ? 'Đã tối đa' : `Mua nâng cấp (${cost}🪙)`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-950/25 p-3">
+              <div>
+                <div className="font-semibold text-rose-200">🩹 Túi y tế cầm tay</div>
+                <p className="text-xs text-slate-300">Hồi ngay +40 HP, +25 Thể lực và +6 Tinh thần.</p>
+              </div>
+              <button
+                type="button"
+                disabled={selfIsDead || selfCredits < PORTABLE_MEDKIT_COST || !onBuyPersonalUpgrade}
+                onClick={() => onBuyPersonalUpgrade?.('medkit')}
+                className="rounded-lg border border-rose-400/60 bg-rose-500/25 px-3 py-2 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/35 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Dùng ngay ({PORTABLE_MEDKIT_COST}🪙)
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-4">

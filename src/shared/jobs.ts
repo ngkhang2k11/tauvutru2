@@ -1,4 +1,4 @@
-import type { CrewJobId, RoomId } from './types';
+import type { CrewJobId, ItemType, RoomId } from './types';
 
 export const INITIAL_CREDITS = 60;
 export const BASE_MISSION_PAY = 18;
@@ -842,6 +842,8 @@ export interface CanteenItem {
   mealCost?: number;
   /** Number of medkits required from ship stock (for medical tonic) */
   medkitCost?: number;
+  /** If set, purchasing adds this item to the player's inventory instead of consuming immediately */
+  grantInventoryItem?: ItemType;
 }
 
 export const CANTEEN_MENU: CanteenItem[] = [
@@ -941,6 +943,19 @@ export const CANTEEN_MENU: CanteenItem[] = [
     morale: 6,
     antivirusCharges: 1,
     medkitCost: 1,
+  },
+  {
+    id: 'portable_ration_pack',
+    name: 'Gói lương khô mang theo',
+    icon: '🎒',
+    price: 20,
+    description: 'Cất vào kho đồ [I], không ăn ngay. Đem theo và bấm Dùng/Ăn bất cứ lúc nào khi đói!',
+    hunger: 45,
+    hp: 0,
+    stamina: 25,
+    morale: 6,
+    mealCost: 1,
+    grantInventoryItem: 'ration_pack',
   },
 ];
 
