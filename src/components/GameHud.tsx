@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Coins,
   Compass,
+  Eye,
   EyeOff,
   Flame,
   HeartPulse,
@@ -187,7 +188,24 @@ interface GameHudProps {
   onPerformCheckup?: (targetId: string) => void;
   onTakeArmoryWeapon?: (itemType: 'laser_rifle' | 'plasma_sprayer' | 'nano_shield') => void;
   onQuickEatRation?: (itemId: string) => void;
-  onStartBoarding?: () => void;
+  nearAirlock?: boolean;
+  selfShipId?: 'k8' | 'enemy';
+  selfHp5?: number;
+  boardingActive?: boolean;
+  airlockOpen?: boolean;
+  enemyShipName?: string | null;
+  canSabotageRoom?: boolean;
+  canLootRoom?: boolean;
+  enemyAliveCount?: number;
+  enemyDownedCount?: number;
+  enemyHullHp?: number;
+  enemyMaxHullHp?: number;
+  onToggleAirlock?: () => void;
+  onCrossAirlock?: () => void;
+  onBoardingAttack?: () => void;
+  onBoardingSabotage?: () => void;
+  onBoardingLoot?: () => void;
+  onBoardingRetreat?: () => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -274,13 +292,53 @@ export const GameHud = memo(function GameHud({
   onPerformCheckup,
   onTakeArmoryWeapon,
   onQuickEatRation,
-  onStartBoarding,
+  nearAirlock = false,
+  selfShipId = 'k8',
+  selfHp5 = 10,
+  boardingActive = false,
+  airlockOpen = false,
+  enemyShipName = null,
+  canSabotageRoom = false,
+  canLootRoom = false,
+  enemyAliveCount = 0,
+  enemyDownedCount = 0,
+  enemyHullHp = 0,
+  enemyMaxHullHp = 0,
+  onToggleAirlock,
+  onCrossAirlock,
+  onBoardingAttack,
+  onBoardingSabotage,
+  onBoardingLoot,
+  onBoardingRetreat,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [quickMenu, setQuickMenu] = useState<'none' | 'shift' | 'ai' | 'checkup' | 'armory'>('none');
   const [emotesOpen, setEmotesOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
+  const [hudHidden, setHudHidden] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('k8_hud_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHudHidden = () => {
+    setHudHidden((prev) => {
+      const next = !prev;
+      if (next) {
+        setPanel('none');
+        setQuickMenu('none');
+        setEmotesOpen(false);
+      }
+      try {
+        window.localStorage.setItem('k8_hud_hidden', next ? '1' : '0');
+      } catch {
+        // ignore storage failures
+      }
+      return next;
+    });
+  };
 
   const isImpostor = role === 'impostor' && gameMode === 'classic';
   const isAnySaboteur = isImpostor || (isSurvivalSaboteur && gameMode === 'survival');
@@ -321,7 +379,12 @@ export const GameHud = memo(function GameHud({
   const shiftGoals = selfPlayer?.shiftGoals ?? [];
   const isDoctorJob = effectiveJob === 'doctor' && !isImpostor;
   const dueCheckupPatients = isDoctorJob
-    ? players.filter((p) => p.id !== selfId && !p.isDead && !p.isDowned && isCheckupDue(p.nextCheckupAt, nowMs))
+    ? players.filter((p) => {
+        if (p.id === selfId || p.isDead || p.isDowned) return false;
+        const hp = p.vitals?.hp ?? 100;
+        const injured = hp < 100 || (typeof p.hp5 === 'number' && p.hp5 < 10);
+        return injured || isCheckupDue(p.nextCheckupAt, nowMs);
+      })
     : [];
   const nearestCheckupPatient =
     isDoctorJob && selfPlayer
@@ -371,6 +434,7 @@ export const GameHud = memo(function GameHud({
       {/* Top Row: Compact Location Left + Minimap & Utility Buttons Right */}
       <div className="flex items-start justify-between gap-2">
         {/* Top-Left: Current Room + Room Code */}
+        {!hudHidden ? (
         <div className="pointer-events-auto hud-surface flex min-w-0 max-w-[56vw] flex-col gap-0.5 rounded-lg px-2.5 py-1.5 sm:max-w-xs sm:px-3.5 sm:py-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <span
@@ -481,10 +545,54 @@ export const GameHud = memo(function GameHud({
             ) : null}
           </div>
         </div>
+        ) : (
+          <div />
+        )}
 
-        {/* Top-Center (single responsive stack: emergency sabotage + ejection + repair countdown + shield strip) */}
-        {(repairRound || hazards || emergencyActive || ejection) && (
-          <div className="pointer-events-none fixed top-[78px] left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 sm:top-4">
+        {/* Top-Center (single responsive stack: boarding status + emergency sabotage + ejection + repair countdown + shield strip) */}
+        {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive) && (
+          <div className="pointer-events-none fixed top-[64px] left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1 sm:top-3">
+            {boardingActive && (
+              <div
+                data-testid="boarding-status-banner"
+                className={`pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-xl border px-3 py-1.5 text-[11px] font-bold shadow-xl backdrop-blur-md ${
+                  selfShipId === 'enemy'
+                    ? 'border-rose-400/90 bg-rose-950/92 text-rose-100'
+                    : 'border-sky-400/80 bg-slate-950/92 text-sky-100'
+                }`}
+              >
+                <span className="flex items-center gap-1 font-extrabold text-amber-300">
+                  <Swords className="h-3.5 w-3.5" />
+                  {selfShipId === 'enemy' ? `ĐANG TRÊN ${enemyShipName ?? 'TÀU ĐỊCH'}` : `ÁP SÁT ${enemyShipName ?? 'TÀU ĐỊCH'}`}
+                </span>
+                <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                  Vỏ địch {enemyHullHp}/{enemyMaxHullHp}
+                </span>
+                <span className="rounded bg-rose-900/70 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                  Địch: {enemyAliveCount} sống · {enemyDownedCount} gục
+                </span>
+                <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200 font-mono-num">
+                  HP: {selfHp5}/10
+                </span>
+                <span className="hidden lg:inline text-[10px] text-slate-300">
+                  {selfShipId === 'enemy'
+                    ? 'Đánh phá [E] · Cướp [F] · Bắn [Space] · Về cửa [O]'
+                    : airlockOpen
+                    ? 'Cửa ra/vào đã MỞ — đi qua cầu đổ bộ sang tàu địch!'
+                    : 'Lấy súng ở Phòng Vũ khí → ra Cửa ra/vào mở [O]'}
+                </span>
+                {onBoardingRetreat && (
+                  <button
+                    type="button"
+                    data-testid="boarding-retreat-btn"
+                    onClick={onBoardingRetreat}
+                    className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                  >
+                    Rút lui & Thu đồng đội
+                  </button>
+                )}
+              </div>
+            )}
             {emergencyActive && socialState?.emergency && (
               <button
                 type="button"
@@ -740,7 +848,26 @@ export const GameHud = memo(function GameHud({
 
         {/* Top-Right: Minimap (tablet/desktop) + Compact Controls */}
         <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-2">
-          <div className="flex items-center gap-1 sm:gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+            <button
+              type="button"
+              data-testid="toggle-hud-btn"
+              onClick={toggleHudHidden}
+              aria-label={hudHidden ? 'Hiện thông tin giao diện' : 'Ẩn thông tin giao diện'}
+              aria-pressed={hudHidden}
+              title={hudHidden ? 'Hiện lại toàn bộ thông tin' : 'Ẩn thông tin để màn hình thoáng hơn'}
+              className={`hud-surface flex h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition-colors ${
+                hudHidden
+                  ? 'border-sky-400/85 bg-sky-950/90 text-sky-100 shadow-lg hover:bg-sky-900'
+                  : 'text-slate-200 hover:border-sky-400/70 hover:text-white'
+              }`}
+            >
+              {hudHidden ? <Eye className="h-4 w-4 shrink-0" /> : <EyeOff className="h-4 w-4 shrink-0" />}
+              <span>{hudHidden ? 'Hiện thông tin' : 'Ẩn thông tin'}</span>
+            </button>
+
+            {!hudHidden && (
+            <>
             <div
               data-testid="wallet-credits-badge"
               title="Tiền lương hiện có (làm việc, sửa chữa, chữa bệnh để kiếm tiền; mua đồ ăn tại Phòng ăn)"
@@ -974,19 +1101,23 @@ export const GameHud = memo(function GameHud({
             >
               <LogOut className="h-4 w-4" />
             </button>
+            </>
+            )}
           </div>
-          <MinimapCanvas
-            players={players}
-            selfId={selfId}
-            selfJob={effectiveJob}
-            selfVitals={selfVitals}
-            targetRoomId={targetRoomId}
-            repairRound={repairRound}
-            hazards={hazards}
-            socialState={socialState}
-            onOpenFullMap={onOpenMap}
-            onNavigateToRoom={onNavigateToRoom}
-          />
+          {!hudHidden && selfShipId !== 'enemy' && (
+            <MinimapCanvas
+              players={players}
+              selfId={selfId}
+              selfJob={effectiveJob}
+              selfVitals={selfVitals}
+              targetRoomId={targetRoomId}
+              repairRound={repairRound}
+              hazards={hazards}
+              socialState={socialState}
+              onOpenFullMap={onOpenMap}
+              onNavigateToRoom={onNavigateToRoom}
+            />
+          )}
         </div>
       </div>
 
@@ -1199,6 +1330,11 @@ export const GameHud = memo(function GameHud({
                           : rm
                           ? rm.name
                           : 'Hành lang'}
+                        {boardingActive && !p.isDead && (
+                          <span className={p.shipId === 'enemy' ? ' text-rose-300' : ' text-sky-300'}>
+                            {p.shipId === 'enemy' ? ' · Tàu địch' : ' · Tàu K-8'}
+                          </span>
+                        )}
                         {!p.isDead && p.job && getJobMeta(p.job)
                           ? ` · ${getJobMeta(p.job)!.icon} ${getJobMeta(p.job)!.shortName}`
                           : !p.isDead && p.specialty && gameMode === 'classic'
@@ -1285,7 +1421,7 @@ export const GameHud = memo(function GameHud({
       {/* Bottom Row: Compact Survival Vitals Left + Action Prompts Center + Zoom & Emotes Right */}
       <div className="flex items-end justify-between gap-2">
         {/* Compact Survival Vitals Strip */}
-        {selfVitals ? (
+        {!hudHidden && selfVitals ? (
           <div
             data-testid="vitals-strip"
             className="pointer-events-auto hud-surface hidden flex-col gap-1 rounded-xl border border-slate-600/50 px-2.5 py-2 text-[10px] font-bold text-slate-200 sm:flex sm:w-44"
@@ -1351,7 +1487,7 @@ export const GameHud = memo(function GameHud({
         )}
 
         {/* Mobile compact vitals chip pinned cleanly near top-left below room badge */}
-        {selfVitals && (
+        {!hudHidden && selfVitals && (
           <div
             data-testid="vitals-strip-mobile"
             className="pointer-events-none fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-slate-600/50 bg-[#0b1322]/90 px-2.5 py-1 text-[10px] font-bold text-slate-200 shadow sm:hidden"
@@ -1502,14 +1638,61 @@ export const GameHud = memo(function GameHud({
             </button>
           )}
 
-          {!selfIsDead && currentRoomId === 'helm' && onStartBoarding && (
+          {!selfIsDead && !selfIsDowned && nearAirlock && onToggleAirlock && (
             <button
               type="button"
-              onClick={onStartBoarding}
-              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-300 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.45)] transition-transform hover:bg-rose-500 active:scale-95"
+              data-testid="toggle-airlock-btn"
+              onClick={onToggleAirlock}
+              className={`pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border px-4 py-2 text-sm font-extrabold shadow-lg transition-transform active:scale-95 ${
+                airlockOpen
+                  ? 'border-amber-200 bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  : 'border-sky-200 bg-sky-600 text-white hover:bg-sky-500'
+              }`}
+            >
+              <DoorClosed className="h-4 w-4 shrink-0" />
+              <span>{airlockOpen ? 'Đóng cửa ra/vào tàu [O]' : 'Mở cửa ra/vào tàu [O]'}</span>
+            </button>
+          )}
+
+          {!selfIsDead && !selfIsDowned && nearAirlock && boardingActive && airlockOpen && (
+            <div className="pointer-events-none flex min-h-[40px] items-center gap-2 rounded-xl border border-emerald-400/60 bg-slate-950/90 px-3 py-1.5 text-xs font-bold text-emerald-200 shadow-lg">
+              <span>{selfShipId === 'enemy' ? '▲ Đi lên qua cầu để về Tàu K-8' : '▲ Đi lên qua cầu đổ bộ sang tàu địch'}</span>
+            </div>
+          )}
+
+          {!selfIsDead && !selfIsDowned && boardingActive && onBoardingAttack && (
+            <button
+              type="button"
+              data-testid="boarding-attack-btn"
+              onClick={onBoardingAttack}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-rose-200 bg-rose-600 px-4 py-2 text-sm font-extrabold text-white shadow-[0_8px_24px_rgba(225,29,72,0.5)] transition-transform hover:bg-rose-500 active:scale-95"
             >
               <Swords className="h-4 w-4 shrink-0" />
-              <span>Đổ bộ giáp lá cà</span>
+              <span>Tấn công [Space]</span>
+            </button>
+          )}
+
+          {!selfIsDead && !selfIsDowned && selfShipId === 'enemy' && canSabotageRoom && onBoardingSabotage && (
+            <button
+              type="button"
+              data-testid="boarding-sabotage-btn"
+              onClick={onBoardingSabotage}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-amber-200 bg-orange-600 px-4 py-2 text-sm font-extrabold text-white shadow-lg transition-transform hover:bg-orange-500 active:scale-95 animate-pulse"
+            >
+              <Flame className="h-4 w-4 shrink-0" />
+              <span>Đánh phá phòng [E]</span>
+            </button>
+          )}
+
+          {!selfIsDead && !selfIsDowned && selfShipId === 'enemy' && canLootRoom && onBoardingLoot && (
+            <button
+              type="button"
+              data-testid="boarding-loot-btn"
+              onClick={onBoardingLoot}
+              className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-500 px-4 py-2 text-sm font-extrabold text-emerald-950 shadow-lg transition-transform hover:bg-emerald-400 active:scale-95 animate-pulse"
+            >
+              <Coins className="h-4 w-4 shrink-0" />
+              <span>Cướp đồ [F]</span>
             </button>
           )}
 
@@ -1829,6 +2012,7 @@ export const GameHud = memo(function GameHud({
           )}
         </div>
 
+        {!hudHidden && (
         <div className="flex items-end justify-end gap-2">
         {emotesOpen && (
           <div className="pointer-events-auto hud-surface flex items-center gap-1 rounded-xl p-1.5">
@@ -1901,6 +2085,7 @@ export const GameHud = memo(function GameHud({
           </button>
         </div>
         </div>
+        )}
       </div>
     </div>
   );

@@ -32,6 +32,7 @@ import type {
   ShipEventNotice,
   ShipHazardState,
   ShipResources,
+  ShipSide,
   ShipUpgrades,
   SocialState,
   SubRole,
@@ -112,6 +113,10 @@ export interface NetworkCallbacks {
     x?: number;
     y?: number;
     roomId?: RoomId | null;
+    shipId?: ShipSide;
+    hp5?: number;
+    maxHp5?: number;
+    boardingRole?: 'stay_behind' | 'boarder';
   }) => void;
   onVentTeleported?: (payload: {
     playerId: string;
@@ -952,6 +957,34 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'boarding_result', ...payload });
   }
 
+  sendToggleAirlock(open?: boolean): void {
+    this.sendCommand({ type: 'toggle_airlock', open });
+  }
+
+  sendDockEnemyShip(shipName?: string, maxHullHp?: number): void {
+    this.sendCommand({ type: 'dock_enemy_ship', shipName, maxHullHp });
+  }
+
+  sendCrossAirlock(targetShip?: ShipSide): void {
+    this.sendCommand({ type: 'cross_airlock', targetShip });
+  }
+
+  sendBoardingAttack(angle?: number): void {
+    this.sendCommand({ type: 'boarding_attack', angle });
+  }
+
+  sendBoardingSabotage(roomId: RoomId): void {
+    this.sendCommand({ type: 'boarding_sabotage', roomId });
+  }
+
+  sendBoardingLoot(roomId: RoomId): void {
+    this.sendCommand({ type: 'boarding_loot', roomId });
+  }
+
+  sendBoardingRetreat(): void {
+    this.sendCommand({ type: 'boarding_retreat' });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -1135,6 +1168,10 @@ export class ShipNetworkClient {
           x: msg.x,
           y: msg.y,
           roomId: msg.roomId,
+          shipId: msg.shipId,
+          hp5: msg.hp5,
+          maxHp5: msg.maxHp5,
+          boardingRole: msg.boardingRole,
         });
         break;
 

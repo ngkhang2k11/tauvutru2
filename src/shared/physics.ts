@@ -72,17 +72,83 @@ export function isBlockedByClosedDoor(
   return false;
 }
 
+export const BOARDING_BRIDGE = {
+  /** Walkable X bounds along the steel boarding bridge spanning space north of east_spine */
+  minX: Math.round(5018 * 1.18),
+  maxX: Math.round(5132 * 1.18),
+  /** Far end (other ship's hatch) to near overlap inside top of east_spine */
+  minY: Math.round(128 * 1.18) - Math.round(260 * 1.18) + Math.round(18 * 1.18),
+  maxY: Math.round(260 * 1.18),
+  /** Center X of the bridge */
+  centerX: Math.round(5075 * 1.18),
+  /** Crossing threshold near the far end where player steps onto the docked ship */
+  crossY: Math.round(128 * 1.18) - Math.round(260 * 1.18) + Math.round(42 * 1.18),
+  /** Landing position just inside the far airlock door after crossing */
+  landingY: Math.round(128 * 1.18) - Math.round(260 * 1.18) + Math.round(88 * 1.18),
+} as const;
+
+export function isPointOnBoardingBridge(x: number, y: number, margin = 0): boolean {
+  return (
+    x >= BOARDING_BRIDGE.minX + margin &&
+    x <= BOARDING_BRIDGE.maxX - margin &&
+    y >= BOARDING_BRIDGE.minY + margin &&
+    y <= BOARDING_BRIDGE.maxY
+  );
+}
+
+/**
+ * Returns true if a projectile at (x, y) is in open walkable ship space (or open boarding bridge),
+ * stopping cleanly at ship walls and sealed hull boundaries.
+ */
+export function isProjectileWalkable(x: number, y: number, allowBoardingBridge = false): boolean {
+  if (allowBoardingBridge && isPointOnBoardingBridge(x, y, 0)) {
+    return true;
+  }
+  const col = Math.floor(x / CELL_SIZE);
+  const row = Math.floor(y / CELL_SIZE);
+  return isCellWalkable(col, row);
+}
+
+/**
+ * Returns true if the straight line segment from (x1, y1) to (x2, y2) does not cross any ship wall.
+ */
+export function hasWallFreeLineOfSight(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  allowBoardingBridge = false
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1) return true;
+  const step = 12;
+  const count = Math.ceil(dist / step);
+  for (let i = 1; i < count; i++) {
+    const t = i / count;
+    if (!isProjectileWalkable(x1 + dx * t, y1 + dy * t, allowBoardingBridge)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Returns true if a circle of `radius` centered at (x, y) lies entirely
- * inside the walkable union of rooms, corridors, and doorways, AND does
- * not collide with any solid prop or closed door.
+ * inside the walkable union of rooms, corridors, and doorways (or the open boarding bridge),
+ * AND does not collide with any solid prop or closed door.
  */
 export function isPositionClear(
   x: number,
   y: number,
   radius = PLAYER_RADIUS,
-  closedRooms?: ReadonlySet<RoomId> | null
+  closedRooms?: ReadonlySet<RoomId> | null,
+  allowBoardingBridge = false
 ): boolean {
+  if (allowBoardingBridge && isPointOnBoardingBridge(x, y, Math.min(radius * 0.7, 14))) {
+    return true;
+  }
   if (x < radius || y < radius || x > WORLD_WIDTH - radius || y > WORLD_HEIGHT - radius) {
     return false;
   }
@@ -100,8 +166,11 @@ export function isPositionClear(
     [-radius * 0.72, -radius * 0.72],
   ];
   for (const [dx, dy] of samples) {
-    const col = Math.floor((x + dx) / CELL_SIZE);
-    const row = Math.floor((y + dy) / CELL_SIZE);
+    const sx = x + dx;
+    const sy = y + dy;
+    if (allowBoardingBridge && isPointOnBoardingBridge(sx, sy, 0)) continue;
+    const col = Math.floor(sx / CELL_SIZE);
+    const row = Math.floor(sy / CELL_SIZE);
     if (!isCellWalkable(col, row)) return false;
   }
 
@@ -134,7 +203,8 @@ export function moveWithCollision(
   dx: number,
   dy: number,
   radius = PLAYER_RADIUS,
-  closedRooms?: ReadonlySet<RoomId> | null
+  closedRooms?: ReadonlySet<RoomId> | null,
+  allowBoardingBridge = false
 ): { x: number; y: number } {
   const dist = Math.hypot(dx, dy);
   if (dist === 0) return { x, y };
@@ -149,11 +219,11 @@ export function moveWithCollision(
 
   for (let i = 0; i < steps; i++) {
     const tryX = curX + stepX;
-    if (isPositionClear(tryX, curY, radius, closedRooms)) {
+    if (isPositionClear(tryX, curY, radius, closedRooms, allowBoardingBridge)) {
       curX = tryX;
     }
     const tryY = curY + stepY;
-    if (isPositionClear(curX, tryY, radius, closedRooms)) {
+    if (isPositionClear(curX, tryY, radius, closedRooms, allowBoardingBridge)) {
       curY = tryY;
     }
   }
@@ -168,14 +238,18 @@ export function clampToWalkable(
   x: number,
   y: number,
   fallbackX = SPAWN_POINTS[0].x,
-  fallbackY = SPAWN_POINTS[0].y
+  fallbackY = SPAWN_POINTS[0].y,
+  allowBoardingBridge = false
 ): { x: number; y: number } {
   if (!Number.isFinite(x) || !Number.isFinite(y)) {
     return { x: fallbackX, y: fallbackY };
   }
+  if (allowBoardingBridge && isPointOnBoardingBridge(x, y, Math.min(PLAYER_RADIUS * 0.7, 14))) {
+    return { x, y };
+  }
   const cx = Math.max(PLAYER_RADIUS, Math.min(WORLD_WIDTH - PLAYER_RADIUS, x));
   const cy = Math.max(PLAYER_RADIUS, Math.min(WORLD_HEIGHT - PLAYER_RADIUS, y));
-  if (isPositionClear(cx, cy, PLAYER_RADIUS)) {
+  if (isPositionClear(cx, cy, PLAYER_RADIUS, null, allowBoardingBridge)) {
     return { x: cx, y: cy };
   }
   // Search small radial ring for nearest clear spot
@@ -184,7 +258,7 @@ export function clampToWalkable(
       const ang = (a * Math.PI) / 4;
       const tx = cx + Math.cos(ang) * r;
       const ty = cy + Math.sin(ang) * r;
-      if (isPositionClear(tx, ty, PLAYER_RADIUS)) {
+      if (isPositionClear(tx, ty, PLAYER_RADIUS, null, allowBoardingBridge)) {
         return { x: tx, y: ty };
       }
     }

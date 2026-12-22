@@ -28,6 +28,7 @@ interface ShipMapModalProps {
   repairRound?: RepairRoundState | null;
   hazards?: ShipHazardState | null;
   isImpostor?: boolean;
+  selfShipId?: 'k8' | 'enemy';
   onSelectRoom: (roomId: RoomId | null) => void;
   onSendPing?: (kind: MapPingKind, roomId: RoomId) => void;
 }
@@ -44,11 +45,34 @@ export function ShipMapModal({
   repairRound,
   hazards,
   isImpostor = false,
+  selfShipId = 'k8',
   onSelectRoom,
   onSendPing,
 }: ShipMapModalProps) {
   const [pingKind, setPingKind] = useState<MapPingKind | null>(null);
   if (!open) return null;
+  if (selfShipId === 'enemy') {
+    return (
+      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+        <div className="w-full max-w-sm rounded-2xl border border-rose-500/50 bg-[#0d1220] p-5 text-center shadow-2xl">
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-display text-sm font-bold text-rose-300">MẤT TÍN HIỆU BẢN ĐỒ</span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 text-slate-300 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <p className="text-xs leading-relaxed text-slate-300">
+            Bạn đang ở trên <strong className="text-rose-200">tàu địch</strong> nên bản đồ Tàu K-8 tạm ẩn.
+            Hãy quay lại qua <strong className="text-emerald-300">cầu đổ bộ</strong> ở Cửa ra/vào để kết nối lại tín hiệu!
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const nowMs = Date.now();
   const stormActive = isMagneticStormActive(hazards?.voyage, nowMs);

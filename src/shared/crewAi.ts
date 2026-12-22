@@ -592,6 +592,8 @@ function pickBestGoal(
   const canRunMission = (roomId: RoomId) => {
     const m = getMissionByRoom(roomId);
     if (!m) return null;
+    // Bác sĩ AI không tự khám bệnh cho bản thân để tránh tiêu hao hết Bộ y tế; chỉ chữa trị bệnh nhân!
+    if (self.job === 'doctor' && roomId === 'medbay') return null;
     if (!canJobDoMission(self.job, roomId).ok) return null;
     if (!checkMissionResourceCost(hazards, m.type, now).ok) return null;
     return m;
@@ -664,7 +666,7 @@ function pickBestGoal(
     const med = getActiveItemByType(self.inventory, 'med_injector');
     if (med) {
       actions.push({ type: 'use_item', botId: bot.id, itemId: med.id });
-    } else if (vitals.hp < healThreshold) {
+    } else if (vitals.hp < healThreshold && self.job !== 'doctor') {
       if (tryCraftItem('med_injector')) return;
       if (tryMissionOrUpstream('medbay')) return;
     }
@@ -845,7 +847,7 @@ function pickBestGoal(
       bot.nextThinkAt = now + 1100;
       return;
     }
-    if (!getActiveItemByType(self.inventory, 'med_injector') && tryCraftItem('med_injector')) {
+    if (self.job !== 'doctor' && !getActiveItemByType(self.inventory, 'med_injector') && tryCraftItem('med_injector')) {
       bot.nextThinkAt = now + 1100;
       return;
     }
@@ -858,7 +860,7 @@ function pickBestGoal(
       bot.specialty === 'defense'
         ? ['armory', 'shields', 'ore_refinery', 'turret', 'helm', 'asteroid_collector']
         : bot.specialty === 'medical'
-        ? ['bio_lab', 'medbay', 'supply_dock', 'hydroponics', 'zen_oxygen', 'ore_refinery']
+        ? ['bio_lab', 'supply_dock', 'hydroponics', 'zen_oxygen', 'ore_refinery']
         : bot.specialty === 'support'
         ? ['supply_dock', 'cargo_bay', 'comms', 'map_room', 'dining', 'hydroponics']
         : ['main_engine', 'electrical', 'ore_refinery', 'aux_engine_1', 'gym', 'dorm', 'asteroid_collector'];
@@ -1064,7 +1066,7 @@ function pickBestGoal(
     bot.specialty === 'support'
       ? ['supply_dock', 'cargo_bay', 'map_room', 'comms', 'dining', 'lounge', 'navigation_archive', 'observatory', 'shuttle_bay', 'career_hall']
       : bot.specialty === 'medical'
-      ? ['medbay', 'bio_lab', 'hydroponics', 'zen_oxygen', 'dining', 'water_plant', 'sleep_bay', 'career_hall']
+      ? ['bio_lab', 'hydroponics', 'zen_oxygen', 'dining', 'water_plant', 'sleep_bay', 'career_hall']
       : bot.specialty === 'defense'
       ? ['shields', 'turret', 'armory', 'helm', 'ore_refinery', 'asteroid_collector', 'shuttle_bay', 'observatory']
       : ['main_engine', 'electrical', 'aux_engine_1', 'aux_engine_2', 'aux_engine_3', 'ore_refinery', 'gym', 'dorm', 'robotics_bay', 'sleep_bay', 'water_plant'];
@@ -1204,7 +1206,7 @@ export function tickCrewBots(
 
   for (const bot of brains.values()) {
     const self = players.get(bot.id);
-    if (!self || self.isDead) continue;
+    if (!self || self.isDead || self.isDowned || self.shipId === 'enemy') continue;
 
     const myRole = social?.roles.get(bot.id) ?? 'crew';
 

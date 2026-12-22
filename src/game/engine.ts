@@ -1,5 +1,11 @@
 import { getNearestAvailableMission, ROOM_MISSIONS } from '../shared/missions';
-import { getLocationLabel, getRoomAtPoint, moveWithCollision } from '../shared/physics';
+import {
+  BOARDING_BRIDGE,
+  getLocationLabel,
+  getRoomAtPoint,
+  isPointOnBoardingBridge,
+  moveWithCollision,
+} from '../shared/physics';
 import { getNearestRepairableTask, REPAIR_STATION_MAP } from '../shared/repairs';
 import { ROOMS, SPAWN_POINTS } from '../shared/shipLayout';
 import {
@@ -17,6 +23,13 @@ import { getPersonalSpeedMul } from '../shared/features';
 import { INITIAL_CREDITS, getJobSpeedMul } from '../shared/jobs';
 import { CARRY_RANGE, TREAT_RANGE, getCarrySpeedMultiplier } from '../shared/rescue';
 import {
+  ENEMY_LOOT_ROOMS,
+  ENEMY_SABOTAGE_ROOMS,
+  MAX_BOARDING_HP,
+  getUnitHp5,
+  isNearAirlock,
+} from '../shared/boarding';
+import {
   PLAYER_SPEED,
   SHIP_SCALE,
   WORLD_HEIGHT,
@@ -31,6 +44,7 @@ import {
   type RepairRoundState,
   type RoomId,
   type ShipHazardState,
+  type ShipSide,
   type SocialState,
   type SubRole,
 } from '../shared/types';
@@ -71,6 +85,18 @@ export interface HudSnapshot {
   nearestDownedRoomId: RoomId | null;
   nearestDownedCarriers: number;
   selfCarryingDownedId: string | null;
+  nearAirlock: boolean;
+  selfShipId: ShipSide;
+  selfHp5: number;
+  boardingActive: boolean;
+  airlockOpen: boolean;
+  enemyShipName: string | null;
+  canSabotageRoom: boolean;
+  canLootRoom: boolean;
+  enemyAliveCount: number;
+  enemyDownedCount: number;
+  enemyHullHp: number;
+  enemyMaxHullHp: number;
 }
 
 export interface EngineCallbacks {
@@ -80,6 +106,7 @@ export interface EngineCallbacks {
   onMissionStationTap?: (missionId: string) => void;
   onSprayTargetTap?: (kind: 'nest' | 'zombie', id: string) => void;
   onVentTap?: (ventId: string) => void;
+  onAutoCrossBridge?: () => void;
 }
 
 interface RemoteInterp {
@@ -153,6 +180,7 @@ export class ShipGameEngine {
   private sprayFx: { x: number; y: number; alpha: number }[] = [];
   private ventFx: { x: number; y: number; alpha: number }[] = [];
   private shieldFlash = 0;
+  private bridgeCrossCooldownUntil = 0;
   private impactShake = 0;
   private interactionLocked = false;
 
@@ -617,19 +645,42 @@ export class ShipGameEngine {
     x?: number;
     y?: number;
     roomId?: RoomId | null;
+    shipId?: ShipSide;
+    hp5?: number;
+    maxHp5?: number;
+    boardingRole?: 'stay_behind' | 'boarder';
   }): void {
     const p = this.players.get(payload.playerId);
     if (!p) return;
+    const prevShipId = p.shipId ?? 'k8';
     if (payload.job !== undefined) p.job = payload.job;
     if (payload.credits !== undefined) p.credits = payload.credits;
-    if (payload.isDowned !== undefined) p.isDowned = payload.isDowned;
+    if (payload.isDowned !== undefined) {
+      p.isDowned = payload.isDowned;
+      if (payload.isDowned) {
+        p.vx = 0;
+        p.vy = 0;
+        p.isMoving = false;
+      }
+    }
     if (payload.downedAt !== undefined) p.downedAt = payload.downedAt;
     if (payload.carrierIds !== undefined) p.carrierIds = [...payload.carrierIds];
     if (payload.treatmentProgress !== undefined) p.treatmentProgress = payload.treatmentProgress;
+    if (payload.shipId !== undefined) p.shipId = payload.shipId;
+    if (payload.hp5 !== undefined) p.hp5 = payload.hp5;
+    if (payload.maxHp5 !== undefined) p.maxHp5 = payload.maxHp5;
+    if (payload.boardingRole !== undefined) p.boardingRole = payload.boardingRole;
     if (payload.x !== undefined && payload.y !== undefined) {
       if (payload.playerId === this.selfId) {
         p.x = payload.x;
         p.y = payload.y;
+        p.vx = 0;
+        p.vy = 0;
+        this.moveTarget = null;
+        if (payload.shipId !== undefined && payload.shipId !== prevShipId) {
+          this.camX = payload.x;
+          this.camY = payload.y;
+        }
       } else {
         const prev = this.remotes.get(payload.playerId);
         this.remotes.set(payload.playerId, {
@@ -842,11 +893,38 @@ export class ShipGameEngine {
             }
           }
         }
+        const boarding = this.hazards?.boarding;
+        const boardingActive = Boolean(boarding?.active && boarding.enemyShip);
+        const enemyShip = boarding?.enemyShip ?? null;
+        const selfShipId: ShipSide = self?.shipId ?? 'k8';
+        const curRoom = self?.roomId ?? null;
+        const canSabotageRoom = Boolean(
+          boardingActive &&
+            selfShipId === 'enemy' &&
+            curRoom &&
+            ENEMY_SABOTAGE_ROOMS[curRoom] &&
+            !enemyShip?.sabotagedRooms.includes(curRoom)
+        );
+        const canLootRoom = Boolean(
+          boardingActive &&
+            selfShipId === 'enemy' &&
+            curRoom &&
+            ENEMY_LOOT_ROOMS[curRoom] &&
+            !enemyShip?.lootedRooms.includes(curRoom)
+        );
+        const enemyAliveCount = enemyShip ? enemyShip.crew.filter((c) => !c.isDowned).length : 0;
+        const enemyDownedCount = enemyShip ? enemyShip.crew.filter((c) => c.isDowned).length : 0;
+        const baseLoc = self ? getLocationLabel(self.x, self.y) : 'Hành lang Trung tâm';
         this.cb.onHudUpdate({
           phase: this.phase,
           currentRoomId: self?.roomId ?? null,
-          currentLocationName: self ? getLocationLabel(self.x, self.y) : 'Hành lang Trung tâm',
-          currentRoomRole: room ? room.role : 'Tàu viễn chinh K-8 · Đang di chuyển',
+          currentLocationName: selfShipId === 'enemy' ? `${baseLoc} · (Tàu địch)` : baseLoc,
+          currentRoomRole:
+            selfShipId === 'enemy'
+              ? `Trên chiến hạm ${enemyShip?.name ?? 'địch'} · Đánh phá, cướp đồ hoặc rút về K-8`
+              : room
+              ? room.role
+              : 'Tàu viễn chinh K-8 · Đang di chuyển',
           players: playerList.map((pl) => ({ ...pl })),
           zoom: this.targetZoom,
           targetRoomId: this.targetRoomId,
@@ -868,6 +946,18 @@ export class ShipGameEngine {
           nearestDownedRoomId: nearestDowned?.roomId ?? null,
           nearestDownedCarriers: nearestDowned?.carrierIds?.length ?? 0,
           selfCarryingDownedId: carryingId,
+          nearAirlock: Boolean(self && isNearAirlock(self.x, self.y)),
+          selfShipId,
+          selfHp5: self ? getUnitHp5(self) : MAX_BOARDING_HP,
+          boardingActive,
+          airlockOpen: Boolean(boarding?.airlockOpen),
+          enemyShipName: enemyShip?.name ?? null,
+          canSabotageRoom,
+          canLootRoom,
+          enemyAliveCount,
+          enemyDownedCount,
+          enemyHullHp: enemyShip?.hullHp ?? 0,
+          enemyMaxHullHp: enemyShip?.maxHullHp ?? 0,
         });
       }
     }
@@ -910,6 +1000,8 @@ export class ShipGameEngine {
   private lastHudSig = '';
 
   private buildHudSignature(list: PlayerState[]): string {
+    const b = this.hazards?.boarding;
+    const selfP = list.find((pl) => pl.id === this.selfId);
     const parts = [
       this.phase,
       this.targetZoom.toFixed(2),
@@ -921,12 +1013,14 @@ export class ShipGameEngine {
       this.nearestBodyToReport?.id ?? '',
       this.nearestVentId ?? '',
       this.nearestBreachId ?? '',
+      b?.active ? `B:${b.airlockOpen ? 1 : 0}:${b.enemyShip?.hullHp ?? 0}:${b.enemyShip?.sabotagedRooms.length ?? 0}:${b.enemyShip?.lootedRooms.length ?? 0}:${b.enemyShip?.crew.filter((c) => !c.isDowned).length ?? 0}` : 'B0',
+      selfP && isNearAirlock(selfP.x, selfP.y) ? 'AIR1' : 'AIR0',
       String(list.length),
     ];
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       parts.push(
-        `${p.id}:${p.name}:${p.colorId}:${p.isDead ? 'D' : p.isDowned ? `K${p.carrierIds?.length ?? 0}` : 'A'}:${p.job ?? ''}:${p.credits ?? ''}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
+        `${p.id}:${p.name}:${p.colorId}:${p.shipId ?? 'k8'}:${p.hp5 ?? ''}:${p.isDead ? 'D' : p.isDowned ? `K${p.carrierIds?.length ?? 0}` : 'A'}:${p.job ?? ''}:${p.credits ?? ''}:${p.roomId ?? ''}:${p.linkMode ?? ''}:${Math.round(p.x / 18)}:${Math.round(p.y / 18)}`
       );
     }
     return parts.join('|');
@@ -1018,10 +1112,12 @@ export class ShipGameEngine {
 
     const prevX = self.x;
     const prevY = self.y;
-    const closedRooms = self.isDead
-      ? null
-      : getClosedRoomSet(this.socialState?.doorLocks, Date.now());
-    const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt, undefined, closedRooms);
+    const closedRooms =
+      self.isDead || self.shipId === 'enemy'
+        ? null
+        : getClosedRoomSet(this.socialState?.doorLocks, Date.now());
+    const allowBridge = Boolean(this.hazards?.boarding?.active && this.hazards?.boarding?.airlockOpen);
+    const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt, undefined, closedRooms, allowBridge);
     self.x = next.x;
     self.y = next.y;
     self.vx = vx;
@@ -1031,6 +1127,21 @@ export class ShipGameEngine {
     if (self.isMoving) {
       self.facing = Math.atan2(vy, vx);
       sound.playFootstep(self.roomId !== 'zen_oxygen');
+    }
+
+    // Walking all the way across the open boarding bridge automatically steps onto the docked ship!
+    const nowWall = Date.now();
+    if (
+      allowBridge &&
+      !self.isDead &&
+      !self.isDowned &&
+      nowWall >= this.bridgeCrossCooldownUntil &&
+      isPointOnBoardingBridge(self.x, self.y, 0) &&
+      self.y <= BOARDING_BRIDGE.crossY
+    ) {
+      this.bridgeCrossCooldownUntil = nowWall + 1100;
+      this.moveTarget = null;
+      this.cb.onAutoCrossBridge?.();
     }
 
     const newRoom = getRoomAtPoint(self.x, self.y);
@@ -1058,11 +1169,20 @@ export class ShipGameEngine {
     for (const [id, interp] of this.remotes) {
       const p = this.players.get(id);
       if (!p) continue;
+      // Dead corpses and uncarried downed bodies never drift or animate walking!
+      if (p.isDead || (p.isDowned && (p.carrierIds?.length ?? 0) === 0)) {
+        p.x = interp.targetX;
+        p.y = interp.targetY;
+        p.vx = 0;
+        p.vy = 0;
+        p.isMoving = false;
+        continue;
+      }
       const t = Math.min(1, dt * 12);
       p.x += (interp.targetX - p.x) * t;
       p.y += (interp.targetY - p.y) * t;
       p.facing = interp.facing;
-      p.isMoving = interp.isMoving || Math.hypot(interp.targetX - p.x, interp.targetY - p.y) > 2;
+      p.isMoving = !p.isDowned && (interp.isMoving || Math.hypot(interp.targetX - p.x, interp.targetY - p.y) > 2);
       const newRoom = getRoomAtPoint(p.x, p.y);
       if (newRoom !== p.roomId) {
         p.roomId = newRoom;

@@ -1,0 +1,1390 @@
+import { findShipPath } from './pathfinding';
+import {
+  BOARDING_BRIDGE,
+  clampToWalkable,
+  getRoomAtPoint,
+  hasWallFreeLineOfSight,
+  isPointOnBoardingBridge,
+  isProjectileWalkable,
+} from './physics';
+import { getRoomById } from './shipLayout';
+import {
+  SHIP_SCALE,
+  type BoardingProjectile,
+  type BoardingState,
+  type EnemyCrewRole,
+  type EnemyCrewUnit,
+  type EnemyShipState,
+  type PlayerState,
+  type RoomId,
+  type ShipHazardState,
+  type ShipResources,
+  type ShipSide,
+} from './types';
+
+const S = (n: number) => Math.round(n * SHIP_SCALE);
+
+/** Every AI and player has exactly 10 HP in close-quarters boarding combat. */
+export const MAX_BOARDING_HP = 10;
+export const HP_PER_PIP = 10; // Maps 10 HP <-> 100 vitals.hp cleanly
+
+/**
+ * Ship Entry/Exit Airlock Hatch (Cửa ra/vào tàu).
+ * Positioned at the North end of east_spine — short walk from both Helm (Buồng lái) and Armory (Phòng vũ khí).
+ */
+export const SHIP_AIRLOCK = {
+  /** Frame rectangle for rendering the heavy outer blast door */
+  doorX: S(4990),
+  doorY: S(128),
+  doorW: S(170),
+  doorH: S(108),
+  /** Walkable spawn/portal center inside the top of east_spine */
+  portalX: S(5075),
+  portalY: S(286),
+  /** Distance from portal where player can toggle/cross the airlock */
+  interactRange: 230,
+};
+
+export const AIRLOCK_BRIDGE_LENGTH = S(260);
+export const ENEMY_MEDBAY_REVIVE_SEC = 3.2;
+export const ENEMY_REPAIR_DURATION_SEC = 7.5;
+export const ENEMY_CARRY_RANGE = 115;
+export const ENEMY_TREAT_RANGE = 135;
+export const BOARDING_FIRE_RANGE = 420;
+export const NANO_SHIELD_COOLDOWN_MS = 8000;
+
+export const ENEMY_LOOT_ROOMS: Partial<
+  Record<RoomId, { label: string; loot: Partial<ShipResources> & { ammo?: number; credits?: number } }>
+> = {
+  cargo_bay: { label: 'Kho hàng', loot: { rawOre: 3, supplyCrates: 2, spareParts: 2, credits: 35 } },
+  armory: { label: 'Phòng vũ khí', loot: { ammo: 10, spareParts: 1, credits: 25 } },
+  supply_dock: { label: 'Bến tiếp tế', loot: { supplyCrates: 2, rations: 4, medkits: 2, credits: 30 } },
+  ore_refinery: { label: 'Lò điều chế', loot: { crystals: 3, engineOil: 3, spareParts: 2 } },
+  medbay: { label: 'Phòng khám', loot: { medkits: 3, credits: 20 } },
+  dining: { label: 'Phòng ăn', loot: { rations: 5, cookedMeals: 2 } },
+  bio_lab: { label: 'Kháng virus', loot: { crystals: 2, medkits: 1, credits: 25 } },
+  shuttle_bay: { label: 'Con thoi', loot: { engineOil: 2, spareParts: 2, credits: 40 } },
+};
+
+export const ENEMY_SABOTAGE_ROOMS: Partial<Record<RoomId, { label: string; hullDmg: number }>> = {
+  main_engine: { label: 'Động cơ chính', hullDmg: 26 },
+  electrical: { label: 'Phòng điện', hullDmg: 20 },
+  shields: { label: 'Lá chắn', hullDmg: 22 },
+  helm: { label: 'Buồng lái', hullDmg: 24 },
+  turret: { label: 'Ụ pháo', hullDmg: 16 },
+  zen_oxygen: { label: 'Lõi ô xi', hullDmg: 18 },
+  aux_engine_1: { label: 'ĐC phụ 1', hullDmg: 12 },
+  aux_engine_2: { label: 'ĐC phụ 2', hullDmg: 12 },
+  aux_engine_3: { label: 'ĐC phụ 3', hullDmg: 12 },
+  comms: { label: 'Liên lạc', hullDmg: 14 },
+  water_plant: { label: 'Lọc nước', hullDmg: 12 },
+};
+
+const ENEMY_NAMES = [
+  'Hắc Ưng',
+  'Xích Quỷ',
+  'Hỏa Lang',
+  'Lưỡi Kiếm',
+  'Tử Thần',
+  'Báo Đen',
+  'Sắt Đỏ',
+  'Độc Nhãn',
+  'Pháo Thủ Đỏ',
+  'Bác Sĩ Đỏ',
+  'Kỹ Sư Đỏ',
+  'Thuyền Trưởng Địch',
+];
+
+const ENEMY_ROLES: EnemyCrewRole[] = [
+  'counter_boarder',
+  'counter_boarder',
+  'engineer',
+  'medic',
+  'defender',
+  'defender',
+  'engineer',
+  'medic',
+  'defender',
+  'defender',
+  'defender',
+  'defender',
+];
+
+const ENEMY_SPAWN_ROOMS: RoomId[] = [
+  'armory',
+  'helm',
+  'lounge',
+  'center_spine' as RoomId,
+  'shields',
+  'turret',
+  'main_engine',
+  'electrical',
+  'medbay',
+  'medbay',
+  'cargo_bay',
+  'helm',
+];
+
+export function createInitialBoardingState(): BoardingState {
+  return {
+    active: false,
+    airlockOpen: false,
+    phase: 'idle',
+    startedAt: 0,
+    enemyShip: null,
+    projectiles: [],
+    lootCollected: {},
+    sabotageCount: 0,
+    enemiesDownedCount: 0,
+    alliesExtractedCount: 0,
+  };
+}
+
+export function ensureBoardingState(hazards: ShipHazardState): BoardingState {
+  if (!hazards.boarding) {
+    hazards.boarding = createInitialBoardingState();
+  }
+  return hazards.boarding;
+}
+
+export function isNearAirlock(x: number, y: number): boolean {
+  return (
+    Math.hypot(x - SHIP_AIRLOCK.portalX, y - SHIP_AIRLOCK.portalY) <= SHIP_AIRLOCK.interactRange ||
+    isPointOnBoardingBridge(x, y, 0)
+  );
+}
+
+/** Ensures every unit's discrete 5 HP value is initialized in [0, 5]. */
+export function getUnitHp5(p: Pick<PlayerState, 'hp5' | 'vitals' | 'isDowned' | 'isDead'>): number {
+  if (p.isDead || p.isDowned) return 0;
+  if (typeof p.hp5 === 'number' && Number.isFinite(p.hp5) && p.hp5 > 0) {
+    return Math.max(1, Math.min(MAX_BOARDING_HP, Math.round(p.hp5)));
+  }
+  const rawHp = p.vitals?.hp ?? 100;
+  return Math.max(1, Math.min(MAX_BOARDING_HP, Math.ceil(rawHp / HP_PER_PIP)));
+}
+
+export function syncVitalsFromHp5(p: PlayerState, hp5: number): void {
+  const clamped = Math.max(0, Math.min(MAX_BOARDING_HP, Math.round(hp5)));
+  p.hp5 = clamped;
+  p.maxHp5 = MAX_BOARDING_HP;
+  const cur = p.vitals ?? { hp: 100, hunger: 100, stamina: 100, antivirusCharges: 3 };
+  p.vitals = { ...cur, hp: clamped * HP_PER_PIP };
+}
+
+/**
+ * Splits friendly living AI between:
+ * - `stay_behind`: ~40% (minimum 2–3, always prioritizing at least 1 doctor & 1 engineer/electrician) staying on Tàu K-8
+ *   to keep repairing faults and caring for the ship during battle!
+ * - `boarder`: remaining AI who follow the player across the airlock onto the enemy warship.
+ */
+export function assignFriendlyBoardingSquad(players: Iterable<PlayerState>): {
+  stayBehindIds: string[];
+  boarderIds: string[];
+  promotedDoctorId?: string;
+} {
+  const livingBots: PlayerState[] = [];
+  for (const p of players) {
+    p.team = 'ally';
+    p.shipId = 'k8';
+    p.maxHp5 = MAX_BOARDING_HP;
+    if (!p.isDead && !p.isDowned) {
+      syncVitalsFromHp5(p, MAX_BOARDING_HP);
+    } else {
+      p.hp5 = 0;
+    }
+    if (!p.isBot) {
+      p.boardingRole = 'boarder';
+      continue;
+    }
+    if (!p.isDead) {
+      livingBots.push(p);
+    }
+  }
+
+  // Guarantee at least 1 living friendly AI serves as Doctor when war breaks out!
+  let promotedDoctorId: string | undefined;
+  const hasAiDoctor = livingBots.some((b) => b.job === 'doctor');
+  if (!hasAiDoctor && livingBots.length > 0) {
+    const candidate =
+      livingBots.find(
+        (b) =>
+          b.job !== 'electrician' &&
+          b.job !== 'mechanic' &&
+          b.job !== 'zen_keeper' &&
+          b.job !== 'shield_operator'
+      ) ?? livingBots[0];
+    candidate.job = 'doctor';
+    promotedDoctorId = candidate.id;
+  }
+
+  const stayBehindCount = Math.min(
+    livingBots.length,
+    Math.max(2, Math.ceil(livingBots.length * 0.4))
+  );
+  // Prioritize keeping 1 doctor + technical crew on Tàu K-8!
+  const sorted = [...livingBots].sort((a, b) => {
+    const score = (bot: PlayerState) => {
+      if (bot.job === 'doctor') return 100;
+      if (bot.job === 'electrician' || bot.job === 'mechanic') return 80;
+      if (bot.job === 'zen_keeper' || bot.job === 'shield_operator') return 65;
+      if (bot.job === 'patroller' || bot.job === 'asteroid_breaker') return 10;
+      return 35;
+    };
+    return score(b) - score(a);
+  });
+
+  const stayBehindIds: string[] = [];
+  const boarderIds: string[] = [];
+  sorted.forEach((bot, idx) => {
+    if (idx < stayBehindCount) {
+      bot.boardingRole = 'stay_behind';
+      stayBehindIds.push(bot.id);
+    } else {
+      bot.boardingRole = 'boarder';
+      boarderIds.push(bot.id);
+    }
+  });
+
+  return { stayBehindIds, boarderIds, promotedDoctorId };
+}
+
+export function createEnemyShipCrew(desiredCount = 10): EnemyCrewUnit[] {
+  const count = Math.max(6, Math.min(12, desiredCount));
+  const crew: EnemyCrewUnit[] = [];
+  for (let i = 0; i < count; i++) {
+    const roomIdRaw = ENEMY_SPAWN_ROOMS[i % ENEMY_SPAWN_ROOMS.length];
+    const room = getRoomById(roomIdRaw === ('center_spine' as RoomId) ? 'lounge' : roomIdRaw);
+    const baseX = room ? room.waypointX : S(2770);
+    const baseY = room ? room.waypointY : S(1540);
+    const jx = baseX + ((i % 3) - 1) * 44;
+    const jy = baseY + (Math.floor(i / 3) % 2 === 0 ? -24 : 24);
+    const pos = clampToWalkable(jx, jy, baseX, baseY);
+    crew.push({
+      id: `enemy_${i + 1}`,
+      name: ENEMY_NAMES[i % ENEMY_NAMES.length],
+      colorId: i === count - 1 ? 'crimson' : i % 2 === 0 ? 'scarlet' : 'coral',
+      role: ENEMY_ROLES[i % ENEMY_ROLES.length],
+      shipId: 'enemy',
+      x: pos.x,
+      y: pos.y,
+      vx: 0,
+      vy: 0,
+      facing: Math.PI,
+      roomId: getRoomAtPoint(pos.x, pos.y),
+      isMoving: false,
+      hp5: MAX_BOARDING_HP,
+      maxHp5: MAX_BOARDING_HP,
+      isDowned: false,
+      carrierIds: [],
+      carryingTargetId: null,
+      targetRoomId: null,
+      fireCd: 0.7 + Math.random() * 0.6,
+      treatProgress: 0,
+      repathAt: 0,
+    });
+  }
+  if (crew.length > 0 && !crew.some((c) => c.role === 'medic')) {
+    crew[0].role = 'medic';
+  }
+  if (crew.length > 1 && !crew.some((c) => c.role === 'engineer')) {
+    crew[1].role = 'engineer';
+  }
+  return crew;
+}
+
+export function dockEnemyShip(
+  hazards: ShipHazardState,
+  players: Iterable<PlayerState>,
+  now: number,
+  shipName = 'Chiến hạm Xích Quỷ',
+  maxHullHp = 100
+): { boarding: BoardingState; stayBehindIds: string[]; boarderIds: string[]; promotedDoctorId?: string } {
+  const { stayBehindIds, boarderIds, promotedDoctorId } = assignFriendlyBoardingSquad(players);
+  const crewCount = Math.max(8, Math.min(12, boarderIds.length + 5));
+  const enemyShip: EnemyShipState = {
+    name: shipName,
+    hullHp: maxHullHp,
+    maxHullHp,
+    oxygenLevel: 100,
+    powerLevel: 100,
+    sabotagedRooms: [],
+    lootedRooms: [],
+    crew: createEnemyShipCrew(crewCount),
+    repairProgress: {},
+  };
+  const boarding: BoardingState = {
+    active: true,
+    airlockOpen: false, // Player opens the airlock door after gearing up at Armory!
+    phase: 'prep',
+    startedAt: now,
+    enemyShip,
+    projectiles: [],
+    lootCollected: {},
+    sabotageCount: 0,
+    enemiesDownedCount: 0,
+    alliesExtractedCount: 0,
+    lastActionAt: now,
+  };
+  hazards.boarding = boarding;
+  return { boarding, stayBehindIds, boarderIds, promotedDoctorId };
+}
+
+export function getPlayerAttackProfile(player: Pick<PlayerState, 'inventory'>): {
+  dmg: number;
+  range: number;
+  speed: number;
+  color: string;
+  spread?: number[];
+} {
+  const inv = player.inventory ?? [];
+  if (inv.some((it) => it.type === 'laser_rifle' && it.durability > 0)) {
+    return { dmg: 1, range: 430, speed: 780, color: '#38bdf8' };
+  }
+  if (inv.some((it) => it.type === 'plasma_sprayer' && it.durability > 0)) {
+    return { dmg: 1, range: 260, speed: 620, color: '#a3e635', spread: [-0.12, 0, 0.12] };
+  }
+  return { dmg: 1, range: 165, speed: 520, color: '#7dd3fc' };
+}
+
+export function firePlayerBoardingAttack(
+  boarding: BoardingState,
+  player: PlayerState,
+  angle: number | undefined,
+  idGen: () => string
+): boolean {
+  if (!boarding.active || !boarding.enemyShip || player.isDead || player.isDowned) return false;
+  const shipId: ShipSide = player.shipId ?? 'k8';
+  let aim = typeof angle === 'number' && Number.isFinite(angle) ? angle : player.facing;
+
+  // Gentle auto-aim toward closest living enemy on the same ship if player pressed Space without explicit angle
+  if (typeof angle !== 'number') {
+    let bestD = BOARDING_FIRE_RANGE;
+    for (const en of boarding.enemyShip.crew) {
+      if (en.isDowned || en.shipId !== shipId) continue;
+      const d = Math.hypot(en.x - player.x, en.y - player.y);
+      if (d < bestD) {
+        bestD = d;
+        aim = Math.atan2(en.y - player.y, en.x - player.x);
+      }
+    }
+  }
+  player.facing = aim;
+  const profile = getPlayerAttackProfile(player);
+  const angles = profile.spread ? profile.spread.map((off) => aim + off) : [aim];
+  for (const a of angles) {
+    boarding.projectiles.push({
+      id: idGen(),
+      shipId,
+      team: 'ally',
+      ownerId: player.id,
+      x: player.x + Math.cos(a) * 24,
+      y: player.y + Math.sin(a) * 24,
+      vx: Math.cos(a) * profile.speed,
+      vy: Math.sin(a) * profile.speed,
+      color: profile.color,
+      dmg: profile.dmg,
+      life: Math.max(0.25, profile.range / profile.speed),
+    });
+  }
+  boarding.phase = 'engaged';
+  return true;
+}
+
+export function applySabotageToEnemyRoom(
+  boarding: BoardingState,
+  roomId: RoomId
+): { ok: boolean; reason?: string; hullDmg?: number; label?: string } {
+  if (!boarding.active || !boarding.enemyShip) return { ok: false, reason: 'Chưa cập mạn tàu địch.' };
+  const meta = ENEMY_SABOTAGE_ROOMS[roomId];
+  if (!meta) return { ok: false, reason: 'Phòng này không có thiết bị trọng yếu để đánh phá.' };
+  if (boarding.enemyShip.sabotagedRooms.includes(roomId)) {
+    return { ok: false, reason: `${meta.label} đã bị đánh phá rồi!` };
+  }
+  boarding.enemyShip.sabotagedRooms.push(roomId);
+  boarding.enemyShip.repairProgress[roomId] = 0;
+  boarding.enemyShip.hullHp = Math.max(0, boarding.enemyShip.hullHp - meta.hullDmg);
+  if (roomId === 'zen_oxygen') {
+    boarding.enemyShip.oxygenLevel = Math.max(20, boarding.enemyShip.oxygenLevel - 35);
+  }
+  if (roomId === 'electrical' || roomId === 'main_engine') {
+    boarding.enemyShip.powerLevel = Math.max(20, boarding.enemyShip.powerLevel - 35);
+  }
+  boarding.sabotageCount += 1;
+  boarding.phase = 'engaged';
+  return { ok: true, hullDmg: meta.hullDmg, label: meta.label };
+}
+
+export function applyLootFromEnemyRoom(
+  hazards: ShipHazardState,
+  boarding: BoardingState,
+  roomId: RoomId
+): { ok: boolean; reason?: string; label?: string; loot?: Partial<ShipResources> & { ammo?: number; credits?: number } } {
+  if (!boarding.active || !boarding.enemyShip) return { ok: false, reason: 'Chưa cập mạn tàu địch.' };
+  const meta = ENEMY_LOOT_ROOMS[roomId];
+  if (!meta) return { ok: false, reason: 'Phòng này không có kho đồ để cướp.' };
+  if (boarding.enemyShip.lootedRooms.includes(roomId)) {
+    return { ok: false, reason: `Đã cướp sạch ${meta.label} rồi!` };
+  }
+  boarding.enemyShip.lootedRooms.push(roomId);
+  const res = hazards.resources;
+  const l = meta.loot;
+  res.rawOre = Math.min(99, res.rawOre + (l.rawOre ?? 0));
+  res.crystals = Math.min(99, res.crystals + (l.crystals ?? 0));
+  res.engineOil = Math.min(99, res.engineOil + (l.engineOil ?? 0));
+  res.supplyCrates = Math.min(99, res.supplyCrates + (l.supplyCrates ?? 0));
+  res.rations = Math.min(99, res.rations + (l.rations ?? 0));
+  res.medkits = Math.min(99, res.medkits + (l.medkits ?? 0));
+  res.cookedMeals = Math.min(99, (res.cookedMeals ?? 0) + (l.cookedMeals ?? 0));
+  res.spareParts = Math.min(99, (res.spareParts ?? 0) + (l.spareParts ?? 0));
+  if (l.ammo) {
+    hazards.ammoCount = Math.min(99, hazards.ammoCount + l.ammo);
+  }
+  boarding.lootCollected = {
+    rawOre: (boarding.lootCollected.rawOre ?? 0) + (l.rawOre ?? 0),
+    crystals: (boarding.lootCollected.crystals ?? 0) + (l.crystals ?? 0),
+    engineOil: (boarding.lootCollected.engineOil ?? 0) + (l.engineOil ?? 0),
+    supplyCrates: (boarding.lootCollected.supplyCrates ?? 0) + (l.supplyCrates ?? 0),
+    rations: (boarding.lootCollected.rations ?? 0) + (l.rations ?? 0),
+    medkits: (boarding.lootCollected.medkits ?? 0) + (l.medkits ?? 0),
+    spareParts: (boarding.lootCollected.spareParts ?? 0) + (l.spareParts ?? 0),
+    ammo: (boarding.lootCollected.ammo ?? 0) + (l.ammo ?? 0),
+    credits: (boarding.lootCollected.credits ?? 0) + (l.credits ?? 0),
+  };
+  boarding.phase = 'engaged';
+  return { ok: true, label: meta.label, loot: l };
+}
+
+/**
+ * Retreats cleanly from boarding:
+ * - Closes the airlock door
+ * - Returns ALL friendly crew (including players & boarder AI) back to Tàu K-8
+ * - Automatically extracts ALL injured/downed teammates directly into Tàu K-8's Medbay so doctors/AI can heal them!
+ */
+export function retreatFromBoarding(
+  boarding: BoardingState,
+  players: Iterable<PlayerState>,
+  now: number
+): { extractedDowned: PlayerState[]; returnedPlayers: PlayerState[]; victory: boolean } {
+  const medbay = getRoomById('medbay');
+  const extractedDowned: PlayerState[] = [];
+  const returnedPlayers: PlayerState[] = [];
+  const enemy = boarding.enemyShip;
+  const enemiesLiving = enemy ? enemy.crew.filter((c) => !c.isDowned).length : 0;
+  const victory = Boolean(enemy && (enemy.hullHp <= 0 || enemiesLiving === 0 || boarding.sabotageCount >= 3));
+
+  let medOffset = 0;
+  for (const p of players) {
+    const wasOnEnemy = p.shipId === 'enemy';
+    p.shipId = 'k8';
+    p.boardingRole = undefined;
+    if (p.isDowned && !p.isDead) {
+      // Collect EVERY injured/downed teammate directly to K-8 Medbay for treatment!
+      const tx = (medbay?.waypointX ?? S(2100)) + (medOffset % 3 - 1) * 40;
+      const ty = (medbay?.waypointY ?? S(1220)) + Math.floor(medOffset / 3) * 38;
+      medOffset++;
+      const clamped = clampToWalkable(tx, ty, medbay?.waypointX, medbay?.waypointY);
+      p.x = clamped.x;
+      p.y = clamped.y;
+      p.roomId = getRoomAtPoint(clamped.x, clamped.y);
+      p.carrierIds = [];
+      p.isMoving = false;
+      extractedDowned.push(p);
+      returnedPlayers.push(p);
+    } else if (wasOnEnemy) {
+      const clamped = clampToWalkable(
+        SHIP_AIRLOCK.portalX + (Math.random() - 0.5) * 60,
+        SHIP_AIRLOCK.portalY + 45 + Math.random() * 50,
+        SHIP_AIRLOCK.portalX,
+        SHIP_AIRLOCK.portalY
+      );
+      p.x = clamped.x;
+      p.y = clamped.y;
+      p.roomId = getRoomAtPoint(clamped.x, clamped.y);
+      p.isMoving = false;
+      returnedPlayers.push(p);
+    }
+  }
+
+  boarding.alliesExtractedCount = extractedDowned.length;
+  boarding.active = false;
+  boarding.airlockOpen = false;
+  boarding.phase = victory ? 'victory' : 'retreated';
+  boarding.projectiles = [];
+  boarding.lastActionAt = now;
+  boarding.lastSummary = victory
+    ? `Thắng lợi! Phá ${boarding.sabotageCount} trạm · Hạ ${boarding.enemiesDownedCount} địch · Thu ${extractedDowned.length} đồng đội bị thương về Y tế.`
+    : `Đã rút về Tàu K-8! Thu ${extractedDowned.length} đồng đội bị thương về Phòng khám chữa trị.`;
+  boarding.enemyShip = null;
+
+  return { extractedDowned, returnedPlayers, victory };
+}
+
+/**
+ * Returns a perpendicular dodge vector if an incoming opposing projectile on the same ship is heading close.
+ */
+function computeProjectileDodgeVector(
+  projectiles: BoardingState['projectiles'],
+  shipId: ShipSide,
+  incomingTeam: 'ally' | 'enemy',
+  x: number,
+  y: number
+): { dx: number; dy: number } | null {
+  for (const pr of projectiles) {
+    if (pr.shipId !== shipId || pr.team !== incomingTeam) continue;
+    const rx = x - pr.x;
+    const ry = y - pr.y;
+    const dist = Math.hypot(rx, ry);
+    if (dist > 170 || dist < 6) continue;
+    const spd = Math.hypot(pr.vx, pr.vy);
+    if (spd < 10) continue;
+    const dot = (rx * pr.vx + ry * pr.vy) / (dist * spd);
+    if (dot < 0.72) continue; // not aimed near this unit
+    // Perpendicular sidestep away from the projectile line
+    const cross = pr.vx * ry - pr.vy * rx;
+    const sign = cross >= 0 ? 1 : -1;
+    return {
+      dx: (-pr.vy / spd) * sign * 95,
+      dy: (pr.vx / spd) * sign * 95,
+    };
+  }
+  return null;
+}
+
+/**
+ * Keeps squadmates spaced out in a firing line instead of bunching onto one spot.
+ */
+function computeSquadSeparation(
+  mates: { id: string; x: number; y: number; shipId?: ShipSide; isDowned?: boolean }[],
+  selfId: string,
+  shipId: ShipSide,
+  x: number,
+  y: number
+): { dx: number; dy: number } {
+  let sx = 0;
+  let sy = 0;
+  for (const m of mates) {
+    if (m.id === selfId || m.isDowned || (m.shipId ?? 'k8') !== shipId) continue;
+    const dx = x - m.x;
+    const dy = y - m.y;
+    const d = Math.hypot(dx, dy);
+    if (d > 1 && d < 54) {
+      const push = (54 - d) / 54;
+      sx += (dx / d) * push * 42;
+      sy += (dy / d) * push * 42;
+    }
+  }
+  return { dx: sx, dy: sy };
+}
+
+function stepUnitToward(
+  u: { x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null; repathAt: number; waypoints?: { x: number; y: number }[] },
+  goalX: number,
+  goalY: number,
+  speed: number,
+  dtSec: number,
+  now: number,
+  allowBridge = false
+): void {
+  const dist = Math.hypot(goalX - u.x, goalY - u.y);
+  if (dist <= (allowBridge ? 4 : 20)) {
+    u.vx = 0;
+    u.vy = 0;
+    u.isMoving = false;
+    return;
+  }
+  // Direct straight line along the open boarding bridge (outside main ship BFS grid)
+  if (allowBridge && (isPointOnBoardingBridge(u.x, u.y, 0) || isPointOnBoardingBridge(goalX, goalY, 0))) {
+    const dx = goalX - u.x;
+    const dy = goalY - u.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= 2) {
+      u.isMoving = false;
+      return;
+    }
+    const step = Math.min(d, speed * dtSec);
+    const clamped = clampToWalkable(u.x + (dx / d) * step, u.y + (dy / d) * step, u.x, u.y, true);
+    u.vx = (dx / d) * speed;
+    u.vy = (dy / d) * speed;
+    u.facing = Math.atan2(dy, dx);
+    u.isMoving = Math.hypot(clamped.x - u.x, clamped.y - u.y) > 0.3;
+    u.x = clamped.x;
+    u.y = clamped.y;
+    u.roomId = getRoomAtPoint(clamped.x, clamped.y);
+    return;
+  }
+  if (!u.waypoints || u.waypoints.length === 0 || now >= u.repathAt) {
+    const path = findShipPath(u.x, u.y, goalX, goalY);
+    u.waypoints = path.length > 0 ? path : [{ x: goalX, y: goalY }];
+    u.repathAt = now + 1150 + Math.random() * 400;
+  }
+  while (u.waypoints.length > 1 && Math.hypot(u.waypoints[0].x - u.x, u.waypoints[0].y - u.y) <= 32) {
+    u.waypoints.shift();
+  }
+  const wp = u.waypoints[0] ?? { x: goalX, y: goalY };
+  const dx = wp.x - u.x;
+  const dy = wp.y - u.y;
+  const d = Math.hypot(dx, dy);
+  if (d <= 2) {
+    u.isMoving = false;
+    return;
+  }
+  const step = Math.min(d, speed * dtSec);
+  const clamped = clampToWalkable(u.x + (dx / d) * step, u.y + (dy / d) * step, u.x, u.y, allowBridge);
+  u.vx = (dx / d) * speed;
+  u.vy = (dy / d) * speed;
+  u.facing = Math.atan2(dy, dx);
+  u.isMoving = Math.hypot(clamped.x - u.x, clamped.y - u.y) > 0.3;
+  u.x = clamped.x;
+  u.y = clamped.y;
+  u.roomId = getRoomAtPoint(clamped.x, clamped.y);
+}
+
+export interface BoardingTickEvents {
+  movedPlayers: PlayerState[];
+  downedPlayers: PlayerState[];
+  damagedPlayers: PlayerState[];
+  events: string[];
+}
+
+/**
+ * Ticks BOTH ships' boarding AI, enemy medbay carrying/reviving, enemy engineer fault repairs,
+ * counter-boarding across the open airlock, friendly boarding squad actions, and live 5-HP projectiles!
+ */
+export function tickBoardingSimulation(
+  hazards: ShipHazardState,
+  players: Map<string, PlayerState>,
+  now: number,
+  dtSec: number,
+  idGen: () => string
+): BoardingTickEvents {
+  const result: BoardingTickEvents = {
+    movedPlayers: [],
+    downedPlayers: [],
+    damagedPlayers: [],
+    events: [],
+  };
+  const boarding = hazards.boarding;
+  if (!boarding || !boarding.active || !boarding.enemyShip) return result;
+  const enemyShip = boarding.enemyShip;
+  const medbay = getRoomById('medbay');
+  const enemyMedX = medbay?.waypointX ?? S(2100);
+  const enemyMedY = medbay?.waypointY ?? S(1220);
+  const enemySpeed = 162;
+
+  const allAllies = Array.from(players.values()).filter((p) => !p.isDead);
+
+  // 1. Tick ENEMY SHIP AI crew (tactical squad defenders, engineers, medics who carry downed teammates in pairs to Medbay, regrouping counter-boarders!)
+  const enemySquadAnchor = enemyShip.crew.find((c) => !c.isDowned && c.shipId === 'enemy' && (c.role === 'defender' || c.role === 'counter_boarder'));
+  const hasLivingEnemyEngineer = enemyShip.crew.some((c) => !c.isDowned && c.shipId === 'enemy' && c.role === 'engineer');
+  const fallbackEnemyRepairerId =
+    !hasLivingEnemyEngineer && enemyShip.sabotagedRooms.length > 0
+      ? enemyShip.crew
+          .filter((c) => !c.isDowned && c.shipId === 'enemy' && c.role === 'defender')
+          .sort((a, b) => b.hp5 - a.hp5)[0]?.id ?? null
+      : null;
+  for (let ei = 0; ei < enemyShip.crew.length; ei++) {
+    const en = enemyShip.crew[ei];
+    if (en.isDowned) {
+      en.vx = 0;
+      en.vy = 0;
+      en.isMoving = false;
+      continue;
+    }
+    en.fireCd = Math.max(0, en.fireCd - dtSec);
+
+    // Tactical target selection: prioritize CLOSEST + LOWEST-HP living ally WITH clear wall-free line of sight!
+    let bestAlly: PlayerState | null = null;
+    let bestAllyDist = Infinity;
+    let bestAllyScore = Infinity;
+    let bestVisibleAlly: PlayerState | null = null;
+    let bestVisibleDist = Infinity;
+    let bestVisibleScore = Infinity;
+    for (const al of allAllies) {
+      if (al.isDowned || (al.shipId ?? 'k8') !== en.shipId) continue;
+      const d = Math.hypot(al.x - en.x, al.y - en.y);
+      const hpWeight = getUnitHp5(al) * 24;
+      const score = d + hpWeight;
+      if (score < bestAllyScore) {
+        bestAllyScore = score;
+        bestAlly = al;
+        bestAllyDist = d;
+      }
+      if (d < BOARDING_FIRE_RANGE && score < bestVisibleScore && hasWallFreeLineOfSight(en.x, en.y, al.x, al.y, boarding.airlockOpen)) {
+        bestVisibleScore = score;
+        bestVisibleAlly = al;
+        bestVisibleDist = d;
+      }
+    }
+
+    if (bestVisibleAlly && en.fireCd <= 0) {
+      // Predictive lead shot aiming slightly ahead of moving targets
+      const leadT = Math.min(0.32, bestVisibleDist / 480);
+      const tx = bestVisibleAlly.x + bestVisibleAlly.vx * leadT * 0.45;
+      const ty = bestVisibleAlly.y + bestVisibleAlly.vy * leadT * 0.45;
+      const a = Math.atan2(ty - en.y, tx - en.x) + (Math.random() - 0.5) * 0.09;
+      en.facing = a;
+      boarding.projectiles.push({
+        id: idGen(),
+        shipId: en.shipId,
+        team: 'enemy',
+        ownerId: en.id,
+        x: en.x + Math.cos(a) * 22,
+        y: en.y + Math.sin(a) * 22,
+        vx: Math.cos(a) * 490,
+        vy: Math.sin(a) * 490,
+        color: '#f87171',
+        dmg: 1,
+        life: 0.98,
+      });
+      en.fireCd = 0.8 + Math.random() * 0.4;
+      boarding.phase = 'engaged';
+    }
+
+    // Rescue duty: ANY healthy medic or nearby defender immediately rescues downed RED-named teammates in pairs!
+    let targetDowned: EnemyCrewUnit | null = null;
+    if (en.id === fallbackEnemyRepairerId && enemyShip.sabotagedRooms.length > 0) {
+      targetDowned = null;
+    } else if (en.carryingTargetId) {
+      targetDowned = enemyShip.crew.find((c) => c.id === en.carryingTargetId && c.isDowned && c.shipId === en.shipId) ?? null;
+      if (!targetDowned) en.carryingTargetId = null;
+    } else if (en.role === 'medic' || en.role === 'defender' || en.role === 'counter_boarder') {
+      let bestD = en.role === 'medic' ? 9999 : 900;
+      for (const mate of enemyShip.crew) {
+        if (!mate.isDowned || mate.id === en.id || mate.shipId !== en.shipId) continue;
+        if (mate.carrierIds.length >= 2) continue;
+        const d = Math.hypot(mate.x - en.x, mate.y - en.y);
+        if (d < bestD) {
+          bestD = d;
+          targetDowned = mate;
+        }
+      }
+    }
+
+    if (targetDowned) {
+      if (targetDowned.roomId === 'medbay') {
+        const dist = Math.hypot(targetDowned.x - en.x, targetDowned.y - en.y);
+        if (dist <= ENEMY_TREAT_RANGE) {
+          en.isMoving = false;
+          targetDowned.treatProgress += dtSec;
+          if (targetDowned.treatProgress >= ENEMY_MEDBAY_REVIVE_SEC) {
+            targetDowned.isDowned = false;
+            targetDowned.hp5 = MAX_BOARDING_HP;
+            targetDowned.carrierIds = [];
+            targetDowned.treatProgress = 0;
+            en.carryingTargetId = null;
+            result.events.push(`🚨 Phe địch đã cứu sống ${targetDowned.name} tại Phòng khám tàu địch (${MAX_BOARDING_HP}/${MAX_BOARDING_HP} HP)!`);
+          }
+          continue;
+        }
+        stepUnitToward(en, targetDowned.x, targetDowned.y, enemySpeed * 1.08, dtSec, now);
+        continue;
+      }
+
+      if (!targetDowned.carrierIds.includes(en.id)) {
+        const dist = Math.hypot(targetDowned.x - en.x, targetDowned.y - en.y);
+        if (dist <= ENEMY_CARRY_RANGE && targetDowned.carrierIds.length < 2) {
+          targetDowned.carrierIds.push(en.id);
+          en.carryingTargetId = targetDowned.id;
+        } else {
+          stepUnitToward(en, targetDowned.x, targetDowned.y, enemySpeed * 1.08, dtSec, now);
+          continue;
+        }
+      }
+
+      // Carry downed teammate toward enemy Medbay! (2 carriers = fast!)
+      const carrySpeed = targetDowned.carrierIds.length >= 2 ? enemySpeed * 0.92 : enemySpeed * 0.62;
+      stepUnitToward(en, enemyMedX, enemyMedY, carrySpeed, dtSec, now);
+      const pos = clampToWalkable(en.x - Math.cos(en.facing) * 18, en.y - Math.sin(en.facing) * 18, en.x, en.y);
+      targetDowned.x = pos.x;
+      targetDowned.y = pos.y;
+      targetDowned.vx = 0;
+      targetDowned.vy = 0;
+      targetDowned.isMoving = false;
+      targetDowned.roomId = getRoomAtPoint(pos.x, pos.y);
+      continue;
+    }
+
+    // Enemy Medic also treats living injured teammates (missing HP, not just downed!)
+    if (en.role === 'medic') {
+      let injuredMate: EnemyCrewUnit | null = null;
+      let lowestHp = MAX_BOARDING_HP;
+      for (const mate of enemyShip.crew) {
+        if (mate.id === en.id || mate.isDowned || mate.shipId !== en.shipId) continue;
+        if (mate.hp5 < MAX_BOARDING_HP && mate.hp5 < lowestHp) {
+          lowestHp = mate.hp5;
+          injuredMate = mate;
+        }
+      }
+      if (injuredMate) {
+        const dInj = Math.hypot(injuredMate.x - en.x, injuredMate.y - en.y);
+        if (dInj <= ENEMY_TREAT_RANGE) {
+          en.isMoving = false;
+          injuredMate.treatProgress += dtSec;
+          if (injuredMate.treatProgress >= 2.2) {
+            injuredMate.treatProgress = 0;
+            injuredMate.hp5 = Math.min(MAX_BOARDING_HP, injuredMate.hp5 + 1);
+            result.events.push(`🩺 Bác sĩ địch ${en.name} đã băng bó cho ${injuredMate.name} (${injuredMate.hp5}/${MAX_BOARDING_HP} HP)!`);
+          }
+          continue;
+        }
+        stepUnitToward(en, injuredMate.x, injuredMate.y, enemySpeed * 1.08, dtSec, now);
+        continue;
+      }
+    }
+
+    // Tactical retreat when critically low HP:
+    // - Counter-boarder stuck on K-8 retreats back across the boarding bridge to their own ship!
+    // - Any unit on the enemy ship retreats to Medbay (engineers retreat earlier at <= 4/10) until healed to >= 8/10!
+    const needsRetreat =
+      en.hp5 <= (en.role === 'engineer' ? 4 : 3) || (en.roomId === 'medbay' && en.shipId === 'enemy' && en.hp5 < 8);
+    if (needsRetreat) {
+      if (en.shipId === 'k8') {
+        const dAir = Math.hypot(SHIP_AIRLOCK.portalX - en.x, SHIP_AIRLOCK.portalY - en.y);
+        if (dAir <= 115 && !boarding.airlockOpen) {
+          boarding.airlockOpen = true;
+        }
+        if (boarding.airlockOpen && en.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(en.x - BOARDING_BRIDGE.centerX) <= 75) {
+          en.shipId = 'enemy';
+          en.x = BOARDING_BRIDGE.centerX + (ei % 2 === 0 ? -24 : 24);
+          en.y = BOARDING_BRIDGE.landingY;
+          en.roomId = getRoomAtPoint(en.x, en.y);
+          en.waypoints = undefined;
+          result.events.push(`↩ Lính địch ${en.name} bị thương nặng, đã rút qua cầu về tàu địch!`);
+          continue;
+        }
+        const nearDoor = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(en.x, en.y, 0));
+        stepUnitToward(
+          en,
+          nearDoor ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+          nearDoor ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+          enemySpeed * 1.12,
+          dtSec,
+          now,
+          nearDoor
+        );
+        continue;
+      }
+      if (en.roomId !== 'medbay') {
+        stepUnitToward(en, enemyMedX, enemyMedY, enemySpeed * 1.08, dtSec, now);
+        continue;
+      }
+      en.vx = 0;
+      en.vy = 0;
+      en.isMoving = false;
+      continue;
+    }
+
+    // Engineer duty (or fallback defender if no engineer is alive): run to sabotaged rooms and repair them!
+    if (
+      (en.role === 'engineer' || en.id === fallbackEnemyRepairerId) &&
+      enemyShip.sabotagedRooms.length > 0 &&
+      en.shipId === 'enemy'
+    ) {
+      const targetRoomId = enemyShip.sabotagedRooms[0];
+      const targetRoom = getRoomById(targetRoomId);
+      if (targetRoom) {
+        const d = Math.hypot(targetRoom.waypointX - en.x, targetRoom.waypointY - en.y);
+        if (d <= 125) {
+          en.isMoving = false;
+          const prev = enemyShip.repairProgress[targetRoomId] ?? 0;
+          const next = prev + dtSec;
+          enemyShip.repairProgress[targetRoomId] = next;
+          if (next >= ENEMY_REPAIR_DURATION_SEC) {
+            enemyShip.sabotagedRooms = enemyShip.sabotagedRooms.filter((r) => r !== targetRoomId);
+            delete enemyShip.repairProgress[targetRoomId];
+            enemyShip.hullHp = Math.min(enemyShip.maxHullHp, enemyShip.hullHp + 10);
+            result.events.push(`🔧 ${en.name} (tàu địch) đã sửa xong ${targetRoom.shortName}!`);
+          }
+          continue;
+        }
+        stepUnitToward(en, targetRoom.waypointX, targetRoom.waypointY, enemySpeed * 0.98, dtSec, now);
+        continue;
+      }
+    }
+
+    // Counter-boarder duty: Walk across the connecting boarding bridge onto Tàu K-8 in coordinated pairs!
+    if (en.role === 'counter_boarder' && boarding.airlockOpen && en.shipId === 'enemy') {
+      if (en.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(en.x - BOARDING_BRIDGE.centerX) <= 75) {
+        en.shipId = 'k8';
+        en.x = BOARDING_BRIDGE.centerX + (ei % 2 === 0 ? -24 : 24);
+        en.y = BOARDING_BRIDGE.landingY;
+        en.roomId = getRoomAtPoint(en.x, en.y);
+        en.waypoints = undefined;
+        result.events.push(`⚠ Lính địch ${en.name} đã đi qua cầu đổ bộ vào Tàu K-8!`);
+        continue;
+      }
+      const nearDoor = Math.hypot(SHIP_AIRLOCK.portalX - en.x, SHIP_AIRLOCK.portalY - en.y) <= 130 || isPointOnBoardingBridge(en.x, en.y, 0);
+      const gx = nearDoor ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX;
+      const gy = nearDoor ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY;
+      stepUnitToward(en, gx, gy, enemySpeed * 1.02, dtSec, now, nearDoor);
+      continue;
+    }
+
+    // Dodge incoming ally fire immediately when moving carefully in combat!
+    const dodge = computeProjectileDodgeVector(boarding.projectiles, en.shipId, 'ally', en.x, en.y);
+    if (dodge) {
+      stepUnitToward(en, en.x + dodge.dx, en.y + dodge.dy, enemySpeed * 1.12, dtSec, now, boarding.airlockOpen && isPointOnBoardingBridge(en.x, en.y, 0));
+      continue;
+    }
+
+    // Tactical combat strafe, flanking & squad spacing instead of charging blindly or bunching up!
+    if (bestVisibleAlly ?? bestAlly) {
+      const target = bestVisibleAlly ?? bestAlly!;
+      const targetDist = bestVisibleAlly ? bestVisibleDist : bestAllyDist;
+      const sep = computeSquadSeparation(enemyShip.crew, en.id, en.shipId, en.x, en.y);
+      const ideal = 215;
+      const toAllyAngle = Math.atan2(target.y - en.y, target.x - en.x);
+      const strafeDir = (ei % 2 === 0 ? 1 : -1) * (Math.floor(now / 1800) % 2 === 0 ? 1 : -1);
+      if (targetDist > ideal + 45) {
+        const flankAngle = toAllyAngle + strafeDir * 0.28;
+        const gx = en.x + Math.cos(flankAngle) * 130 + sep.dx;
+        const gy = en.y + Math.sin(flankAngle) * 130 + sep.dy;
+        stepUnitToward(en, gx, gy, enemySpeed * 0.94, dtSec, now);
+      } else if (targetDist < ideal - 65) {
+        const backX = en.x - Math.cos(toAllyAngle) * 125 + Math.cos(toAllyAngle + Math.PI / 2) * 75 * strafeDir + sep.dx;
+        const backY = en.y - Math.sin(toAllyAngle) * 125 + Math.sin(toAllyAngle + Math.PI / 2) * 75 * strafeDir + sep.dy;
+        stepUnitToward(en, backX, backY, enemySpeed * 0.96, dtSec, now);
+      } else {
+        const sx = en.x + Math.cos(toAllyAngle + Math.PI / 2) * 110 * strafeDir + sep.dx;
+        const sy = en.y + Math.sin(toAllyAngle + Math.PI / 2) * 110 * strafeDir + sep.dy;
+        stepUnitToward(en, sx, sy, enemySpeed * 0.86, dtSec, now);
+      }
+      continue;
+    }
+
+    // Defenders rally carefully toward sabotaged rooms to protect ship repairs!
+    if (en.role === 'defender' && enemyShip.sabotagedRooms.length > 0 && en.shipId === 'enemy') {
+      const sRoom = getRoomById(enemyShip.sabotagedRooms[0]);
+      if (sRoom && Math.hypot(sRoom.waypointX - en.x, sRoom.waypointY - en.y) > 95) {
+        stepUnitToward(en, sRoom.waypointX, sRoom.waypointY, enemySpeed * 0.92, dtSec, now);
+        continue;
+      }
+    }
+
+    // Hold still briefly inside medbay while an enemy medic is bandaging wounds
+    if (en.hp5 < MAX_BOARDING_HP && en.role !== 'medic' && en.roomId === 'medbay') {
+      const medicTreating = enemyShip.crew.some(
+        (m) => m.role === 'medic' && !m.isDowned && m.shipId === en.shipId && Math.hypot(m.x - en.x, m.y - en.y) <= ENEMY_TREAT_RANGE + 20
+      );
+      if (medicTreating) {
+        en.vx = 0;
+        en.vy = 0;
+        en.isMoving = false;
+        continue;
+      }
+    }
+
+    // Squad patrol grouping: follow the squad leader in loose formation so enemies travel in groups!
+    if (enemySquadAnchor && enemySquadAnchor.id !== en.id && en.shipId === 'enemy') {
+      const dLead = Math.hypot(enemySquadAnchor.x - en.x, enemySquadAnchor.y - en.y);
+      if (dLead > 160 && (en.role === 'defender' || en.role === 'counter_boarder')) {
+        const offAngle = (ei * 1.9);
+        stepUnitToward(
+          en,
+          enemySquadAnchor.x + Math.cos(offAngle) * 68,
+          enemySquadAnchor.y + Math.sin(offAngle) * 68,
+          enemySpeed * 0.85,
+          dtSec,
+          now
+        );
+        continue;
+      }
+    }
+
+    const patrolRoomId: RoomId = en.targetRoomId ?? (['helm', 'armory', 'lounge', 'main_engine', 'shields', 'cargo_bay'][Math.floor(Math.random() * 6)] as RoomId);
+    const patrolRoom = getRoomById(patrolRoomId);
+    if (patrolRoom) {
+      if (Math.hypot(patrolRoom.waypointX - en.x, patrolRoom.waypointY - en.y) <= 65) {
+        en.targetRoomId = undefined;
+      } else {
+        en.targetRoomId = patrolRoomId;
+        stepUnitToward(en, patrolRoom.waypointX, patrolRoom.waypointY, enemySpeed * 0.76, dtSec, now);
+      }
+    }
+  }
+
+  // 2. Friendly BOARDER bots — SMART SQUAD TACTICS + GUARANTEED RESCUE ACROSS THE AIRLOCK!
+  const humanLeader = allAllies.find((a) => !a.isBot && !a.isDowned) ?? allAllies.find((a) => !a.isBot);
+  const allyAnyOnEnemy = allAllies.some((a) => !a.isBot && a.shipId === 'enemy');
+  const downedOnEnemy = allAllies.filter((a) => a.isDowned && a.shipId === 'enemy');
+  const friendlyRescueClaim = new Map<string, string>(); // botId -> downedId
+  // Assign up to 2 nearest living friendly bots on 'enemy' ship to IMMEDIATELY rescue every downed teammate!
+  for (const down of downedOnEnemy) {
+    const rescuers = allAllies
+      .filter((b) => b.isBot && !b.isDowned && b.shipId === 'enemy' && !friendlyRescueClaim.has(b.id))
+      .sort((a, b) => Math.hypot(a.x - down.x, a.y - down.y) - Math.hypot(b.x - down.x, b.y - down.y))
+      .slice(0, 2);
+    for (const r of rescuers) {
+      friendlyRescueClaim.set(r.id, down.id);
+    }
+  }
+
+  let boarderIdx = 0;
+  for (const bot of allAllies) {
+    if (!bot.isBot || bot.isDowned) continue;
+    const myIdx = boarderIdx++;
+    const shipId: ShipSide = bot.shipId ?? 'k8';
+
+    // Tactical target selection: prioritize CLOSEST + LOWEST-HP living enemy WITH clear wall-free line of sight!
+    let nearestEn: EnemyCrewUnit | null = null;
+    let bestD = Infinity;
+    let bestScore = Infinity;
+    let visibleEn: EnemyCrewUnit | null = null;
+    let visibleD = Infinity;
+    let visibleScore = Infinity;
+    for (const en of enemyShip.crew) {
+      if (en.isDowned || en.shipId !== shipId) continue;
+      const d = Math.hypot(en.x - bot.x, en.y - bot.y);
+      const score = d + en.hp5 * 24;
+      if (score < bestScore) {
+        bestScore = score;
+        bestD = d;
+        nearestEn = en;
+      }
+      if (d < BOARDING_FIRE_RANGE && score < visibleScore && hasWallFreeLineOfSight(bot.x, bot.y, en.x, en.y, boarding.airlockOpen)) {
+        visibleScore = score;
+        visibleEn = en;
+        visibleD = d;
+      }
+    }
+
+    if (visibleEn) {
+      const fireChance = dtSec * 2.1;
+      if (Math.random() < fireChance) {
+        const leadT = Math.min(0.28, visibleD / 540);
+        const tx = visibleEn.x + visibleEn.vx * leadT * 0.45;
+        const ty = visibleEn.y + visibleEn.vy * leadT * 0.45;
+        const a = Math.atan2(ty - bot.y, tx - bot.x) + (Math.random() - 0.5) * 0.09;
+        bot.facing = a;
+        boarding.projectiles.push({
+          id: idGen(),
+          shipId,
+          team: 'ally',
+          ownerId: bot.id,
+          x: bot.x + Math.cos(a) * 22,
+          y: bot.y + Math.sin(a) * 22,
+          vx: Math.cos(a) * 540,
+          vy: Math.sin(a) * 540,
+          color: '#38bdf8',
+          dmg: 1,
+          life: 0.92,
+        });
+      }
+    }
+
+    // HIGHEST PRIORITY: If assigned to rescue a downed teammate on the enemy ship, sprint to carry them home to K-8 Medbay!
+    const rescueTargetId = friendlyRescueClaim.get(bot.id);
+    if (rescueTargetId && shipId === 'enemy') {
+      const downed = players.get(rescueTargetId);
+      if (downed && downed.isDowned && downed.shipId === 'enemy') {
+        const dist = Math.hypot(downed.x - bot.x, downed.y - bot.y);
+        const curCarriers = (downed.carrierIds ?? []).filter((cid) => {
+          const c = players.get(cid);
+          return Boolean(c && !c.isDead && !c.isDowned);
+        });
+        downed.carrierIds = curCarriers;
+        const isCarrying = curCarriers.includes(bot.id);
+        if (!isCarrying) {
+          if (dist <= ENEMY_CARRY_RANGE && curCarriers.length < 2) {
+            downed.carrierIds = [...curCarriers, bot.id];
+            result.damagedPlayers.push(downed);
+            result.events.push(`🚑 AI ${bot.name} đã xốc ${downed.name} (${downed.carrierIds.length}/2) — đang khiêng về Tàu K-8!`);
+          } else {
+            const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+            stepUnitToward(fake, downed.x, downed.y, 198, dtSec, now);
+            bot.x = fake.x;
+            bot.y = fake.y;
+            bot.vx = fake.vx;
+            bot.vy = fake.vy;
+            bot.facing = fake.facing;
+            bot.isMoving = fake.isMoving;
+            bot.roomId = fake.roomId;
+            result.movedPlayers.push(bot);
+            continue;
+          }
+        }
+        // Carrying downed ally across the boarding bridge BACK to Tàu K-8!
+        const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+        if (dAir <= 115 && !boarding.airlockOpen) {
+          boarding.airlockOpen = true;
+          result.events.push(`🚪 AI ${bot.name} tự mở Cửa ra/vào để đưa ${downed.name} qua cầu về Phòng khám!`);
+        }
+        const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
+        if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+          // Cross BOTH rescuer & downed teammate across the far end of the bridge onto Tàu K-8!
+          bot.shipId = 'k8';
+          bot.x = BOARDING_BRIDGE.centerX + (myIdx % 2 === 0 ? -24 : 24);
+          bot.y = BOARDING_BRIDGE.landingY;
+          bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          downed.shipId = 'k8';
+          downed.x = BOARDING_BRIDGE.centerX;
+          downed.y = BOARDING_BRIDGE.landingY + 18;
+          downed.vx = 0;
+          downed.vy = 0;
+          downed.isMoving = false;
+          downed.roomId = getRoomAtPoint(downed.x, downed.y);
+          downed.carrierIds = [bot.id];
+          result.movedPlayers.push(bot, downed);
+          result.damagedPlayers.push(downed);
+          result.events.push(`🏥 AI ${bot.name} đã khiêng ${downed.name} qua cầu về Tàu K-8 — tiếp tục đưa vào Phòng khám!`);
+          continue;
+        }
+        const carrySpd = (downed.carrierIds?.length ?? 1) >= 2 ? 176 : 132;
+        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+        const goalX = onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX;
+        const goalY = onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY;
+        stepUnitToward(fake, goalX, goalY, carrySpd, dtSec, now, onBridgeApproach);
+        bot.x = fake.x;
+        bot.y = fake.y;
+        bot.vx = fake.vx;
+        bot.vy = fake.vy;
+        bot.facing = fake.facing;
+        bot.isMoving = fake.isMoving;
+        bot.roomId = fake.roomId;
+        const drag = clampToWalkable(
+          bot.x - Math.cos(bot.facing) * 18,
+          bot.y - Math.sin(bot.facing) * 18,
+          bot.x,
+          bot.y,
+          boarding.airlockOpen
+        );
+        downed.x = drag.x;
+        downed.y = drag.y;
+        downed.vx = 0;
+        downed.vy = 0;
+        downed.isMoving = false;
+        downed.roomId = getRoomAtPoint(drag.x, drag.y);
+        result.movedPlayers.push(bot, downed);
+        continue;
+      }
+    }
+
+    // Friendly boarder squad movement: advance carefully, dodge incoming fire, retreat across the bridge when critically injured!
+    if (bot.boardingRole === 'boarder') {
+      const hpNow = getUnitHp5(bot);
+      if (shipId === 'k8' && boarding.airlockOpen && hpNow >= 8 && (allyAnyOnEnemy || boarding.phase === 'engaged')) {
+        if (bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+          bot.shipId = 'enemy';
+          bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
+          bot.y = BOARDING_BRIDGE.landingY;
+          bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          result.movedPlayers.push(bot);
+        } else {
+          const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+          const onBridgeApproach = dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0);
+          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+          stepUnitToward(
+            fake,
+            onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+            onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+            188,
+            dtSec,
+            now,
+            onBridgeApproach
+          );
+          bot.x = fake.x;
+          bot.y = fake.y;
+          bot.vx = fake.vx;
+          bot.vy = fake.vy;
+          bot.facing = fake.facing;
+          bot.isMoving = fake.isMoving;
+          bot.roomId = fake.roomId;
+          result.movedPlayers.push(bot);
+        }
+      } else if (shipId === 'k8' && hpNow <= 3 && bot.roomId !== 'medbay') {
+        // Wounded ally retreats straight to K-8 Medbay for doctor healing!
+        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+        stepUnitToward(fake, enemyMedX, enemyMedY, 186, dtSec, now);
+        bot.x = fake.x;
+        bot.y = fake.y;
+        bot.vx = fake.vx;
+        bot.vy = fake.vy;
+        bot.facing = fake.facing;
+        bot.isMoving = fake.isMoving;
+        bot.roomId = fake.roomId;
+        result.movedPlayers.push(bot);
+      } else if (shipId === 'enemy') {
+        if (hpNow <= 3) {
+          // Tactical RETREAT back across the connecting boarding bridge onto Tàu K-8 for healing!
+          const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+          if (dAir <= 115 && !boarding.airlockOpen) {
+            boarding.airlockOpen = true;
+            result.events.push(`🚪 AI ${bot.name} mở cửa thoát hiểm để rút về Tàu K-8!`);
+          }
+          if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+            bot.shipId = 'k8';
+            bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
+            bot.y = BOARDING_BRIDGE.landingY;
+            bot.roomId = getRoomAtPoint(bot.x, bot.y);
+            result.movedPlayers.push(bot);
+            result.events.push(`↩ AI ${bot.name} máu yếu (${hpNow}/${MAX_BOARDING_HP} HP) đã rút qua cầu về Phòng khám Tàu K-8!`);
+            continue;
+          }
+          const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
+          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+          stepUnitToward(
+            fake,
+            onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+            onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+            196,
+            dtSec,
+            now,
+            onBridgeApproach
+          );
+          bot.x = fake.x;
+          bot.y = fake.y;
+          bot.vx = fake.vx;
+          bot.vy = fake.vy;
+          bot.facing = fake.facing;
+          bot.isMoving = fake.isMoving;
+          bot.roomId = fake.roomId;
+          result.movedPlayers.push(bot);
+        } else {
+          // Dodge incoming enemy lasers first!
+          const dodge = computeProjectileDodgeVector(boarding.projectiles, shipId, 'enemy', bot.x, bot.y);
+          if (dodge) {
+            const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+            stepUnitToward(fake, bot.x + dodge.dx, bot.y + dodge.dy, 194, dtSec, now, boarding.airlockOpen && isPointOnBoardingBridge(bot.x, bot.y, 0));
+            bot.x = fake.x;
+            bot.y = fake.y;
+            bot.vx = fake.vx;
+            bot.vy = fake.vy;
+            bot.facing = fake.facing;
+            bot.isMoving = fake.isMoving;
+            bot.roomId = fake.roomId;
+            result.movedPlayers.push(bot);
+          } else if ((visibleEn ?? nearestEn) && (visibleEn ? visibleD : bestD) < 520) {
+            const target = visibleEn ?? nearestEn!;
+            const tDist = visibleEn ? visibleD : bestD;
+            const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
+            // Tactical combat strafe, cautious approach & squad spacing!
+            const toEn = Math.atan2(target.y - bot.y, target.x - bot.x);
+            const strafeDir = (myIdx % 2 === 0 ? 1 : -1) * (Math.floor(now / 1700) % 2 === 0 ? 1 : -1);
+            let gx = target.x + sep.dx;
+            let gy = target.y + sep.dy;
+            let spd = 166;
+            if (tDist < 160) {
+              gx = bot.x - Math.cos(toEn) * 115 + Math.cos(toEn + Math.PI / 2) * 70 * strafeDir + sep.dx;
+              gy = bot.y - Math.sin(toEn) * 115 + Math.sin(toEn + Math.PI / 2) * 70 * strafeDir + sep.dy;
+              spd = 178;
+            } else if (tDist <= 270) {
+              gx = bot.x + Math.cos(toEn + Math.PI / 2) * 105 * strafeDir + sep.dx;
+              gy = bot.y + Math.sin(toEn + Math.PI / 2) * 105 * strafeDir + sep.dy;
+              spd = 164;
+            }
+            const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+            stepUnitToward(fake, gx, gy, spd, dtSec, now);
+            bot.x = fake.x;
+            bot.y = fake.y;
+            bot.vx = fake.vx;
+            bot.vy = fake.vy;
+            bot.facing = fake.facing;
+            bot.isMoving = fake.isMoving;
+            bot.roomId = fake.roomId;
+            result.movedPlayers.push(bot);
+          } else if (humanLeader && (humanLeader.shipId ?? 'k8') === 'enemy') {
+            // Move in coordinated squad formation around the captain!
+            const ang = myIdx * 1.45 + 0.5;
+            const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
+            const fx = humanLeader.x + Math.cos(ang) * 78 + sep.dx;
+            const fy = humanLeader.y + Math.sin(ang) * 78 + sep.dy;
+            if (Math.hypot(fx - bot.x, fy - bot.y) > 48) {
+              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+              stepUnitToward(fake, fx, fy, 176, dtSec, now);
+              bot.x = fake.x;
+              bot.y = fake.y;
+              bot.vx = fake.vx;
+              bot.vy = fake.vy;
+              bot.facing = fake.facing;
+              bot.isMoving = fake.isMoving;
+              bot.roomId = fake.roomId;
+              result.movedPlayers.push(bot);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Advance & collide projectiles on BOTH ships (wall-blocked sub-stepping + 10 HP discrete damage!)
+  for (let i = boarding.projectiles.length - 1; i >= 0; i--) {
+    const pr = boarding.projectiles[i];
+    const moveDx = pr.vx * dtSec;
+    const moveDy = pr.vy * dtSec;
+    const moveDist = Math.hypot(moveDx, moveDy);
+    const subSteps = Math.max(1, Math.ceil(moveDist / 10));
+    let hitWall = false;
+    let hit = false;
+
+    for (let s = 0; s < subSteps; s++) {
+      const nx = pr.x + moveDx / subSteps;
+      const ny = pr.y + moveDy / subSteps;
+      if (!isProjectileWalkable(nx, ny, boarding.airlockOpen)) {
+        hitWall = true;
+        break;
+      }
+      pr.x = nx;
+      pr.y = ny;
+
+      if (pr.team === 'ally') {
+        for (const en of enemyShip.crew) {
+          if (en.isDowned || en.shipId !== pr.shipId) continue;
+          if (Math.hypot(en.x - pr.x, en.y - pr.y) <= 24) {
+            en.hp5 = Math.max(0, en.hp5 - pr.dmg);
+            hit = true;
+            if (en.hp5 <= 0) {
+              en.isDowned = true;
+              en.vx = 0;
+              en.vy = 0;
+              en.isMoving = false;
+              en.carrierIds = [];
+              en.treatProgress = 0;
+              boarding.enemiesDownedCount += 1;
+              result.events.push(`⚔ Hạ gục ${en.name} (0/${MAX_BOARDING_HP} HP)! Đồng đội địch sẽ khiêng về Y tế!`);
+            }
+            break;
+          }
+        }
+      } else {
+        for (const al of allAllies) {
+          if (al.isDowned || (al.shipId ?? 'k8') !== pr.shipId) continue;
+          if (Math.hypot(al.x - pr.x, al.y - pr.y) <= 24) {
+            hit = true;
+            const hasNanoShield =
+              al.inventory?.some((it) => it.type === 'nano_shield' && it.durability > 0) &&
+              now >= (al.nanoShieldReadyAt ?? 0);
+            if (hasNanoShield) {
+              al.nanoShieldReadyAt = now + NANO_SHIELD_COOLDOWN_MS;
+              result.events.push(`🛡 Giáp Nano của ${al.name} đã chặn 1 đòn!`);
+              break;
+            }
+            const nextHp5 = Math.max(0, getUnitHp5(al) - pr.dmg);
+            syncVitalsFromHp5(al, nextHp5);
+            result.damagedPlayers.push(al);
+            if (nextHp5 <= 0) {
+              al.isDowned = true;
+              al.downedAt = now;
+              al.carrierIds = [];
+              al.treatmentProgress = 0;
+              al.vx = 0;
+              al.vy = 0;
+              al.isMoving = false;
+              result.downedPlayers.push(al);
+              result.events.push(`🆘 ${al.name} đã bị thương (0/${MAX_BOARDING_HP} HP)! AI đồng đội đang chạy tới khiêng về Phòng khám!`);
+            }
+            break;
+          }
+        }
+      }
+      if (hit) break;
+    }
+
+    pr.life -= dtSec;
+    if (hit || hitWall || pr.life <= 0) {
+      boarding.projectiles.splice(i, 1);
+    }
+  }
+
+  return result;
+}

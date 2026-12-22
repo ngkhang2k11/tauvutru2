@@ -580,6 +580,42 @@ test('hungry non-chef bot buys food at dining instead of cooking, and urgent bla
   assert.equal(wcBrain.targetRoomId, 'restroom');
 });
 
+test('AI doctor never self-examines at medbay or crafts med_injector to preserve medkits for patients', () => {
+  const now = 700_000;
+  const medbay = getRoomById('medbay')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 0, rng: createSeededRng(10) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+  const baseHz = createInitialHazards(now, 'survival');
+  const hz = { ...baseHz, resources: { ...baseHz.resources, medkits: 5, supplyCrates: 2, rations: 5 } };
+
+  const doc = makePlayer('doc_self', 'BS Minh', 'mint', medbay.waypointX, medbay.waypointY, true, 'doctor');
+  doc.vitals = { ...createInitialVitals(), hp: 30, hunger: 90, stamina: 90, bladder: 90 };
+
+  for (let i = 0; i < 12; i++) {
+    const brain = createBotBrain('doc_self', doc.x, doc.y, now + i * 1000, createSeededRng(20 + i), true, 'medical');
+    const actions = tickCrewBots(
+      new Map([['doc_self', brain]]),
+      new Map([['doc_self', doc]]),
+      noRepairs,
+      hz,
+      now + i * 1000,
+      0.14,
+      createSeededRng(30 + i)
+    );
+    assert.notEqual(brain.targetRoomId, 'medbay', 'AI doctor must not queue self-heal medbay mission');
+    assert.notEqual(brain.targetId, 'mis_medbay_heal', 'AI doctor must not pick mis_medbay_heal');
+    assert.equal(
+      actions.some((a) => a.type === 'craft_item' && a.itemType === 'med_injector'),
+      false,
+      'AI doctor must not craft med_injector using ship medkits for itself'
+    );
+  }
+});
+
+
 
 
 

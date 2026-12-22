@@ -17,7 +17,7 @@ interface HelmFlightModalProps {
   selfId: string;
   hazards: ShipHazardState | null;
   onCombatEvent: (event: HelmCombatEventPayload) => void;
-  onStartBoarding?: () => void;
+  onDockEnemyShip?: (shipName: string, maxHullHp: number) => void;
 }
 
 interface Vec2 {
@@ -49,6 +49,8 @@ interface EnemyShip {
   facing: number;
   isFlagship?: boolean;
   label: string;
+  disabled?: boolean;
+  smokeCd?: number;
 }
 
 interface AllyShip {
@@ -92,7 +94,7 @@ export function HelmFlightModal({
   selfId,
   hazards,
   onCombatEvent,
-  onStartBoarding,
+  onDockEnemyShip,
 }: HelmFlightModalProps) {
   const [stage, setStage] = useState<'setup' | 'flying'>('setup');
   const [role, setRole] = useState<HelmRole>('pilot');
@@ -101,6 +103,7 @@ export function HelmFlightModal({
   const [rocksCleared, setRocksCleared] = useState(0);
   const [lootSummary, setLootSummary] = useState({ ore: 0, crystals: 0, oil: 0, ammo: 0, crates: 0 });
   const [recentNotice, setRecentNotice] = useState<string | null>(null);
+  const [dockTarget, setDockTarget] = useState<{ label: string; maxHullHp: number; dist: number } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keysRef = useRef(new Set<string>());
@@ -111,6 +114,9 @@ export function HelmFlightModal({
   });
   const onEventRef = useRef(onCombatEvent);
   onEventRef.current = onCombatEvent;
+  const onDockRef = useRef(onDockEnemyShip);
+  onDockRef.current = onDockEnemyShip;
+  const dockTargetRef = useRef<{ label: string; maxHullHp: number; dist: number } | null>(null);
   const shieldRef = useRef(hazards?.shieldHitsLeft ?? 0);
   shieldRef.current = hazards?.shieldHitsLeft ?? 0;
 
@@ -127,6 +133,8 @@ export function HelmFlightModal({
       setRocksCleared(0);
       setLootSummary({ ore: 0, crystals: 0, oil: 0, ammo: 0, crates: 0 });
       setRecentNotice(null);
+      setDockTarget(null);
+      dockTargetRef.current = null;
       setSelectedBotIds((prev) => {
         const valid = prev.filter((id) => availableBots.some((b) => b.id === id));
         if (valid.length >= 2) return valid;
@@ -226,33 +234,51 @@ export function HelmFlightModal({
       { id: 2, name: 'Hộ tống Beta', x: ARENA_W * 0.36, y: ARENA_H * 0.7, vx: 0, vy: 0, facing: 0, fireCd: 1.0 },
     ];
 
-    const spawnEnemy = () => {
+    const ENEMY_SHIP_NAMES = [
+      'Chiến hạm Xích Quỷ',
+      'Tàu Cướp Biển Đỏ',
+      'Thiết giáp hạm Vực Thẳm',
+      'Tuần dương Hỏa Lang',
+    ];
+    let enemyNameIdx = 0;
+
+    const spawnEnemy = (presetX?: number, presetY?: number, forceFlagship = false) => {
       const fromRight = Math.random() < 0.6;
-      const x = fromRight ? ARENA_W + 28 : -28;
-      const y = 60 + Math.random() * (ARENA_H - 120);
-      const isFlagship = Math.random() < 0.32;
+      const x = presetX ?? (fromRight ? ARENA_W + 28 : -28);
+      const y = presetY ?? (60 + Math.random() * (ARENA_H - 120));
+      const isFlagship = forceFlagship || Math.random() < 0.35;
+      const label = ENEMY_SHIP_NAMES[enemyNameIdx++ % ENEMY_SHIP_NAMES.length];
       enemies.push({
         id: nextId++,
         x,
         y,
-        vx: fromRight ? -70 : 70,
-        vy: (Math.random() - 0.5) * 45,
-        hp: isFlagship ? 8 : 4,
-        maxHp: isFlagship ? 8 : 4,
-        fireCd: 1.3 + Math.random() * 1.0,
+        vx: fromRight ? -60 : 60,
+        vy: (Math.random() - 0.5) * 40,
+        hp: isFlagship ? 6 : 4,
+        maxHp: isFlagship ? 6 : 4,
+        fireCd: 1.35 + Math.random() * 1.0,
         facing: fromRight ? Math.PI : 0,
         isFlagship,
-        label: isFlagship ? 'Chiến hạm địch' : 'Tàu địch',
+        label,
       });
     };
 
+    // Spawn 1 enemy ship immediately so players can immediately shoot to disable & board!
+    spawnEnemy(ARENA_W * 0.78, ARENA_H * 0.45, true);
+
     const pushNotice = (msg: string) => {
       setRecentNotice(msg);
-      noticeTimer = 2.6;
+      noticeTimer = 2.8;
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
+      if ((k === 'e' || k === 'b') && dockTargetRef.current && dockTargetRef.current.dist <= 165) {
+        e.stopPropagation();
+        e.preventDefault();
+        onDockRef.current?.(dockTargetRef.current.label, dockTargetRef.current.maxHullHp);
+        return;
+      }
       if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) {
         e.stopPropagation();
         if (k !== ' ') e.preventDefault();
@@ -411,6 +437,7 @@ export function HelmFlightModal({
         let nearestEn: EnemyShip | null = null;
         let nearestEnD = Infinity;
         for (const en of enemies) {
+          if (en.disabled) continue;
           const d = Math.hypot(en.x - shipX, en.y - shipY);
           if (d < nearestEnD) {
             nearestEnD = d;
@@ -470,6 +497,7 @@ export function HelmFlightModal({
         let target: { x: number; y: number; vx: number; vy: number } | null = null;
         let bestD = Infinity;
         for (const en of enemies) {
+          if (en.disabled) continue;
           const d = Math.hypot(en.x - shipX, en.y - shipY);
           if (d < bestD) { bestD = d; target = en; }
         }
@@ -516,8 +544,26 @@ export function HelmFlightModal({
       }
 
       // --- UPDATE ENEMIES ---
+      let closestDisabled: { en: EnemyShip; dist: number } | null = null;
       for (let i = enemies.length - 1; i >= 0; i--) {
         const en = enemies[i];
+        if (en.disabled) {
+          // Disabled warship drifts gently & emits smoke/sparks waiting to be boarded!
+          en.vx *= Math.pow(0.2, dt);
+          en.vy *= Math.pow(0.2, dt);
+          en.x = Math.max(46, Math.min(ARENA_W - 46, en.x + en.vx * dt));
+          en.y = Math.max(46, Math.min(ARENA_H - 46, en.y + en.vy * dt));
+          en.smokeCd = (en.smokeCd ?? 0) - dt;
+          if (en.smokeCd <= 0) {
+            en.smokeCd = 0.28;
+            spawnBurst(en.x + (Math.random() - 0.5) * 20, en.y + (Math.random() - 0.5) * 14, '#f59e0b', 2);
+          }
+          const d = Math.hypot(en.x - shipX, en.y - shipY);
+          if (!closestDisabled || d < closestDisabled.dist) {
+            closestDisabled = { en, dist: d };
+          }
+          continue;
+        }
         const dx = shipX - en.x;
         const dy = shipY - en.y;
         const d = Math.max(1, Math.hypot(dx, dy));
@@ -539,6 +585,22 @@ export function HelmFlightModal({
         }
       }
 
+      if (closestDisabled) {
+        const nextDock = {
+          label: closestDisabled.en.label,
+          maxHullHp: closestDisabled.en.isFlagship ? 120 : 100,
+          dist: closestDisabled.dist,
+        };
+        const prev = dockTargetRef.current;
+        if (!prev || prev.label !== nextDock.label || Math.abs(prev.dist - nextDock.dist) > 8) {
+          dockTargetRef.current = nextDock;
+          setDockTarget(nextDock);
+        }
+      } else if (dockTargetRef.current !== null) {
+        dockTargetRef.current = null;
+        setDockTarget(null);
+      }
+
       // --- UPDATE ALLIED ESCORT FIGHTERS ---
       for (let i = 0; i < allyShips.length; i++) {
         const al = allyShips[i];
@@ -554,6 +616,7 @@ export function HelmFlightModal({
         let nearest: EnemyShip | null = null;
         let nd = Infinity;
         for (const en of enemies) {
+          if (en.disabled) continue;
           const d = Math.hypot(en.x - al.x, en.y - al.y);
           if (d < nd) { nd = d; nearest = en; }
         }
@@ -580,12 +643,16 @@ export function HelmFlightModal({
           let consumed = false;
           for (let j = enemies.length - 1; j >= 0; j--) {
             const en = enemies[j];
+            if (en.disabled) continue;
             if (Math.hypot(en.x - b.x, en.y - b.y) < 18) {
               en.hp -= 1;
               consumed = true;
               spawnBurst(b.x, b.y, '#fbbf24', 7);
               if (en.hp <= 0) {
-                enemies.splice(j, 1);
+                en.hp = 0;
+                en.disabled = true;
+                en.vx *= 0.2;
+                en.vy *= 0.2;
                 spawnBurst(en.x, en.y, '#f97316', 24);
                 const loot = {
                   rawOre: 2,
@@ -602,7 +669,7 @@ export function HelmFlightModal({
                   ammo: s.ammo + loot.ammo,
                   crates: s.crates + loot.supplyCrates,
                 }));
-                pushNotice('Hạ tàu địch! +2 Quặng · +1 Tinh thể · +1 Dầu · +3 Đạn');
+                pushNotice(`Đã bắn hỏng ${en.label}! Lại gần để ấn ĐỔ BỘ!`);
                 onEventRef.current({ kind: 'enemy_destroyed', loot, score: 150 });
               }
               break;
@@ -717,15 +784,35 @@ export function HelmFlightModal({
         ctx.fillText(al.name, al.x, al.y - 14);
       }
 
-      // Enemy Raider & Flagship Warships (RED names)
+      // Enemy Raider & Flagship Warships (RED names) + Disabled Docking Ring!
       for (const en of enemies) {
         const sc = en.isFlagship ? 1.45 : 1;
+        if (en.disabled) {
+          const dist = Math.hypot(en.x - shipX, en.y - shipY);
+          const ready = dist <= 165;
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
+          if (ready) {
+            ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+            ctx.lineWidth = 2.5;
+            ctx.setLineDash([8, 6]);
+            ctx.beginPath();
+            ctx.moveTo(shipX, shipY);
+            ctx.lineTo(en.x, en.y);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+          ctx.strokeStyle = ready ? `rgba(52, 211, 153, ${0.55 + pulse * 0.45})` : `rgba(251, 191, 36, ${0.4 + pulse * 0.45})`;
+          ctx.lineWidth = ready ? 3 : 2;
+          ctx.beginPath();
+          ctx.arc(en.x, en.y, 26 * sc + pulse * 8, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.save();
         ctx.translate(en.x, en.y);
         ctx.rotate(en.facing);
         ctx.scale(sc, sc);
-        ctx.fillStyle = en.isFlagship ? '#4c0519' : '#881337';
-        ctx.strokeStyle = '#fb7185';
+        ctx.fillStyle = en.disabled ? '#27272a' : en.isFlagship ? '#4c0519' : '#881337';
+        ctx.strokeStyle = en.disabled ? '#fbbf24' : '#fb7185';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(16, 0);
@@ -736,16 +823,24 @@ export function HelmFlightModal({
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-        // HP bar + red name label
-        const bw = en.isFlagship ? 44 : 32;
-        ctx.fillStyle = 'rgba(15,23,42,0.85)';
-        ctx.fillRect(en.x - bw / 2, en.y - 22 * sc, bw, 4);
-        ctx.fillStyle = '#fb7185';
-        ctx.fillRect(en.x - bw / 2 + 1, en.y - 22 * sc + 1, (bw - 2) * (en.hp / en.maxHp), 2);
-        ctx.fillStyle = '#fb7185';
-        ctx.font = en.isFlagship ? 'bold 11px "Be Vietnam Pro", sans-serif' : '600 9.5px "Be Vietnam Pro", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(en.label, en.x, en.y - 26 * sc);
+        if (en.disabled) {
+          const dist = Math.hypot(en.x - shipX, en.y - shipY);
+          ctx.fillStyle = dist <= 165 ? '#6ee7b7' : '#fde047';
+          ctx.font = 'bold 11px "Be Vietnam Pro", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(dist <= 165 ? `⚓ ${en.label} · ẤN ĐỔ BỘ [E]` : `🔥 ${en.label} (HỎNG · LẠI GẦN)`, en.x, en.y - 30 * sc);
+        } else {
+          // HP bar + red name label
+          const bw = en.isFlagship ? 44 : 32;
+          ctx.fillStyle = 'rgba(15,23,42,0.85)';
+          ctx.fillRect(en.x - bw / 2, en.y - 22 * sc, bw, 4);
+          ctx.fillStyle = '#fb7185';
+          ctx.fillRect(en.x - bw / 2 + 1, en.y - 22 * sc + 1, (bw - 2) * (en.hp / en.maxHp), 2);
+          ctx.fillStyle = '#fb7185';
+          ctx.font = en.isFlagship ? 'bold 11px "Be Vietnam Pro", sans-serif' : '600 9.5px "Be Vietnam Pro", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(en.label, en.x, en.y - 26 * sc);
+        }
       }
 
       // Bolts
@@ -966,15 +1061,6 @@ export function HelmFlightModal({
                   : `Sẵn sàng với ${selectedBotIds.length} cộng sự AI`}
               </span>
               <div className="flex items-center gap-2">
-                {onStartBoarding && (
-                  <button
-                    type="button"
-                    onClick={onStartBoarding}
-                    className="shrink-0 rounded-xl border border-rose-400/60 bg-rose-500/20 px-4 py-2.5 text-sm font-bold text-rose-100 transition hover:bg-rose-500/35"
-                  >
-                    ⚔ Đổ bộ giáp lá cà
-                  </button>
-                )}
                 <button
                   type="button"
                   disabled={selectedBotIds.length < 2}
@@ -1009,19 +1095,6 @@ export function HelmFlightModal({
                   Quặng +{lootSummary.ore} · TT +{lootSummary.crystals} · Dầu +{lootSummary.oil} · Đạn +{lootSummary.ammo}
                   {partnerNames.length > 0 && ` · AI: ${partnerNames.join(', ')}`}
                 </span>
-                {onStartBoarding && (
-                  <button
-                    type="button"
-                    onClick={onStartBoarding}
-                    className={`rounded-lg border px-2.5 py-0.5 text-[11px] font-bold transition ${
-                      kills >= 3 || breachCount > 0
-                        ? 'animate-pulse border-rose-300 bg-rose-500/35 text-white hover:bg-rose-500/50'
-                        : 'border-rose-400/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/30'
-                    }`}
-                  >
-                    ⚔ Tràn sang tàu địch!
-                  </button>
-                )}
               </div>
             </div>
 
@@ -1064,6 +1137,24 @@ export function HelmFlightModal({
               {recentNotice && (
                 <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-lg border border-sky-400/60 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-sky-100">
                   {recentNotice}
+                </div>
+              )}
+              {dockTarget && onDockEnemyShip && (
+                <div className="absolute bottom-3 right-3 z-10 flex flex-col items-end gap-1.5">
+                  {dockTarget.dist <= 165 ? (
+                    <button
+                      type="button"
+                      data-testid="dock-enemy-ship-btn"
+                      onClick={() => onDockEnemyShip(dockTarget.label, dockTarget.maxHullHp)}
+                      className="animate-pulse rounded-xl border-2 border-emerald-200 bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 shadow-[0_0_28px_rgba(16,185,129,0.65)] transition hover:bg-emerald-400 active:scale-95"
+                    >
+                      ⚓ ĐỔ BỘ VÀO {dockTarget.label.toUpperCase()} [E]
+                    </button>
+                  ) : (
+                    <div className="pointer-events-none rounded-lg border border-amber-400/70 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-amber-200">
+                      🔥 {dockTarget.label} đã hỏng · Lại gần ({Math.round(dockTarget.dist)}m) để ấn Đổ bộ
+                    </div>
+                  )}
                 </div>
               )}
               {breachCount > 0 && (

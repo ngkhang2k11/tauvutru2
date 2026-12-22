@@ -5,7 +5,6 @@ import { MobileControls } from './components/MobileControls';
 import { TitleScreen } from './components/TitleScreen';
 import { ShipGameEngine, type HudSnapshot } from './game/engine';
 
-const BoardingBattleModal = lazy(() => import('./components/BoardingBattleModal').then((m) => ({ default: m.BoardingBattleModal })));
 const CctvModal = lazy(() => import('./components/CctvModal').then((m) => ({ default: m.CctvModal })));
 const DefeatModal = lazy(() => import('./components/DefeatModal').then((m) => ({ default: m.DefeatModal })));
 const DiningShopModal = lazy(() => import('./components/DiningShopModal').then((m) => ({ default: m.DiningShopModal })));
@@ -96,7 +95,6 @@ export default function App() {
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
   const [ventPanelOpen, setVentPanelOpen] = useState(false);
   const [helmOpen, setHelmOpen] = useState(false);
-  const [boardingOpen, setBoardingOpen] = useState(false);
   const [voyageOpen, setVoyageOpen] = useState(false);
   const [planetOpen, setPlanetOpen] = useState(false);
   const [planetLandCount, setPlanetLandCount] = useState(0);
@@ -153,6 +151,18 @@ export default function App() {
     nearestDownedRoomId: null,
     nearestDownedCarriers: 0,
     selfCarryingDownedId: null,
+    nearAirlock: false,
+    selfShipId: 'k8',
+    selfHp5: 10,
+    boardingActive: false,
+    airlockOpen: false,
+    enemyShipName: null,
+    canSabotageRoom: false,
+    canLootRoom: false,
+    enemyAliveCount: 0,
+    enemyDownedCount: 0,
+    enemyHullHp: 0,
+    enemyMaxHullHp: 0,
   });
 
   useEffect(() => {
@@ -294,6 +304,12 @@ export default function App() {
       },
       onPlayerRescueState: (payload) => {
         engineRef.current?.applyRescueState(payload);
+        if (payload.shipId === 'enemy') {
+          setSelfId((currentSelfId) => {
+            if (payload.playerId === currentSelfId) setMapOpen(false);
+            return currentSelfId;
+          });
+        }
       },
       onPlayerFeatures: (payload) => {
         engineRef.current?.setPlayerFeatures(payload);
@@ -450,6 +466,18 @@ export default function App() {
           } else if (event.kind === 'boarding_defeat') {
             sound.playHullImpact();
             showRepairToast(event.message, 'rose');
+          } else if (event.kind === 'airlock_toggled') {
+            sound.playClick();
+            showRepairToast(event.message, 'cyan');
+          } else if (event.kind === 'boarding_docked') {
+            sound.playOutbreakAlert();
+            showRepairToast(event.message, 'sky');
+          } else if (event.kind === 'boarding_sabotage') {
+            sound.playHullImpact();
+            showRepairToast(event.message, 'rose');
+          } else if (event.kind === 'boarding_loot' || event.kind === 'boarding_retreated') {
+            sound.playRoundComplete();
+            showRepairToast(event.message, 'emerald');
           } else if (event.kind === 'ai_command') {
             sound.playClick();
             showRepairToast(event.message, 'cyan');
@@ -562,6 +590,12 @@ export default function App() {
         sound.playClick();
         setVentPanelOpen(true);
       },
+      onAutoCrossBridge: () => {
+        if (selfIsDeadRef.current) return;
+        sound.unlock();
+        sound.playClick();
+        net.sendCrossAirlock();
+      },
     });
     engineRef.current = engine;
     engine.start();
@@ -603,7 +637,6 @@ export default function App() {
         doorPanelOpen ||
         ventPanelOpen ||
         helmOpen ||
-        boardingOpen ||
         voyageOpen ||
         planetOpen ||
         jobHallOpen ||
@@ -612,7 +645,7 @@ export default function App() {
         Boolean(matchEnd) ||
         isDefeated
     );
-  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, boardingOpen, voyageOpen, planetOpen, jobHallOpen, diningShopOpen, meetingActive, matchEnd, isDefeated]);
+  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, voyageOpen, planetOpen, jobHallOpen, diningShopOpen, meetingActive, matchEnd, isDefeated]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -759,19 +792,18 @@ export default function App() {
           !doorPanelOpen &&
           !ventPanelOpen &&
           !helmOpen &&
-          !boardingOpen &&
           !voyageOpen &&
           !jobHallOpen &&
           !diningShopOpen;
 
-        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !voyageOpen && !jobHallOpen) {
+        if (key === 'm' && !activeRepairStationId && !activeMissionId && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !voyageOpen && !jobHallOpen) {
           ev.preventDefault();
           handleOpenMap();
-        } else if (key === 'y' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !jobHallOpen) {
+        } else if (key === 'y' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !jobHallOpen) {
           ev.preventDefault();
           sound.playClick();
           setVoyageOpen((open) => !open);
-        } else if (key === 'j' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !boardingOpen && !voyageOpen) {
+        } else if (key === 'j' && !activeRepairStationId && !activeMissionId && !mapOpen && !inventoryOpen && !cctvOpen && !upgradesOpen && !storyOpen && !doorPanelOpen && !ventPanelOpen && !helmOpen && !voyageOpen) {
           ev.preventDefault();
           sound.playClick();
           setJobHallOpen((open) => !open);
@@ -797,13 +829,16 @@ export default function App() {
             if (selfP) {
               const nowCheck = Date.now();
               const dueTarget = hud.players.find(
-                (p) =>
-                  p.id !== selfId &&
-                  !p.isDead &&
-                  !p.isDowned &&
-                  isCheckupDue(p.nextCheckupAt, nowCheck) &&
-                  (Math.hypot(p.x - selfP.x, p.y - selfP.y) <= CHECKUP_RANGE ||
-                    (selfP.roomId === 'medbay' && p.roomId === 'medbay'))
+                (p) => {
+                  if (p.id === selfId || p.isDead || p.isDowned) return false;
+                  const hp = p.vitals?.hp ?? 100;
+                  const injured = hp < 100 || (typeof p.hp5 === 'number' && p.hp5 < 10);
+                  if (!injured && !isCheckupDue(p.nextCheckupAt, nowCheck)) return false;
+                  return (
+                    Math.hypot(p.x - selfP.x, p.y - selfP.y) <= CHECKUP_RANGE ||
+                    (selfP.roomId === 'medbay' && p.roomId === 'medbay')
+                  );
+                }
               );
               if (dueTarget) {
                 ev.preventDefault();
@@ -849,8 +884,21 @@ export default function App() {
             ev.preventDefault();
             handleToggleSleep();
           }
+        } else if (key === 'o' && noOverlay && !hud.selfIsDead && !hud.selfIsDowned && hud.nearAirlock) {
+          ev.preventDefault();
+          sound.playClick();
+          netRef.current?.sendToggleAirlock();
+        } else if (ev.key === ' ' && noOverlay && !hud.selfIsDead && !hud.selfIsDowned && hud.boardingActive) {
+          ev.preventDefault();
+          sound.unlock();
+          sound.playSpray();
+          netRef.current?.sendBoardingAttack();
         } else if (key === 'e' && noOverlay && !hud.selfIsDead) {
-          if (hud.nearestRepairStationId) {
+          if (hud.selfShipId === 'enemy' && hud.canSabotageRoom && hud.currentRoomId) {
+            ev.preventDefault();
+            sound.playHullImpact();
+            netRef.current?.sendBoardingSabotage(hud.currentRoomId);
+          } else if (hud.nearestRepairStationId) {
             ev.preventDefault();
             const stRoom = REPAIR_STATION_MAP.get(hud.nearestRepairStationId)?.roomId;
             const check = canJobRepair(hud.selfJob, stRoom);
@@ -866,7 +914,11 @@ export default function App() {
             ev.preventDefault();
             setDiningShopOpen(false);
           } else if (noOverlay) {
-            if (hud.nearestMissionId === 'mis_dining_cook' && hud.selfJob !== 'chef') {
+            if (hud.selfShipId === 'enemy' && hud.canLootRoom && hud.currentRoomId) {
+              ev.preventDefault();
+              sound.playShieldCharge();
+              netRef.current?.sendBoardingLoot(hud.currentRoomId);
+            } else if (hud.nearestMissionId === 'mis_dining_cook' && hud.selfJob !== 'chef') {
               ev.preventDefault();
               sound.playClick();
               setDiningShopOpen(true);
@@ -958,7 +1010,6 @@ export default function App() {
     doorPanelOpen,
     ventPanelOpen,
     helmOpen,
-    boardingOpen,
     voyageOpen,
     jobHallOpen,
     diningShopOpen,
@@ -968,8 +1019,14 @@ export default function App() {
     gameMode,
     socialState,
     hud.selfIsDead,
+    hud.selfIsDowned,
     hud.selfJob,
     hud.currentRoomId,
+    hud.nearAirlock,
+    hud.selfShipId,
+    hud.boardingActive,
+    hud.canSabotageRoom,
+    hud.canLootRoom,
     hud.nearestBreachId,
     hud.nearestRepairStationId,
     hud.nearestMissionId,
@@ -1503,11 +1560,49 @@ export default function App() {
             onQuickEatRation={(itemId) => {
               handleUseItem(itemId);
             }}
-            onStartBoarding={() => {
+            nearAirlock={hud.nearAirlock}
+            selfShipId={hud.selfShipId}
+            selfHp5={hud.selfHp5}
+            boardingActive={hud.boardingActive}
+            airlockOpen={hud.airlockOpen}
+            enemyShipName={hud.enemyShipName}
+            canSabotageRoom={hud.canSabotageRoom}
+            canLootRoom={hud.canLootRoom}
+            enemyAliveCount={hud.enemyAliveCount}
+            enemyDownedCount={hud.enemyDownedCount}
+            enemyHullHp={hud.enemyHullHp}
+            enemyMaxHullHp={hud.enemyMaxHullHp}
+            onToggleAirlock={() => {
               sound.unlock();
               sound.playClick();
-              setHelmOpen(false);
-              setBoardingOpen(true);
+              netRef.current?.sendToggleAirlock();
+            }}
+            onCrossAirlock={() => {
+              sound.unlock();
+              sound.playClick();
+              netRef.current?.sendCrossAirlock();
+            }}
+            onBoardingAttack={() => {
+              sound.unlock();
+              sound.playSpray();
+              netRef.current?.sendBoardingAttack();
+            }}
+            onBoardingSabotage={() => {
+              if (!hud.currentRoomId) return;
+              sound.unlock();
+              sound.playHullImpact();
+              netRef.current?.sendBoardingSabotage(hud.currentRoomId);
+            }}
+            onBoardingLoot={() => {
+              if (!hud.currentRoomId) return;
+              sound.unlock();
+              sound.playShieldCharge();
+              netRef.current?.sendBoardingLoot(hud.currentRoomId);
+            }}
+            onBoardingRetreat={() => {
+              sound.unlock();
+              sound.playRoundComplete();
+              netRef.current?.sendBoardingRetreat();
             }}
           />
 
@@ -1522,28 +1617,12 @@ export default function App() {
                 selfId={selfId}
                 hazards={hazards}
                 onCombatEvent={handleHelmCombatEvent}
-                onStartBoarding={() => {
-                  setHelmOpen(false);
-                  setBoardingOpen(true);
-                }}
-              />
-            )}
-
-            {boardingOpen && (
-              <BoardingBattleModal
-                open={boardingOpen}
-                players={hud.players}
-                selfId={selfId}
-                inventory={inventory}
-                onTakeWeapon={(itemType) => {
+                onDockEnemyShip={(shipName, maxHullHp) => {
                   sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendTakeArmoryWeapon(itemType);
+                  sound.playOutbreakAlert();
+                  netRef.current?.sendDockEnemyShip(shipName, maxHullHp);
+                  setHelmOpen(false);
                 }}
-                onFinish={(outcome) => {
-                  netRef.current?.sendBoardingResult(outcome);
-                }}
-                onClose={() => setBoardingOpen(false)}
               />
             )}
 
@@ -1557,6 +1636,7 @@ export default function App() {
                 repairRound={repairRound}
                 hazards={hazards}
                 isImpostor={selfRole === 'impostor' && gameMode === 'classic' && !hud.selfIsDead}
+                selfShipId={hud.selfShipId}
                 onSelectRoom={handleSelectRoom}
                 onSendPing={handleSendPing}
               />

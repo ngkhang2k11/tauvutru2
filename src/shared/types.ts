@@ -288,6 +288,17 @@ export interface PlayerState {
   disguisedUntil?: number;
   /** Timestamp when this crew member is due for their next routine medical checkup */
   nextCheckupAt?: number;
+  /** Which full-size ship this player/AI is currently aboard during boarding */
+  shipId?: 'k8' | 'enemy';
+  /** Discrete 5-HP combat health (0..5) used for boarding & close-quarters fights */
+  hp5?: number;
+  maxHp5?: number;
+  /** Faction tag for clear blue vs red nameplates */
+  team?: 'ally' | 'enemy';
+  /** Tactical split during boarding: some AI stay behind to run K-8 while others board */
+  boardingRole?: 'stay_behind' | 'boarder';
+  /** Cooldown timestamp for nano_shield hit absorption */
+  nanoShieldReadyAt?: number;
 }
 
 // --- Special Crew Roles, Selectable Careers (0-1 per room) & Room Custom Settings ---
@@ -734,6 +745,78 @@ export interface ShipHazardState {
   settings?: RoomSettings;
   /** Random events, campaign sectors, helper drones, SOS rescues, planet stops & CCTV sabotage */
   voyage?: VoyageState;
+  /** Live ship airlock door & dual-ship 5-HP boarding battle state */
+  boarding?: BoardingState;
+}
+
+export type ShipSide = 'k8' | 'enemy';
+export type EnemyCrewRole = 'defender' | 'engineer' | 'medic' | 'counter_boarder';
+
+export interface EnemyCrewUnit {
+  id: string;
+  name: string;
+  colorId: string;
+  role: EnemyCrewRole;
+  shipId: ShipSide;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: number;
+  roomId: RoomId | null;
+  isMoving: boolean;
+  hp5: number;
+  maxHp5: number;
+  isDowned: boolean;
+  carrierIds: string[];
+  carryingTargetId?: string | null;
+  targetRoomId?: RoomId | null;
+  fireCd: number;
+  treatProgress: number;
+  repathAt: number;
+  waypoints?: { x: number; y: number }[];
+}
+
+export interface BoardingProjectile {
+  id: string;
+  shipId: ShipSide;
+  team: 'ally' | 'enemy';
+  ownerId: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  color: string;
+  dmg: number;
+  life: number;
+}
+
+export interface EnemyShipState {
+  name: string;
+  hullHp: number;
+  maxHullHp: number;
+  oxygenLevel: number;
+  powerLevel: number;
+  sabotagedRooms: RoomId[];
+  lootedRooms: RoomId[];
+  crew: EnemyCrewUnit[];
+  /** Active repair timer per sabotaged room so enemy AI engineers fix faults */
+  repairProgress: Partial<Record<RoomId, number>>;
+}
+
+export interface BoardingState {
+  active: boolean;
+  airlockOpen: boolean;
+  phase: 'idle' | 'prep' | 'engaged' | 'victory' | 'retreated';
+  startedAt: number;
+  enemyShip: EnemyShipState | null;
+  projectiles: BoardingProjectile[];
+  lootCollected: Partial<ShipResources> & { ammo?: number; credits?: number };
+  sabotageCount: number;
+  enemiesDownedCount: number;
+  alliesExtractedCount: number;
+  lastActionAt?: number;
+  lastSummary?: string;
 }
 
 export type VoyageEventKind = 'magnetic_storm' | 'sos_ship' | 'merchant_ship';
@@ -871,7 +954,12 @@ export interface ShipEventNotice {
     | 'medical_checkup'
     | 'armory_weapon_taken'
     | 'boarding_victory'
-    | 'boarding_defeat';
+    | 'boarding_defeat'
+    | 'airlock_toggled'
+    | 'boarding_docked'
+    | 'boarding_sabotage'
+    | 'boarding_loot'
+    | 'boarding_retreated';
   message: string;
   timestamp: number;
 }
@@ -947,6 +1035,13 @@ export type ClientToServerMessage =
       alliesSurvived: number;
       loot?: Partial<ShipResources>;
     }
+  | { type: 'toggle_airlock'; open?: boolean }
+  | { type: 'dock_enemy_ship'; shipName?: string; maxHullHp?: number }
+  | { type: 'cross_airlock'; targetShip?: ShipSide }
+  | { type: 'boarding_attack'; angle?: number }
+  | { type: 'boarding_sabotage'; roomId: RoomId }
+  | { type: 'boarding_loot'; roomId: RoomId }
+  | { type: 'boarding_retreat' }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -1009,6 +1104,10 @@ export type ServerToClientMessage =
       x?: number;
       y?: number;
       roomId?: RoomId | null;
+      shipId?: ShipSide;
+      hp5?: number;
+      maxHp5?: number;
+      boardingRole?: 'stay_behind' | 'boarder';
     }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 
