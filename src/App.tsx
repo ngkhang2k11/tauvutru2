@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Analytics } from '@vercel/analytics/react';
 import { GameHud } from './components/GameHud';
 import type { HelmCombatEventPayload } from './components/HelmFlightModal';
 import { MobileControls } from './components/MobileControls';
@@ -1767,6 +1768,7 @@ export default function App() {
           />
         </Suspense>
       )}
+      <Analytics />
     </main>
   );
 }
