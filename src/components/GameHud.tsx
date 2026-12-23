@@ -365,6 +365,7 @@ export const GameHud = memo(function GameHud({
   const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
   const [mobileResourcesOpen, setMobileResourcesOpen] = useState(false);
   const [mobileTacticalOpen, setMobileTacticalOpen] = useState(false);
+  const [boardingDetailsOpen, setBoardingDetailsOpen] = useState(false);
   const [mobilePrisonersOpen, setMobilePrisonersOpen] = useState(false);
   const [mobileVitalsOpen, setMobileVitalsOpen] = useState(false);
   const [hudHidden, setHudHidden] = useState<boolean>(() => {
@@ -383,6 +384,8 @@ export const GameHud = memo(function GameHud({
         setEmotesOpen(false);
         setMobileMenuOpen(false);
         setMobileStatusOpen(false);
+        setBoardingDetailsOpen(false);
+        setMobileTacticalOpen(false);
       }
       try {
         window.localStorage.setItem('k8_hud_hidden', next ? '1' : '0');
@@ -634,7 +637,7 @@ export const GameHud = memo(function GameHud({
 
         {/* Top-Center (collapsible summary pill on mobile so game screen stays open; full stack on tablet/desktop) */}
         {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive || prisoners.length > 0) && (
-          <div className="pointer-events-none order-3 flex w-full flex-col items-center gap-1 sm:fixed sm:top-3 sm:left-1/2 sm:order-none sm:w-auto sm:-translate-x-1/2">
+          <div className="pointer-events-none order-3 flex w-full flex-col items-center gap-1 sm:fixed sm:top-2 sm:left-1/2 sm:order-none sm:w-auto sm:-translate-x-1/2">
             {/* Mobile Compact Summary Toggle Bar */}
             <div className="pointer-events-auto flex w-full max-w-[96vw] flex-wrap items-center justify-center gap-1 sm:hidden">
               <button
@@ -672,19 +675,6 @@ export const GameHud = memo(function GameHud({
                 </span>
               </button>
 
-              {boardingActive && !selfIsDead && !enemySurrendered && (
-                <button
-                  type="button"
-                  onClick={() => setMobileTacticalOpen((v) => !v)}
-                  aria-expanded={mobileTacticalOpen}
-                  className="hud-surface flex items-center gap-1 rounded-lg border border-sky-400/60 bg-slate-950/90 px-2 py-1 text-[10px] font-bold text-sky-200"
-                >
-                  <Swords className="h-3 w-3" />
-                  <span>Chiến thuật</span>
-                  {mobileTacticalOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-                </button>
-              )}
-
               {prisoners.length > 0 && onRansomPrisoner && !enemySurrendered && (
                 <button
                   type="button"
@@ -703,89 +693,63 @@ export const GameHud = memo(function GameHud({
               <>
                 <div
                   data-testid="boarding-status-banner"
-                  className={`pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[11px] font-bold shadow-xl backdrop-blur-md ${
+                  className={`pointer-events-auto flex max-w-[96vw] flex-nowrap items-center justify-center gap-1 overflow-x-auto rounded-lg border px-2 py-0.5 text-[10px] font-bold shadow-lg backdrop-blur-sm ${
                     isBossBattle
-                      ? 'border-amber-400/95 bg-rose-950/95 text-amber-100'
-                      : selfShipId === 'enemy'
-                      ? 'border-rose-400/90 bg-rose-950/92 text-rose-100'
-                      : 'border-sky-400/80 bg-slate-950/92 text-sky-100'
+                      ? 'border-amber-400/85 bg-rose-950/78 text-amber-100'
+                      : activeBoarding?.isSurpriseAmbush || selfShipId === 'enemy'
+                      ? 'border-rose-400/75 bg-rose-950/76 text-rose-100'
+                      : 'border-sky-400/70 bg-slate-950/75 text-sky-100'
                   }`}
                 >
-                  <span className="flex items-center gap-1 font-extrabold text-amber-300">
-                    <Swords className="h-3.5 w-3.5" />
-                    {isBossBattle ? 'BOSS · ' : ''}
-                    {selfShipId === 'enemy' ? `ĐANG TRÊN ${enemyShipName ?? 'TÀU ĐỊCH'}` : `ÁP SÁT ${enemyShipName ?? 'TÀU ĐỊCH'}`}
+                  <span className="flex shrink-0 items-center gap-1 font-extrabold text-amber-300">
+                    <Swords className="h-3 w-3" />
+                    {activeBoarding?.isSurpriseAmbush && !enemySurrendered ? (
+                      <span className="text-rose-200 animate-pulse">🚨 ÚP</span>
+                    ) : isBossBattle ? (
+                      <span>BOSS</span>
+                    ) : (
+                      <span>{selfShipId === 'enemy' ? 'TÀU ĐỊCH' : 'ÁP SÁT'}</span>
+                    )}
                   </span>
-                  <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200 font-mono-num">
-                    Vỏ địch {enemyHullHp}/{enemyMaxHullHp}
+                  <span className="shrink-0 rounded bg-rose-500/20 px-1 py-0.5 text-rose-200 font-mono-num">
+                    Vỏ {enemyHullHp}/{enemyMaxHullHp}
                   </span>
-                  <span className="rounded bg-rose-900/70 px-1.5 py-0.5 text-rose-200 font-mono-num">
-                    Địch: {enemyAliveCount} sống · {enemyDownedCount} gục
+                  <span className="shrink-0 rounded bg-rose-900/55 px-1 py-0.5 text-rose-100 font-mono-num">
+                    {enemyAliveCount} sống{enemyDownedCount > 0 ? `·${enemyDownedCount} gục` : ''}
                   </span>
-                  <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200 font-mono-num">
-                    HP: {selfHp5}/10
+                  <span className="shrink-0 rounded bg-sky-500/20 px-1 py-0.5 text-sky-200 font-mono-num">
+                    HP {selfHp5}/10
                   </span>
-                  {activeBoarding?.isSurpriseAmbush && !enemySurrendered && (
-                    <span className="rounded border border-rose-300 bg-rose-600 px-1.5 py-0.5 text-white font-extrabold animate-pulse">
-                      🚨 ĐỊCH ĐÁNH ÚP!
-                    </span>
-                  )}
                   {bridgeCaptureSec > 0 && !enemySurrendered && (
-                    <span className="rounded border border-emerald-400/60 bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200 font-mono-num">
-                      Chiếm Buồng lái {bridgeCaptureSec.toFixed(1)}/{BRIDGE_CAPTURE_SECONDS}s
+                    <span className="shrink-0 rounded bg-emerald-500/25 px-1 py-0.5 text-emerald-200 font-mono-num">
+                      Lái {bridgeCaptureSec.toFixed(0)}/{BRIDGE_CAPTURE_SECONDS}s
                     </span>
                   )}
-                  {activeBoarding?.objectives && !enemySurrendered && (
-                    <>
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono-num ${
-                          activeBoarding.objectives.coreSabotage.completed
-                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
-                            : 'bg-orange-500/25 text-orange-200'
-                        }`}
-                      >
-                        💥 Lõi {activeBoarding.objectives.coreSabotage.completed ? 'Xong' : activeBoarding.objectives.coreSabotage.progressSec > 0 ? `${activeBoarding.objectives.coreSabotage.progressSec.toFixed(1)}s` : 'Động cơ'}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono-num ${
-                          activeBoarding.objectives.hostageRescue.rescued
-                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
-                            : 'bg-sky-500/25 text-sky-200'
-                        }`}
-                      >
-                        🆘 Con tin {activeBoarding.objectives.hostageRescue.rescued ? 'Xong' : activeBoarding.objectives.hostageRescue.progressSec > 0 ? `${activeBoarding.objectives.hostageRescue.progressSec.toFixed(1)}s` : ''}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 ${
-                          activeBoarding.objectives.captainCaptured
-                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
-                            : activeBoarding.objectives.captainDowned
-                              ? 'bg-amber-500/30 text-amber-200'
-                              : 'bg-rose-500/25 text-amber-200'
-                        }`}
-                      >
-                        👑 {activeBoarding.objectives.captainCaptured ? 'Đã bắt TT' : activeBoarding.objectives.captainDowned ? 'TT gục (Bắt!)' : 'Thuyền trưởng'}
-                      </span>
-                    </>
-                  )}
-                  {hazards?.enemyIntelActive && (
-                    <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">
-                      Bản đồ địch
-                    </span>
+                  {activeWeather && !boardingDetailsOpen && (
+                    <button
+                      type="button"
+                      onClick={() => (onStabilizeWeather ? onStabilizeWeather() : setBoardingDetailsOpen(true))}
+                      className="shrink-0 rounded bg-amber-400/90 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 animate-pulse"
+                      title={activeWeather.title}
+                    >
+                      ⚡{onStabilizeWeather ? 'Ổn định' : 'Thời tiết'}
+                    </button>
                   )}
                   {activeBoarding?.isCounterRaid || activeBoarding?.isSurpriseAmbush ? (
                     <span
                       data-testid="boarding-defender-badge"
-                      className="rounded-lg border border-rose-400/70 bg-rose-900/80 px-2 py-0.5 text-[10px] font-extrabold text-rose-100"
+                      title="Đang phòng thủ (Không thể rút lui)"
+                      className="shrink-0 rounded border border-rose-400/60 bg-rose-900/70 px-1.5 py-0.5 text-[9px] font-extrabold text-rose-100"
                     >
-                      🛡 Đang phòng thủ (Không thể rút lui)
+                      🛡 Thủ
                     </span>
                   ) : activeBoarding?.phase === 'retreating' ? (
                     <span
                       data-testid="boarding-retreating-badge"
-                      className="rounded-lg border border-amber-300/80 bg-amber-500/25 px-2 py-0.5 text-[10px] font-extrabold text-amber-100 animate-pulse"
+                      title="Đang rút lui · AI đang khiêng đồng đội về Tàu K-8"
+                      className="shrink-0 rounded border border-amber-300/75 bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-100 animate-pulse"
                     >
-                      ↩ Đang rút lui · AI đang khiêng đồng đội về ({players.filter((p) => !p.isDead && p.shipId === 'enemy').length} trên tàu địch)
+                      ↩ Rút ({players.filter((p) => !p.isDead && p.shipId === 'enemy').length})
                     </span>
                   ) : (
                     onBoardingRetreat && (
@@ -793,17 +757,113 @@ export const GameHud = memo(function GameHud({
                         type="button"
                         data-testid="boarding-retreat-btn"
                         onClick={onBoardingRetreat}
-                        className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                        title="Rút lui & Thu đồng đội"
+                        className="shrink-0 rounded border border-amber-300/80 bg-amber-500 px-1.5 py-0.5 text-[9px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
                       >
-                        Rút lui & Thu đồng đội
+                        Rút lui
                       </button>
                     )
                   )}
+                  <button
+                    type="button"
+                    data-testid="toggle-boarding-details-btn"
+                    onClick={() => setBoardingDetailsOpen((v) => !v)}
+                    aria-expanded={boardingDetailsOpen}
+                    className="flex shrink-0 items-center gap-0.5 rounded border border-slate-500/60 bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-slate-100 hover:border-sky-400/70"
+                  >
+                    <span>Chi tiết</span>
+                    {boardingDetailsOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                  {!selfIsDead && !enemySurrendered && (
+                    <button
+                      type="button"
+                      data-testid="toggle-boarding-tactical-btn"
+                      onClick={() => setMobileTacticalOpen((v) => !v)}
+                      aria-expanded={mobileTacticalOpen}
+                      className="flex shrink-0 items-center gap-0.5 rounded border border-sky-400/55 bg-slate-900/75 px-1.5 py-0.5 text-[9px] font-bold text-sky-200 hover:border-sky-300"
+                    >
+                      <span>Chiến thuật</span>
+                      {mobileTacticalOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                    </button>
+                  )}
                 </div>
 
-                {/* Tactical Strip: Squad Roles + Mines/Smoke + Active Weather (collapsible on mobile) */}
-                {!selfIsDead && !enemySurrendered && (
-                  <div className={`pointer-events-auto ${mobileTacticalOpen ? 'flex' : 'hidden'} max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/88 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg backdrop-blur-md sm:flex`}>
+                {/* Collapsible Enemy Info Details Panel (hidden by default so gameplay view stays unobstructed) */}
+                {boardingDetailsOpen && (
+                  <div className="pointer-events-auto flex max-w-[94vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-600/70 bg-slate-950/88 px-2.5 py-1.5 text-[10px] font-bold text-slate-100 shadow-xl backdrop-blur-md">
+                    <span className="font-extrabold text-amber-300">
+                      {isBossBattle ? 'BOSS · ' : ''}
+                      {selfShipId === 'enemy' ? `ĐANG TRÊN ${enemyShipName ?? 'TÀU ĐỊCH'}` : `ÁP SÁT ${enemyShipName ?? 'TÀU ĐỊCH'}`}
+                    </span>
+                    <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                      Vỏ địch {enemyHullHp}/{enemyMaxHullHp}
+                    </span>
+                    <span className="rounded bg-rose-900/70 px-1.5 py-0.5 text-rose-200 font-mono-num">
+                      Địch: {enemyAliveCount} sống · {enemyDownedCount} gục
+                    </span>
+                    {activeBoarding?.isSurpriseAmbush && !enemySurrendered && (
+                      <span className="rounded border border-rose-300 bg-rose-600 px-1.5 py-0.5 text-white font-extrabold animate-pulse">
+                        🚨 ĐỊCH ĐÁNH ÚP!
+                      </span>
+                    )}
+                    {bridgeCaptureSec > 0 && !enemySurrendered && (
+                      <span className="rounded border border-emerald-400/60 bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200 font-mono-num">
+                        Chiếm Buồng lái {bridgeCaptureSec.toFixed(1)}/{BRIDGE_CAPTURE_SECONDS}s
+                      </span>
+                    )}
+                    {activeBoarding?.objectives && !enemySurrendered && (
+                      <>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono-num ${
+                            activeBoarding.objectives.coreSabotage.completed
+                              ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                              : 'bg-orange-500/25 text-orange-200'
+                          }`}
+                        >
+                          💥 Lõi {activeBoarding.objectives.coreSabotage.completed ? 'Xong' : activeBoarding.objectives.coreSabotage.progressSec > 0 ? `${activeBoarding.objectives.coreSabotage.progressSec.toFixed(1)}s` : 'Động cơ'}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono-num ${
+                            activeBoarding.objectives.hostageRescue.rescued
+                              ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                              : 'bg-sky-500/25 text-sky-200'
+                          }`}
+                        >
+                          🆘 Con tin {activeBoarding.objectives.hostageRescue.rescued ? 'Xong' : activeBoarding.objectives.hostageRescue.progressSec > 0 ? `${activeBoarding.objectives.hostageRescue.progressSec.toFixed(1)}s` : ''}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 ${
+                            activeBoarding.objectives.captainCaptured
+                              ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                              : activeBoarding.objectives.captainDowned
+                                ? 'bg-amber-500/30 text-amber-200'
+                                : 'bg-rose-500/25 text-amber-200'
+                          }`}
+                        >
+                          👑 {activeBoarding.objectives.captainCaptured ? 'Đã bắt TT' : activeBoarding.objectives.captainDowned ? 'TT gục (Bắt!)' : 'Thuyền trưởng'}
+                        </span>
+                      </>
+                    )}
+                    {hazards?.enemyIntelActive && (
+                      <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">
+                        Bản đồ địch
+                      </span>
+                    )}
+                    {activeBoarding?.isCounterRaid || activeBoarding?.isSurpriseAmbush ? (
+                      <span className="rounded border border-rose-400/70 bg-rose-900/80 px-1.5 py-0.5 text-rose-100">
+                        🛡 Đang phòng thủ (Không thể rút lui)
+                      </span>
+                    ) : activeBoarding?.phase === 'retreating' ? (
+                      <span className="rounded border border-amber-300/80 bg-amber-500/25 px-1.5 py-0.5 text-amber-100">
+                        ↩ Đang rút lui · AI đang khiêng đồng đội về ({players.filter((p) => !p.isDead && p.shipId === 'enemy').length} trên tàu địch)
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
+                {/* Tactical Strip: Squad Roles + Mines/Smoke + Active Weather (collapsed by default on ALL screens) */}
+                {!selfIsDead && !enemySurrendered && mobileTacticalOpen && (
+                  <div className="pointer-events-auto flex max-w-[94vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/88 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg backdrop-blur-md">
                     {onDeployTactical && (
                       <>
                         <button
@@ -887,9 +947,9 @@ export const GameHud = memo(function GameHud({
               </>
             )}
 
-            {/* Prisoner Brig Ransom Strip (collapsible on mobile) */}
+            {/* Prisoner Brig Ransom Strip (collapsed while boarding so it doesn't stack over battle view) */}
             {prisoners.length > 0 && onRansomPrisoner && !enemySurrendered && (
-              <div className={`pointer-events-auto ${mobilePrisonersOpen ? 'flex' : 'hidden'} max-w-[95vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2.5 py-1 text-[10px] font-semibold text-violet-100 shadow-lg sm:flex`}>
+              <div className={`pointer-events-auto ${mobilePrisonersOpen ? 'flex' : boardingActive ? 'hidden' : 'hidden sm:flex'} max-w-[95vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2.5 py-1 text-[10px] font-semibold text-violet-100 shadow-lg`}>
                 <span className="font-bold text-violet-200">Phòng Giam ({prisoners.length} tù binh):</span>
                 {prisoners.slice(0, 2).map((pr) => (
                   <span key={pr.id} className="flex items-center gap-1 rounded bg-slate-950/60 px-1.5 py-0.5">
