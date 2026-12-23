@@ -131,7 +131,6 @@ import {
   INITIAL_KILL_COOLDOWN_SEC,
   KILL_COOLDOWN_SEC,
   REPORT_RANGE,
-  ROSTER_LOCK_DURATION_MS,
   allLivingPlayersVoted,
   applyDoorToggle,
   assignRoles,
@@ -354,10 +353,6 @@ interface RoomRecord {
   lastFlashlightDrainAt: number;
 }
 
-function isRosterLockedInRoom(room: RoomRecord, now: number): boolean {
-  return !room.matchEnd && now - room.matchStartedAt >= ROSTER_LOCK_DURATION_MS;
-}
-
 function removeDeadBotInRoom(room: RoomRecord, playerId: string): void {
   const entry = room.players.get(playerId);
   if (!entry || !entry.state.isBot || !entry.state.isDead) return;
@@ -451,8 +446,7 @@ function buildSocialForRecipient(room: RoomRecord, recipientId: string): SocialS
       meeting: room.meeting,
       lastEjection: room.lastEjection,
       matchEnd: room.matchEnd,
-      rosterLocked: isRosterLockedInRoom(room, now),
-      rosterLockAt: room.matchStartedAt + ROSTER_LOCK_DURATION_MS,
+      rosterLocked: false,
       gameMode: room.gameMode,
     },
     states,
@@ -914,10 +908,8 @@ function leaveCurrentRoom(client: ClientRecord): void {
   }
 
   const now = Date.now();
-  if (!isRosterLockedInRoom(room, now)) {
-    room.pendingBotRefills++;
-    room.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
-  }
+  room.pendingBotRefills++;
+  room.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
 }
 
 function joinRoomInternal(
@@ -1094,14 +1086,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         });
         return;
       }
-      if (isRosterLockedInRoom(room, now)) {
-        send(client.ws, {
-          type: 'error',
-          message: 'Phòng đã bắt đầu hơn 5 phút — tạm khóa nhận người mới cho đến khi 1 trong 2 phe thắng.',
-        });
-        return;
-      }
-      // Allow real humans to join when only AI bots fill remaining seats
+      // Allow real humans to join anytime (even after 5 minutes) when only AI bots fill remaining seats
       if (getRoomCounts(room).humans >= MAX_PLAYERS_PER_ROOM) {
         send(client.ws, {
           type: 'error',
@@ -5780,7 +5765,6 @@ async function startServer(): Promise<void> {
       if (humans === 0) continue;
 
       if (
-        !isRosterLockedInRoom(room, now) &&
         room.pendingBotRefills > 0 &&
         howManyBotsToAdd(humans, bots, getTargetCrewCount(room.gameMode, room.settings.targetCrewCount)) > 0 &&
         now >= room.nextBotSpawnAt

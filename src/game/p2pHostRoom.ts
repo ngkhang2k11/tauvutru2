@@ -131,7 +131,6 @@ import {
   INITIAL_KILL_COOLDOWN_SEC,
   KILL_COOLDOWN_SEC,
   REPORT_RANGE,
-  ROSTER_LOCK_DURATION_MS,
   allLivingPlayersVoted,
   applyDoorToggle,
   assignRoles,
@@ -399,10 +398,6 @@ export class P2PHostRoom {
     this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
   }
 
-  private isRosterLocked(now: number): boolean {
-    return !this.matchEnd && now - this.matchStartedAt >= ROSTER_LOCK_DURATION_MS;
-  }
-
   /**
    * Removes a dead AI bot from the active room roster so only its corpse (DeadBody)
    * remains on the ship floor. Never triggers a replacement bot spawn.
@@ -594,8 +589,7 @@ export class P2PHostRoom {
         meeting: this.meeting,
         lastEjection: this.lastEjection,
         matchEnd: this.matchEnd,
-        rosterLocked: this.isRosterLocked(now),
-        rosterLockAt: this.matchStartedAt + ROSTER_LOCK_DURATION_MS,
+        rosterLocked: false,
         gameMode: this.gameMode,
       },
       this.players.values(),
@@ -1107,13 +1101,6 @@ export class P2PHostRoom {
     }
 
     const now = Date.now();
-    if (this.isRosterLocked(now)) {
-      this.transport.sendTo(playerId, {
-        type: 'error',
-        message: 'Phòng đã bắt đầu hơn 5 phút — tạm khóa nhận người mới cho đến khi 1 trong 2 phe thắng.',
-      });
-      return false;
-    }
 
     const inheritedRole = this.yieldBotsForIncomingHuman(now);
 
@@ -1217,7 +1204,7 @@ export class P2PHostRoom {
           this.roles.delete(botId);
         }
         this.pendingBotRefills = 0;
-      } else if (!this.isRosterLocked(now)) {
+      } else {
         this.pendingBotRefills++;
         this.nextBotSpawnAt = now + BOT_REFILL_DELAY_MS;
       }
@@ -4316,7 +4303,6 @@ export class P2PHostRoom {
     if (humans === 0) return;
 
     if (
-      !this.isRosterLocked(now) &&
       this.pendingBotRefills > 0 &&
       howManyBotsToAdd(humans, bots, getTargetCrewCount(this.gameMode, this.settings.targetCrewCount)) > 0 &&
       now >= this.nextBotSpawnAt

@@ -4,7 +4,7 @@ interface MobileControlsProps {
   onMove: (x: number, y: number) => void;
 }
 
-const MAX_RADIUS = 40;
+const MAX_RADIUS = 34;
 
 export function MobileControls({ onMove }: MobileControlsProps) {
   const baseRef = useRef<HTMLDivElement | null>(null);
@@ -36,8 +36,11 @@ export function MobileControls({ onMove }: MobileControlsProps) {
 
   return (
     <div
-      className="pointer-events-auto fixed bottom-5 left-5 z-20 flex items-center justify-center sm:bottom-6 sm:left-6 md:hidden"
-      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      className="pointer-events-auto fixed bottom-3 left-3 z-20 flex items-center justify-center sm:bottom-5 sm:left-5 md:hidden"
+      style={{
+        paddingBottom: 'env(safe-area-inset-bottom)',
+        paddingLeft: 'env(safe-area-inset-left)',
+      }}
     >
       <div
         ref={baseRef}
@@ -63,17 +66,17 @@ export function MobileControls({ onMove }: MobileControlsProps) {
           if (pointerIdRef.current !== e.pointerId) return;
           reset();
         }}
-        className="relative flex h-[112px] w-[112px] touch-none items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#0c1524]/72 shadow-lg"
+        className="relative flex h-[96px] w-[96px] touch-none items-center justify-center rounded-full border-2 border-slate-300/35 bg-[#0c1524]/72 shadow-lg sm:h-[112px] sm:w-[112px]"
       >
         {/* Crosshair ticks */}
-        <div className="pointer-events-none absolute top-2.5 h-2 w-0.5 bg-slate-300/40" />
-        <div className="pointer-events-none absolute bottom-2.5 h-2 w-0.5 bg-slate-300/40" />
-        <div className="pointer-events-none absolute left-2.5 h-0.5 w-2 bg-slate-300/40" />
-        <div className="pointer-events-none absolute right-2.5 h-0.5 w-2 bg-slate-300/40" />
+        <div className="pointer-events-none absolute top-2 h-2 w-0.5 bg-slate-300/40" />
+        <div className="pointer-events-none absolute bottom-2 h-2 w-0.5 bg-slate-300/40" />
+        <div className="pointer-events-none absolute left-2 h-0.5 w-2 bg-slate-300/40" />
+        <div className="pointer-events-none absolute right-2 h-0.5 w-2 bg-slate-300/40" />
 
         {/* Thumb knob */}
         <div
-          className={`pointer-events-none h-12 w-12 rounded-full border-2 transition-colors ${
+          className={`pointer-events-none h-10 w-10 rounded-full border-2 transition-colors sm:h-12 sm:w-12 ${
             knob.active
               ? 'border-sky-200 bg-sky-400/80 shadow-[0_0_16px_rgba(56,189,248,0.45)]'
               : 'border-slate-200/60 bg-slate-300/35'

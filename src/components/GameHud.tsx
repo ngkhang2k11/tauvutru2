@@ -514,12 +514,20 @@ export const GameHud = memo(function GameHud({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-4">
+    <div
+      className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2 sm:p-4"
+      style={{
+        paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(0.5rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
+      }}
+    >
       {/* Top Row: Compact Location Left + Minimap & Utility Buttons Right */}
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex flex-wrap items-start justify-between gap-1.5 sm:flex-nowrap sm:gap-2">
         {/* Top-Left: Current Room + Room Code */}
         {!hudHidden ? (
-        <div className="pointer-events-auto hud-surface flex min-w-0 max-w-[56vw] flex-col gap-0.5 rounded-lg px-2.5 py-1.5 sm:max-w-xs sm:px-3.5 sm:py-2.5">
+        <div className="pointer-events-auto hud-surface flex min-w-0 max-w-full flex-col gap-0.5 rounded-lg px-2 py-1 sm:max-w-xs sm:px-3.5 sm:py-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <span
               data-testid="current-room"
@@ -606,36 +614,15 @@ export const GameHud = memo(function GameHud({
                 {gameMode === 'zombie' ? 'Đại dịch' : 'Cầm cự'}
               </span>
             )}
-            {socialState?.rosterLocked ? (
-              <span
-                data-testid="roster-lock-badge"
-                className="flex items-center gap-1 rounded border border-amber-400/50 bg-amber-950/75 px-1.5 py-0.5 text-[10px] font-bold text-amber-200"
-              >
-                <Lock className="h-2.5 w-2.5" /> Khóa phòng
-              </span>
-            ) : socialState?.rosterLockAt && socialState.rosterLockAt > nowMs ? (
-              <span
-                data-testid="roster-lock-timer"
-                className="font-mono-num flex items-center gap-1 rounded border border-slate-600/70 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300"
-                title="Thời gian còn lại trước khi khóa thêm AI/người chơi mới"
-              >
-                {(() => {
-                  const sec = Math.max(0, Math.ceil((socialState.rosterLockAt - nowMs) / 1000));
-                  const m = Math.floor(sec / 60);
-                  const s = sec % 60;
-                  return `Mở ${m}:${String(s).padStart(2, '0')}`;
-                })()}
-              </span>
-            ) : null}
           </div>
         </div>
         ) : (
           <div />
         )}
 
-        {/* Top-Center (single responsive stack: boarding status + emergency sabotage + ejection + repair countdown + shield strip) */}
+        {/* Top-Center (flows cleanly BELOW top bar on mobile so it never covers buttons; fixed top-center on tablet/desktop) */}
         {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive || prisoners.length > 0) && (
-          <div className="pointer-events-none fixed top-[64px] left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1 sm:top-3">
+          <div className="pointer-events-none order-3 flex w-full flex-col items-center gap-1 sm:fixed sm:top-3 sm:left-1/2 sm:order-none sm:w-auto sm:-translate-x-1/2">
             {boardingActive && (
               <>
                 <div
@@ -1123,9 +1110,9 @@ export const GameHud = memo(function GameHud({
           </div>
         )}
 
-        {/* Top-Right: Minimap (tablet/desktop) + Compact Controls */}
-        <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-2">
-          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
+        {/* Top-Right: Minimap (tablet/desktop) + Scrollable Compact Controls on Mobile */}
+        <div className="pointer-events-auto order-2 flex w-full min-w-0 flex-col items-end gap-1.5 sm:order-none sm:w-auto sm:shrink-0 sm:gap-2">
+          <div className={`flex w-full max-w-full flex-nowrap items-center ${hudHidden ? 'justify-end' : 'justify-start'} gap-1 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:justify-end sm:gap-1.5 sm:overflow-visible sm:pb-0`}>
             <button
               type="button"
               data-testid="toggle-hud-btn"
@@ -1133,14 +1120,14 @@ export const GameHud = memo(function GameHud({
               aria-label={hudHidden ? 'Hiện thông tin giao diện' : 'Ẩn thông tin giao diện'}
               aria-pressed={hudHidden}
               title={hudHidden ? 'Hiện lại toàn bộ thông tin' : 'Ẩn thông tin để màn hình thoáng hơn'}
-              className={`hud-surface flex h-10 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition-colors ${
+              className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-bold transition-colors sm:h-10 sm:gap-1.5 sm:px-2.5 ${
                 hudHidden
                   ? 'border-sky-400/85 bg-sky-950/90 text-sky-100 shadow-lg hover:bg-sky-900'
                   : 'text-slate-200 hover:border-sky-400/70 hover:text-white'
               }`}
             >
               {hudHidden ? <Eye className="h-4 w-4 shrink-0" /> : <EyeOff className="h-4 w-4 shrink-0" />}
-              <span>{hudHidden ? 'Hiện thông tin' : 'Ẩn thông tin'}</span>
+              <span className="hidden sm:inline">{hudHidden ? 'Hiện thông tin' : 'Ẩn thông tin'}</span>
             </button>
 
             {!hudHidden && (
@@ -1148,7 +1135,7 @@ export const GameHud = memo(function GameHud({
             <div
               data-testid="wallet-credits-badge"
               title="Tiền lương hiện có (làm việc, sửa chữa, chữa bệnh để kiếm tiền; mua đồ ăn tại Phòng ăn)"
-              className="hud-surface flex h-10 items-center gap-1 rounded-lg border border-amber-400/40 px-2 text-xs font-bold text-amber-200 font-mono-num"
+              className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg border border-amber-400/40 px-2 text-xs font-bold text-amber-200 font-mono-num sm:h-10"
             >
               <Coins className="h-3.5 w-3.5 shrink-0 text-amber-300" />
               <span>{selfCredits}</span>
@@ -1161,7 +1148,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenJobHall}
                 aria-label="Chọn hoặc đổi nghề nghiệp"
                 title={selfJobMeta ? `Nghề hiện tại: ${selfJobMeta.name} [J]` : 'Phòng Phân công Nghề [J]'}
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white sm:h-10"
               >
                 {selfJobMeta ? (
                   <span className="text-sm leading-none">{selfJobMeta.icon}</span>
@@ -1180,7 +1167,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenVoyage}
                 aria-label="Mở trung tâm Hành trình & Robot"
                 title="Hành trình, Sự kiện & Robot [Y]"
-                className={`hud-surface relative flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-cyan-400 hover:text-white ${
+                className={`hud-surface relative flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-cyan-400 hover:text-white sm:h-10 ${
                   hasVoyageAlert ? 'border-amber-400/80 text-amber-200' : 'text-cyan-200'
                 }`}
               >
@@ -1203,7 +1190,7 @@ export const GameHud = memo(function GameHud({
                 type="button"
                 onClick={onLandPlanet}
                 title="Hạ cánh xuống hành tinh đẹp để lấy vật tư & cứu người!"
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg border border-emerald-400/80 bg-emerald-950/85 px-2 text-xs font-extrabold text-emerald-200 animate-pulse hover:bg-emerald-900"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg border border-emerald-400/80 bg-emerald-950/85 px-2 text-xs font-extrabold text-emerald-200 animate-pulse hover:bg-emerald-900 sm:h-10"
               >
                 <Compass className="h-4 w-4" />
                 <span className="hidden sm:inline">Hạ cánh</span>
@@ -1215,7 +1202,7 @@ export const GameHud = memo(function GameHud({
                 type="button"
                 onClick={() => setQuickMenu((m) => (m === 'checkup' ? 'none' : 'checkup'))}
                 title="Lịch khám định kỳ cho phi hành đoàn"
-                className={`hud-surface relative flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-emerald-400 hover:text-white ${
+                className={`hud-surface relative flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-emerald-400 hover:text-white sm:h-10 ${
                   quickMenu === 'checkup'
                     ? 'border-emerald-400 text-emerald-200'
                     : dueCheckupPatients.length > 0
@@ -1239,7 +1226,7 @@ export const GameHud = memo(function GameHud({
                 type="button"
                 onClick={() => setQuickMenu((m) => (m === 'shift' ? 'none' : 'shift'))}
                 title="Nhật ký ca trực & thưởng chuỗi"
-                className={`hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-teal-400 hover:text-white ${
+                className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-teal-400 hover:text-white sm:h-10 ${
                   quickMenu === 'shift' ? 'border-teal-400 text-teal-200' : 'text-teal-200'
                 }`}
               >
@@ -1255,7 +1242,7 @@ export const GameHud = memo(function GameHud({
                 type="button"
                 onClick={() => setQuickMenu((m) => (m === 'ai' ? 'none' : 'ai'))}
                 title="Ra lệnh nhanh cho đồng đội AI"
-                className={`hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-violet-400 hover:text-white ${
+                className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-violet-400 hover:text-white sm:h-10 ${
                   quickMenu === 'ai' ? 'border-violet-400 text-violet-200' : 'text-violet-200'
                 }`}
               >
@@ -1270,7 +1257,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenCctv}
                 aria-label="Mở camera an ninh (CCTV)"
                 title="Camera an ninh CCTV [B]"
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:text-white"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:text-white sm:h-10"
               >
                 <Camera className="h-4 w-4" />
                 <span className="hidden sm:inline">CCTV</span>
@@ -1283,7 +1270,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenStory}
                 aria-label="Mở hồ sơ cốt truyện K-8"
                 title="Cốt truyện & Hộp đen [L]"
-                className="hud-surface relative flex h-10 w-10 items-center justify-center rounded-lg text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+                className="hud-surface relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sky-200 transition-colors hover:border-sky-400 hover:text-white sm:h-10 sm:w-10"
               >
                 <BookOpen className="h-4 w-4" />
                 {hasNewStoryLog && (
@@ -1298,7 +1285,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenUpgrades}
                 aria-label="Mở nâng cấp & phòng thủ"
                 title="Nâng cấp & Phòng thủ [U]"
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:text-white"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-400 hover:text-white sm:h-10"
               >
                 <Sparkles className="h-4 w-4" />
                 <span className="hidden text-[10px] text-slate-400 sm:inline">[U]</span>
@@ -1311,7 +1298,7 @@ export const GameHud = memo(function GameHud({
                 data-testid="open-inventory-btn"
                 onClick={onOpenInventory}
                 aria-label={`Mở kho đồ (${inventory.length}/${INVENTORY_MAX_SLOTS})`}
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-[#38bdf8] hover:text-white sm:gap-1.5 sm:px-2.5"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-sky-200 transition-colors hover:border-[#38bdf8] hover:text-white sm:h-10 sm:gap-1.5 sm:px-2.5"
               >
                 <Backpack className="h-4 w-4" />
                 <span className="font-mono-num">
@@ -1326,7 +1313,7 @@ export const GameHud = memo(function GameHud({
                 type="button"
                 onClick={() => onSetPerfMode(perfMode === 'eco' ? 'normal' : 'eco')}
                 title="Bật chế độ Tiết kiệm để giảm số AI và chống lag"
-                className={`hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors sm:h-10 ${
                   perfMode === 'eco'
                     ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-200'
                     : 'text-slate-300 hover:text-white'
@@ -1341,7 +1328,7 @@ export const GameHud = memo(function GameHud({
               onClick={() => setPanel((p) => (p === 'crew' ? 'none' : 'crew'))}
               aria-label={`Danh sách thành viên (${players.length}/${MAX_PLAYERS_PER_ROOM})`}
               aria-pressed={panel === 'crew'}
-              className={`hud-surface flex h-10 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors sm:gap-1.5 sm:px-2.5 ${
+              className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors sm:h-10 sm:gap-1.5 sm:px-2.5 ${
                 panel === 'crew' ? 'border-[#38bdf8] text-white' : 'text-slate-200 hover:text-white'
               }`}
             >
@@ -1356,7 +1343,7 @@ export const GameHud = memo(function GameHud({
               onClick={() => setPanel((p) => (p === 'chat' ? 'none' : 'chat'))}
               aria-label="Mở khung trò chuyện"
               aria-pressed={panel === 'chat'}
-              className={`hud-surface flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
+              className={`hud-surface flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors sm:h-10 sm:w-10 ${
                 panel === 'chat' ? 'border-[#38bdf8] text-white' : 'text-slate-200 hover:text-white'
               }`}
             >
@@ -1369,7 +1356,7 @@ export const GameHud = memo(function GameHud({
                 onClick={onOpenMap}
                 aria-label="Mở bản đồ toàn tàu"
                 title="Xem bản đồ & lỗi cần sửa [M]"
-                className="hud-surface flex h-10 items-center gap-1 rounded-lg border border-sky-400/70 bg-sky-500/20 px-2.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30"
+                className="hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg border border-sky-400/70 bg-sky-500/20 px-2.5 text-xs font-semibold text-sky-100 hover:bg-sky-500/30 sm:h-10"
               >
                 <MapIcon className="h-4 w-4" />
                 <span>Bản đồ</span>
@@ -1415,7 +1402,7 @@ export const GameHud = memo(function GameHud({
 
       {/* Quick Popovers: Shift Log, AI Commands, Doctor Checkup List & Armory Rack */}
       {quickMenu !== 'none' && !selfIsDead && (
-        <div className="pointer-events-auto hud-surface fixed top-[66px] right-3 z-30 w-[min(295px,calc(100vw-24px))] rounded-xl border border-slate-600/80 p-3 shadow-2xl sm:top-[64px] sm:right-4">
+        <div className="pointer-events-auto hud-surface fixed top-[104px] right-2 z-30 max-h-[calc(100dvh-160px)] w-[min(295px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-slate-600/80 p-3 shadow-2xl sm:top-[64px] sm:right-4">
           <div className="mb-2 flex items-center justify-between border-b border-slate-700/70 pb-1.5">
             <span className="font-display text-xs font-bold tracking-wide text-white">
               {quickMenu === 'shift'
@@ -1627,7 +1614,7 @@ export const GameHud = memo(function GameHud({
       {/* Optional Slide-Over Crew / Chat Drawer */}
       {panel !== 'none' && (
         <div
-          className="pointer-events-auto hud-surface fixed top-[74px] right-3 z-30 flex max-h-[60vh] w-[min(300px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl sm:top-[246px] sm:right-4"
+          className="pointer-events-auto hud-surface fixed top-[104px] right-2 z-30 flex max-h-[calc(100dvh-160px)] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl sm:top-[246px] sm:right-4 sm:max-h-[60vh]"
           role="region"
           aria-label={panel === 'crew' ? 'Thành viên trong tàu' : 'Trò chuyện'}
         >
@@ -1795,7 +1782,7 @@ export const GameHud = memo(function GameHud({
       )}
 
       {/* Bottom Row: Compact Survival Vitals Left + Action Prompts Center + Zoom & Emotes Right */}
-      <div className="flex items-end justify-between gap-2">
+      <div className="flex flex-col items-stretch justify-end gap-1.5 sm:flex-row sm:items-end sm:justify-between sm:gap-2">
         {/* Compact Survival Vitals Strip */}
         {!hudHidden && selfVitals ? (
           <div
@@ -1862,11 +1849,11 @@ export const GameHud = memo(function GameHud({
           <div className="hidden w-12 sm:block" />
         )}
 
-        {/* Mobile compact vitals chip pinned cleanly near top-left below room badge */}
+        {/* Mobile compact vitals chip stacked cleanly ABOVE action buttons (never overlaps joystick) */}
         {!hudHidden && selfVitals && (
           <div
             data-testid="vitals-strip-mobile"
-            className="pointer-events-none fixed bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-slate-600/50 bg-[#0b1322]/90 px-2.5 py-1 text-[10px] font-bold text-slate-200 shadow sm:hidden"
+            className="pointer-events-none mx-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-lg border border-slate-600/50 bg-[#0b1322]/90 px-2 py-0.5 text-[10px] font-bold text-slate-200 shadow sm:hidden"
           >
             <span className="font-mono-num text-rose-300">❤{Math.round(selfVitals.hp)}</span>
             <span className="font-mono-num text-amber-300">🍚{Math.round(selfVitals.hunger)}</span>
@@ -1881,7 +1868,7 @@ export const GameHud = memo(function GameHud({
         )}
 
         {/* Interactive Repair [E], Mission [F], Spray [G], Report [R], and Impostor [Q/C/X] prompts */}
-        <div className="flex flex-1 flex-wrap items-center justify-center gap-2 pb-7 sm:pb-0">
+        <div className="flex max-h-[34vh] flex-1 flex-wrap items-center justify-center gap-1.5 overflow-y-auto pb-[56px] sm:max-h-none sm:gap-2 sm:overflow-visible sm:pb-0">
           {selfIsDead && (
             <div className="hud-surface flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-950/80 px-3.5 py-2 text-xs font-semibold text-sky-100">
               <Skull className="h-4 w-4 text-sky-300" />
@@ -2411,9 +2398,9 @@ export const GameHud = memo(function GameHud({
         </div>
 
         {!hudHidden && (
-        <div className="flex items-end justify-end gap-2">
+        <div className="flex items-end justify-end gap-1.5 sm:gap-2">
         {emotesOpen && (
-          <div className="pointer-events-auto hud-surface flex items-center gap-1 rounded-xl p-1.5">
+          <div className="pointer-events-auto hud-surface flex max-w-[calc(100vw-160px)] items-center gap-1 overflow-x-auto rounded-xl p-1 sm:max-w-none sm:p-1.5">
             {EMOTES.map((em) => (
               <button
                 key={em.id}
@@ -2423,7 +2410,7 @@ export const GameHud = memo(function GameHud({
                   setEmotesOpen(false);
                 }}
                 aria-label={`Biểu cảm ${em.label}`}
-                className="flex h-11 w-11 items-center justify-center rounded-lg text-xl hover:bg-slate-700/60 active:scale-95"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-lg hover:bg-slate-700/60 active:scale-95 sm:h-11 sm:w-11 sm:text-xl"
               >
                 {em.symbol}
               </button>
@@ -2431,13 +2418,13 @@ export const GameHud = memo(function GameHud({
           </div>
         )}
 
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
-          <div className="flex flex-col items-end gap-1.5 sm:hidden">
+        <div className="pointer-events-auto flex flex-row items-center gap-1.5 sm:flex-col sm:items-end">
+          <div className="flex flex-row items-center gap-1.5 sm:hidden">
             <button
               type="button"
               onClick={onLeaveRoom}
               aria-label="Rời phòng"
-              className="hud-surface flex h-11 w-11 items-center justify-center rounded-full text-slate-300 hover:border-rose-400/70 hover:text-rose-200"
+              className="hud-surface flex h-10 w-10 items-center justify-center rounded-full text-slate-300 hover:border-rose-400/70 hover:text-rose-200"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -2445,7 +2432,7 @@ export const GameHud = memo(function GameHud({
               type="button"
               onClick={onToggleMute}
               aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-              className="hud-surface flex h-11 w-11 items-center justify-center rounded-full text-slate-200 hover:text-white"
+              className="hud-surface flex h-10 w-10 items-center justify-center rounded-full text-slate-200 hover:text-white"
             >
               {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
@@ -2475,7 +2462,7 @@ export const GameHud = memo(function GameHud({
             onClick={() => setEmotesOpen((o) => !o)}
             aria-label="Mở biểu cảm"
             aria-pressed={emotesOpen}
-            className={`hud-surface flex h-12 w-12 items-center justify-center rounded-full transition-colors ${
+            className={`hud-surface flex h-10 w-10 items-center justify-center rounded-full transition-colors sm:h-12 sm:w-12 ${
               emotesOpen ? 'border-[#38bdf8] text-[#7dd3fc]' : 'text-slate-100 hover:text-white'
             }`}
           >
