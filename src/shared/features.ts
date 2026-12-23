@@ -182,11 +182,11 @@ export const AI_COMMAND_LIST: AiCommandMeta[] = [
 ];
 
 // --- Saboteur / Impostor Special Abilities (especially Survival mode) ---
-export const DISGUISE_DURATION_MS = 18000;
-export const DISGUISE_COOLDOWN_MS = 32000;
-export const BLACKOUT_COOLDOWN_MS = 55000;
-export const SABOTEUR_DAMAGE_COOLDOWN_MS = 28000;
-export const SABOTEUR_KNOCKOUT_COOLDOWN_MS = 16000;
+export const DISGUISE_DURATION_MS = 10000;
+export const DISGUISE_COOLDOWN_MS = 55000;
+export const BLACKOUT_COOLDOWN_MS = 110000;
+export const SABOTEUR_DAMAGE_COOLDOWN_MS = 55000;
+export const SABOTEUR_KNOCKOUT_COOLDOWN_MS = 30000;
 export const PLANET_TRAVEL_READY_PROGRESS = 100;
 
 // --- End-Match Leaderboard & MVP Badges ---

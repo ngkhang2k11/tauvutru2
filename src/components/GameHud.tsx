@@ -7,6 +7,8 @@ import {
   Briefcase,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardList,
   Coins,
   Compass,
@@ -357,6 +359,12 @@ export const GameHud = memo(function GameHud({
   const [emotesOpen, setEmotesOpen] = useState(false);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileStatusOpen, setMobileStatusOpen] = useState(false);
+  const [mobileResourcesOpen, setMobileResourcesOpen] = useState(false);
+  const [mobileTacticalOpen, setMobileTacticalOpen] = useState(false);
+  const [mobilePrisonersOpen, setMobilePrisonersOpen] = useState(false);
+  const [mobileVitalsOpen, setMobileVitalsOpen] = useState(false);
   const [hudHidden, setHudHidden] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('k8_hud_hidden') === '1';
@@ -371,6 +379,8 @@ export const GameHud = memo(function GameHud({
         setPanel('none');
         setQuickMenu('none');
         setEmotesOpen(false);
+        setMobileMenuOpen(false);
+        setMobileStatusOpen(false);
       }
       try {
         window.localStorage.setItem('k8_hud_hidden', next ? '1' : '0');
@@ -620,9 +630,73 @@ export const GameHud = memo(function GameHud({
           <div />
         )}
 
-        {/* Top-Center (flows cleanly BELOW top bar on mobile so it never covers buttons; fixed top-center on tablet/desktop) */}
+        {/* Top-Center (collapsible summary pill on mobile so game screen stays open; full stack on tablet/desktop) */}
         {!hudHidden && (repairRound || hazards || emergencyActive || ejection || boardingActive || prisoners.length > 0) && (
           <div className="pointer-events-none order-3 flex w-full flex-col items-center gap-1 sm:fixed sm:top-3 sm:left-1/2 sm:order-none sm:w-auto sm:-translate-x-1/2">
+            {/* Mobile Compact Summary Toggle Bar */}
+            <div className="pointer-events-auto flex w-full max-w-[96vw] flex-wrap items-center justify-center gap-1 sm:hidden">
+              <button
+                type="button"
+                data-testid="toggle-mobile-status-btn"
+                onClick={() => setMobileStatusOpen((v) => !v)}
+                aria-expanded={mobileStatusOpen}
+                className={`hud-surface flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-bold shadow-md ${
+                  (hazards?.hullBreaches?.length ?? 0) > 0 || hazards?.powerOutage
+                    ? 'border-rose-400/80 bg-rose-950/90 text-rose-100'
+                    : 'border-slate-600/60 text-slate-200'
+                }`}
+              >
+                {hazards && (
+                  <>
+                    <span className="font-mono-num text-cyan-200">🛡{hazards.shieldHitsLeft}/{hazards.maxShieldLayers * hazards.hitsPerLayer}</span>
+                    <span className={`font-mono-num ${hazards.powerOutage || (hazards.powerLevel ?? 100) < 25 ? 'text-rose-300 animate-pulse' : 'text-yellow-300'}`}>
+                      ⚡{Math.round(hazards.powerLevel ?? 100)}%
+                    </span>
+                    <span className="font-mono-num text-emerald-300">O₂{Math.round(hazards.oxygenLevel)}%</span>
+                  </>
+                )}
+                {repairRound?.status === 'active' && repairRound.tasks.some((t) => !t.fixed) && (
+                  <span className="font-mono-num rounded bg-amber-500/25 px-1 text-amber-200">
+                    🔧{repairRound.tasks.filter((t) => !t.fixed).length}
+                  </span>
+                )}
+                {(hazards?.hullBreaches?.length ?? 0) > 0 && (
+                  <span className="font-mono-num rounded bg-rose-500/35 px-1 text-rose-100 animate-pulse">
+                    ⚠{hazards!.hullBreaches!.length}
+                  </span>
+                )}
+                <span className="flex items-center gap-0.5 text-sky-300">
+                  {mobileStatusOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </span>
+              </button>
+
+              {boardingActive && !selfIsDead && !enemySurrendered && (
+                <button
+                  type="button"
+                  onClick={() => setMobileTacticalOpen((v) => !v)}
+                  aria-expanded={mobileTacticalOpen}
+                  className="hud-surface flex items-center gap-1 rounded-lg border border-sky-400/60 bg-slate-950/90 px-2 py-1 text-[10px] font-bold text-sky-200"
+                >
+                  <Swords className="h-3 w-3" />
+                  <span>Chiến thuật</span>
+                  {mobileTacticalOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                </button>
+              )}
+
+              {prisoners.length > 0 && onRansomPrisoner && !enemySurrendered && (
+                <button
+                  type="button"
+                  onClick={() => setMobilePrisonersOpen((v) => !v)}
+                  aria-expanded={mobilePrisonersOpen}
+                  className="hud-surface flex items-center gap-1 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2 py-1 text-[10px] font-bold text-violet-100"
+                >
+                  <Lock className="h-3 w-3" />
+                  <span>Tù binh ({prisoners.length})</span>
+                  {mobilePrisonersOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                </button>
+              )}
+            </div>
+
             {boardingActive && (
               <>
                 <div
@@ -649,10 +723,48 @@ export const GameHud = memo(function GameHud({
                   <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200 font-mono-num">
                     HP: {selfHp5}/10
                   </span>
+                  {activeBoarding?.isSurpriseAmbush && !enemySurrendered && (
+                    <span className="rounded border border-rose-300 bg-rose-600 px-1.5 py-0.5 text-white font-extrabold animate-pulse">
+                      🚨 ĐỊCH ĐÁNH ÚP!
+                    </span>
+                  )}
                   {bridgeCaptureSec > 0 && !enemySurrendered && (
                     <span className="rounded border border-emerald-400/60 bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200 font-mono-num">
                       Chiếm Buồng lái {bridgeCaptureSec.toFixed(1)}/{BRIDGE_CAPTURE_SECONDS}s
                     </span>
+                  )}
+                  {activeBoarding?.objectives && !enemySurrendered && (
+                    <>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono-num ${
+                          activeBoarding.objectives.coreSabotage.completed
+                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                            : 'bg-orange-500/25 text-orange-200'
+                        }`}
+                      >
+                        💥 Lõi {activeBoarding.objectives.coreSabotage.completed ? 'Xong' : activeBoarding.objectives.coreSabotage.progressSec > 0 ? `${activeBoarding.objectives.coreSabotage.progressSec.toFixed(1)}s` : 'Động cơ'}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono-num ${
+                          activeBoarding.objectives.hostageRescue.rescued
+                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                            : 'bg-sky-500/25 text-sky-200'
+                        }`}
+                      >
+                        🆘 Con tin {activeBoarding.objectives.hostageRescue.rescued ? 'Xong' : activeBoarding.objectives.hostageRescue.progressSec > 0 ? `${activeBoarding.objectives.hostageRescue.progressSec.toFixed(1)}s` : ''}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 ${
+                          activeBoarding.objectives.captainCaptured
+                            ? 'bg-emerald-500/25 text-emerald-200 line-through'
+                            : activeBoarding.objectives.captainDowned
+                              ? 'bg-amber-500/30 text-amber-200'
+                              : 'bg-rose-500/25 text-amber-200'
+                        }`}
+                      >
+                        👑 {activeBoarding.objectives.captainCaptured ? 'Đã bắt TT' : activeBoarding.objectives.captainDowned ? 'TT gục (Bắt!)' : 'Thuyền trưởng'}
+                      </span>
+                    </>
                   )}
                   {hazards?.enemyIntelActive && (
                     <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 text-cyan-200">
@@ -671,9 +783,9 @@ export const GameHud = memo(function GameHud({
                   )}
                 </div>
 
-                {/* Tactical Strip: Squad Roles + Mines/Smoke + Active Weather */}
+                {/* Tactical Strip: Squad Roles + Mines/Smoke + Active Weather (collapsible on mobile) */}
                 {!selfIsDead && !enemySurrendered && (
-                  <div className="pointer-events-auto flex max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/88 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg backdrop-blur-md">
+                  <div className={`pointer-events-auto ${mobileTacticalOpen ? 'flex' : 'hidden'} max-w-[96vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/88 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg backdrop-blur-md sm:flex`}>
                     {onDeployTactical && (
                       <>
                         <button
@@ -757,9 +869,9 @@ export const GameHud = memo(function GameHud({
               </>
             )}
 
-            {/* Prisoner Brig Ransom Strip (visible whenever prisoners are held on K-8) */}
+            {/* Prisoner Brig Ransom Strip (collapsible on mobile) */}
             {prisoners.length > 0 && onRansomPrisoner && !enemySurrendered && (
-              <div className="pointer-events-auto flex max-w-[95vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2.5 py-1 text-[10px] font-semibold text-violet-100 shadow-lg">
+              <div className={`pointer-events-auto ${mobilePrisonersOpen ? 'flex' : 'hidden'} max-w-[95vw] flex-wrap items-center justify-center gap-1.5 rounded-lg border border-violet-400/60 bg-violet-950/90 px-2.5 py-1 text-[10px] font-semibold text-violet-100 shadow-lg sm:flex`}>
                 <span className="font-bold text-violet-200">Phòng Giam ({prisoners.length} tù binh):</span>
                 {prisoners.slice(0, 2).map((pr) => (
                   <span key={pr.id} className="flex items-center gap-1 rounded bg-slate-950/60 px-1.5 py-0.5">
@@ -891,6 +1003,7 @@ export const GameHud = memo(function GameHud({
               </div>
             )}
 
+            <div className={`${mobileStatusOpen ? 'flex' : 'hidden'} w-full flex-col items-center gap-1 sm:flex sm:w-auto`}>
             {repairRound && (
               <RepairAlertBoard
                 round={repairRound}
@@ -1047,22 +1160,33 @@ export const GameHud = memo(function GameHud({
             )}
 
             {hazards?.resources && (
-              <div
-                data-testid="resource-strip"
-                className="hud-surface pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-lg border border-slate-600/45 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg font-mono-num"
-                title="Kho tự cung tự cấp toàn tàu (bắt đầu từ 0, sản xuất & tiêu thụ theo chuỗi nghề)"
-              >
-                <span className="text-orange-300">Quặng {hazards.resources.rawOre}</span>
-                <span className="text-cyan-300">TT {hazards.resources.crystals}</span>
-                <span className="text-amber-300">Dầu {hazards.resources.engineOil}</span>
-                <span className="text-sky-300">Hàng {hazards.resources.supplyCrates}</span>
-                <span className="text-teal-300">LK {hazards.resources.spareParts ?? 0}</span>
-                <span className="text-lime-300">Lương {hazards.resources.rations}</span>
-                <span className="text-yellow-300">Suất {hazards.resources.cookedMeals ?? 0}</span>
-                <span className="text-rose-300">Y tế {hazards.resources.medkits}</span>
-                <span className="text-slate-100">Đạn {hazards.ammoCount}</span>
-              </div>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMobileResourcesOpen((v) => !v)}
+                  className="hud-surface pointer-events-auto flex items-center gap-1 rounded-lg border border-slate-600/50 px-2 py-0.5 text-[10px] font-bold text-slate-200 sm:hidden"
+                >
+                  <span>Kho tàu</span>
+                  {mobileResourcesOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                </button>
+                <div
+                  data-testid="resource-strip"
+                  className={`hud-surface pointer-events-auto ${mobileResourcesOpen ? 'flex' : 'hidden'} flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-lg border border-slate-600/45 px-2.5 py-1 text-[10px] font-semibold text-slate-200 shadow-lg font-mono-num sm:flex`}
+                  title="Kho tự cung tự cấp toàn tàu (bắt đầu từ 0, sản xuất & tiêu thụ theo chuỗi nghề)"
+                >
+                  <span className="text-orange-300">Quặng {hazards.resources.rawOre}</span>
+                  <span className="text-cyan-300">TT {hazards.resources.crystals}</span>
+                  <span className="text-amber-300">Dầu {hazards.resources.engineOil}</span>
+                  <span className="text-sky-300">Hàng {hazards.resources.supplyCrates}</span>
+                  <span className="text-teal-300">LK {hazards.resources.spareParts ?? 0}</span>
+                  <span className="text-lime-300">Lương {hazards.resources.rations}</span>
+                  <span className="text-yellow-300">Suất {hazards.resources.cookedMeals ?? 0}</span>
+                  <span className="text-rose-300">Y tế {hazards.resources.medkits}</span>
+                  <span className="text-slate-100">Đạn {hazards.ammoCount}</span>
+                </div>
+              </>
             )}
+            </div>
 
             {zombiePrepActive && (
               <div
@@ -1141,6 +1265,24 @@ export const GameHud = memo(function GameHud({
               <span>{selfCredits}</span>
             </div>
 
+            <button
+              type="button"
+              data-testid="toggle-mobile-menu-btn"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-expanded={mobileMenuOpen}
+              aria-label={mobileMenuOpen ? 'Thu gọn menu tiện ích' : 'Mở thêm nút tiện ích'}
+              className={`hud-surface relative flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-bold transition-colors sm:hidden ${
+                mobileMenuOpen ? 'border-sky-400/80 text-sky-200' : 'text-slate-200'
+              }`}
+            >
+              <span>Menu</span>
+              {mobileMenuOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              {!mobileMenuOpen && (hasVoyageAlert || dueCheckupPatients.length > 0) && (
+                <span className="absolute top-1 right-1 h-2 w-2 rounded-full bg-amber-400 animate-pulse" />
+              )}
+            </button>
+
+            <div className={`${mobileMenuOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-1 sm:contents`}>
             {onOpenJobHall && (
               <button
                 type="button"
@@ -1292,6 +1434,22 @@ export const GameHud = memo(function GameHud({
               </button>
             )}
 
+            {onSetPerfMode && (
+              <button
+                type="button"
+                onClick={() => onSetPerfMode(perfMode === 'eco' ? 'normal' : 'eco')}
+                title="Bật chế độ Tiết kiệm để giảm số AI và chống lag"
+                className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors sm:h-10 ${
+                  perfMode === 'eco'
+                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-200'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <span>{perfMode === 'eco' ? '🍃 Eco' : '⚡ Chuẩn'}</span>
+              </button>
+            )}
+            </div>
+
             {onOpenInventory && (
               <button
                 type="button"
@@ -1305,21 +1463,6 @@ export const GameHud = memo(function GameHud({
                   {inventory.length}/{INVENTORY_MAX_SLOTS}
                 </span>
                 <span className="hidden text-[10px] text-slate-400 sm:inline">[I]</span>
-              </button>
-            )}
-
-            {onSetPerfMode && (
-              <button
-                type="button"
-                onClick={() => onSetPerfMode(perfMode === 'eco' ? 'normal' : 'eco')}
-                title="Bật chế độ Tiết kiệm để giảm số AI và chống lag"
-                className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors sm:h-10 ${
-                  perfMode === 'eco'
-                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-200'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <span>{perfMode === 'eco' ? '🍃 Eco' : '⚡ Chuẩn'}</span>
               </button>
             )}
 
@@ -1849,22 +1992,32 @@ export const GameHud = memo(function GameHud({
           <div className="hidden w-12 sm:block" />
         )}
 
-        {/* Mobile compact vitals chip stacked cleanly ABOVE action buttons (never overlaps joystick) */}
+        {/* Mobile collapsible compact vitals chip stacked cleanly ABOVE action buttons */}
         {!hudHidden && selfVitals && (
-          <div
+          <button
+            type="button"
             data-testid="vitals-strip-mobile"
-            className="pointer-events-none mx-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-lg border border-slate-600/50 bg-[#0b1322]/90 px-2 py-0.5 text-[10px] font-bold text-slate-200 shadow sm:hidden"
+            onClick={() => setMobileVitalsOpen((v) => !v)}
+            aria-expanded={mobileVitalsOpen}
+            className="pointer-events-auto mx-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-lg border border-slate-600/50 bg-[#0b1322]/90 px-2.5 py-1 text-[10px] font-bold text-slate-200 shadow sm:hidden"
           >
             <span className="font-mono-num text-rose-300">❤{Math.round(selfVitals.hp)}</span>
             <span className="font-mono-num text-amber-300">🍚{Math.round(selfVitals.hunger)}</span>
             <span className="font-mono-num text-sky-300">⚡{Math.round(selfVitals.stamina)}</span>
-            <span className="font-mono-num text-fuchsia-300">☺{Math.round(moraleVal)}</span>
-            <span className={`font-mono-num ${bladderVal <= BLADDER_URGENT_THRESHOLD ? 'text-rose-300 animate-pulse' : 'text-cyan-300'}`}>
-              🚻{Math.round(bladderVal)}
+            {mobileVitalsOpen && (
+              <>
+                <span className="font-mono-num text-fuchsia-300">☺{Math.round(moraleVal)}</span>
+                <span className={`font-mono-num ${bladderVal <= BLADDER_URGENT_THRESHOLD ? 'text-rose-300 animate-pulse' : 'text-cyan-300'}`}>
+                  🚻{Math.round(bladderVal)}
+                </span>
+                <span className="font-mono-num text-emerald-300">O₂{Math.round(hazards?.oxygenLevel ?? 0)}%</span>
+                <span className="font-mono-num text-lime-300">☣{selfVitals.antivirusCharges}</span>
+              </>
+            )}
+            <span className="text-sky-300">
+              {mobileVitalsOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
             </span>
-            <span className="font-mono-num text-emerald-300">O₂{Math.round(hazards?.oxygenLevel ?? 0)}%</span>
-            <span className="font-mono-num text-lime-300">☣{selfVitals.antivirusCharges}</span>
-          </div>
+          </button>
         )}
 
         {/* Interactive Repair [E], Mission [F], Spray [G], Report [R], and Impostor [Q/C/X] prompts */}

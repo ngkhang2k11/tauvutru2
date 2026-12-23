@@ -15,22 +15,22 @@ import type {
   SocialState,
 } from './types';
 
-export const KILL_RANGE = 115;
-export const KILL_COOLDOWN_SEC = 18;
+export const KILL_RANGE = 110;
+export const KILL_COOLDOWN_SEC = 28;
 export const REPORT_RANGE = 115;
-export const DOOR_COOLDOWN_SEC = 20;
-export const DOOR_AUTO_OPEN_SEC = 12;
-export const EMERGENCY_DURATION_SEC = 60;
-export const EMERGENCY_COOLDOWN_SEC = 90;
+export const DOOR_COOLDOWN_SEC = 32;
+export const DOOR_AUTO_OPEN_SEC = 8;
+export const EMERGENCY_DURATION_SEC = 75;
+export const EMERGENCY_COOLDOWN_SEC = 130;
 export const MEETING_DURATION_SEC = 35;
 export const EJECTION_DISPLAY_MS = 5000;
 /** After 5 minutes from match start, no new AI bots or human players join until match ends. */
 export const ROSTER_LOCK_DURATION_MS = 5 * 60 * 1000;
 
 /** Initial cooldown before impostors can make their very first kill. */
-export const INITIAL_KILL_COOLDOWN_SEC = 12;
+export const INITIAL_KILL_COOLDOWN_SEC = 22;
 /** Initial cooldown before impostors can trigger their first emergency sabotage. */
-export const INITIAL_EMERGENCY_COOLDOWN_SEC = 15;
+export const INITIAL_EMERGENCY_COOLDOWN_SEC = 30;
 
 /**
  * Picks 1 or 2 impostors per room depending on player count.

@@ -9,7 +9,9 @@ import {
 } from './physics';
 import { getRoomById } from './shipLayout';
 import {
+  awardRankPoints,
   buildBattleReport,
+  bumpCounterRaidThreat,
   getRankForPoints,
   recordBattleContribution,
 } from './crewProgress';
@@ -19,12 +21,14 @@ import {
   MINE_BLAST_RADIUS,
   MINE_DAMAGE_HP,
   MINE_TRIGGER_RADIUS,
+  addPrisonerToBrig,
   canEnemyShipSurrender,
   findBestCoverSpot,
   getWeaponStatsFromUpgrades,
   initializeBossFeatures,
   isEnemyRoomLockedByBlastDoor,
   isLineObscuredBySmoke,
+  isNearBrigZone,
   isPointInsideCover,
   spawnRandomBoardingWeather,
 } from './tacticalBoarding';
@@ -318,6 +322,84 @@ export function createEnemyShipCrew(desiredCount = 10): EnemyCrewUnit[] {
   return crew;
 }
 
+export const SURPRISE_AMBUSH_SHIP_NAMES = [
+  'Tàu Đột Kích Hắc Ưng',
+  'Chiến Hạm Phục Kích Xích Quỷ',
+  'Bóng Ma Cướp Biển V-7',
+  'Khu Trục Hạm Hỏa Lang',
+  'Tàu Sát Thủ Đỏ K-9',
+] as const;
+
+const HOSTAGE_NAMES = [
+  'Kỹ sư Minh',
+  'Bác sĩ Lan',
+  'Hoa tiêu Khôi',
+  'Nhà khoa học An',
+  'Thợ máy Bình',
+];
+
+const K8_RAID_CRITICAL_ROOMS: RoomId[] = ['electrical', 'main_engine', 'helm', 'shields'];
+
+/** Fair delay before an enemy ship spontaneously ambushes K-8 (shorter when threat is high). */
+export function getNextSurpriseAmbushDelayMs(
+  counterRaidThreat = 0,
+  isFirst = false,
+  rng: () => number = Math.random
+): number {
+  const threatReduction = Math.min(55_000, Math.max(0, counterRaidThreat) * 550);
+  if (isFirst) {
+    return Math.round(90_000 + rng() * 35_000 - threatReduction * 0.35);
+  }
+  return Math.max(75_000, Math.round(145_000 + rng() * 55_000 - threatReduction));
+}
+
+export function createBoardingObjectives(
+  hazards: ShipHazardState,
+  isCounterRaid: boolean,
+  isBoss: boolean,
+  rng: () => number = Math.random
+): NonNullable<BoardingState['objectives']> {
+  const mainEngine = getRoomById('main_engine');
+  const hostageRooms: RoomId[] = ['cargo_bay', 'medbay', 'armory'];
+  const hRoomId = hostageRooms[Math.floor(rng() * hostageRooms.length)] ?? 'cargo_bay';
+  const hRoom = getRoomById(hRoomId);
+  const hostageName = HOSTAGE_NAMES[Math.floor(rng() * HOSTAGE_NAMES.length)] ?? 'Con tin K-8';
+
+  const hasPrisoners = (hazards.prisoners?.length ?? 0) > 0;
+  const k8RaidTarget: 'brig' | RoomId | null = isCounterRaid
+    ? hasPrisoners
+      ? 'brig'
+      : K8_RAID_CRITICAL_ROOMS[Math.floor(rng() * K8_RAID_CRITICAL_ROOMS.length)] ?? 'electrical'
+    : null;
+
+  return {
+    coreSabotage: {
+      roomId: 'main_engine',
+      x: mainEngine?.waypointX ?? S(560),
+      y: mainEngine?.waypointY ?? S(1420),
+      progressSec: 0,
+      durationSec: isBoss ? 6 : 5,
+      completed: false,
+      rewardCredits: isBoss ? 150 : 90,
+    },
+    hostageRescue: {
+      name: hostageName,
+      roomId: hRoomId,
+      x: (hRoom?.waypointX ?? S(2740)) + 48,
+      y: (hRoom?.waypointY ?? S(2450)) - 20,
+      progressSec: 0,
+      durationSec: 4,
+      rescued: false,
+      rewardCredits: isBoss ? 120 : 80,
+    },
+    captainDowned: false,
+    captainCaptured: false,
+    k8RaidTarget,
+    k8RaidProgressSec: 0,
+    k8RaidDurationSec: hasPrisoners ? 7 : 8,
+  };
+}
+
 export function dockEnemyShip(
   hazards: ShipHazardState,
   players: Iterable<PlayerState>,
@@ -325,13 +407,20 @@ export function dockEnemyShip(
   shipName = 'Chiến hạm Xích Quỷ',
   maxHullHp = 100,
   isBoss = false,
-  isCounterRaid = false
+  isCounterRaid = false,
+  isSurpriseAmbush = false
 ): { boarding: BoardingState; stayBehindIds: string[]; boarderIds: string[]; promotedDoctorId?: string } {
   const { stayBehindIds, boarderIds, promotedDoctorId } = assignFriendlyBoardingSquad(players);
   const crewCount = isBoss ? 12 : isCounterRaid ? 7 : Math.max(8, Math.min(12, boarderIds.length + 5));
   const crew = createEnemyShipCrew(crewCount);
+  if (crew.length > 0 && !crew.some((c) => c.isCommander)) {
+    const captain = crew[crew.length - 1];
+    captain.isCommander = true;
+    captain.name = isBoss ? 'Đại Đô Đốc Địch' : 'Thuyền Trưởng Địch';
+    captain.colorId = 'crimson';
+  }
   if (isCounterRaid) {
-    // Counter-raid rescue squad pushes directly onto K-8 heading toward West Wing Brig!
+    // Counter-raid / surprise ambush squad pushes directly onto K-8!
     crew.forEach((en, idx) => {
       if (idx < 4) {
         en.role = 'counter_boarder';
@@ -357,7 +446,7 @@ export function dockEnemyShip(
   };
   const boarding: BoardingState = {
     active: true,
-    airlockOpen: isCounterRaid, // Counter-raid breaches the airlock open!
+    airlockOpen: isCounterRaid, // Counter-raid / surprise ambush breaches the airlock open!
     phase: isCounterRaid ? 'engaged' : 'prep',
     startedAt: now,
     enemyShip,
@@ -376,6 +465,8 @@ export function dockEnemyShip(
     reloadingUntil: {},
     isBossBattle: isBoss,
     isCounterRaid,
+    isSurpriseAmbush,
+    objectives: createBoardingObjectives(hazards, isCounterRaid, isBoss),
     battleStats: {},
     lastBattleReport: hazards.boarding?.lastBattleReport ?? null,
   };
@@ -760,12 +851,15 @@ export interface BoardingTickEvents {
   movedPlayers: PlayerState[];
   downedPlayers: PlayerState[];
   damagedPlayers: PlayerState[];
+  prisonerBotUpdates?: PlayerState[];
+  bonusCredits?: number;
+  bonusMorale?: number;
   events: string[];
 }
 
 /**
  * Ticks BOTH ships' boarding AI, enemy medbay carrying/reviving, enemy engineer fault repairs,
- * counter-boarding across the open airlock, friendly boarding squad actions, and live 5-HP projectiles!
+ * counter-boarding across the open airlock, friendly boarding squad actions, AI prisoner capture, objectives, and live 10-HP projectiles!
  */
 export function tickBoardingSimulation(
   hazards: ShipHazardState,
@@ -779,6 +873,9 @@ export function tickBoardingSimulation(
     movedPlayers: [],
     downedPlayers: [],
     damagedPlayers: [],
+    prisonerBotUpdates: [],
+    bonusCredits: 0,
+    bonusMorale: 0,
     events: [],
   };
   const boarding = hazards.boarding;
@@ -1043,6 +1140,24 @@ export function tickBoardingSimulation(
       continue;
     }
 
+    // Surprise ambush / counter-raid objective push on K-8 (toward Brig or critical room when unblocked!)
+    if (
+      boarding.isCounterRaid &&
+      en.role === 'counter_boarder' &&
+      en.shipId === 'k8' &&
+      boarding.objectives?.k8RaidTarget &&
+      (!bestVisibleAlly || bestVisibleDist > 260)
+    ) {
+      const targetKey = boarding.objectives.k8RaidTarget;
+      const targetRoom = targetKey === 'brig' ? null : getRoomById(targetKey);
+      const tx = targetKey === 'brig' ? K8_BRIG_ZONE.centerX : (targetRoom?.waypointX ?? K8_BRIG_ZONE.centerX);
+      const ty = targetKey === 'brig' ? K8_BRIG_ZONE.centerY : (targetRoom?.waypointY ?? K8_BRIG_ZONE.centerY);
+      if (Math.hypot(tx - en.x, ty - en.y) > 70) {
+        stepUnitToward(en, tx, ty, enemySpeed * 1.05, dtSec, now);
+        continue;
+      }
+    }
+
     // Dodge incoming ally fire immediately when moving carefully in combat!
     const dodge = computeProjectileDodgeVector(boarding.projectiles, en.shipId, 'ally', en.x, en.y);
     if (dodge) {
@@ -1153,11 +1268,62 @@ export function tickBoardingSimulation(
   // Assign up to 2 nearest living friendly bots on 'enemy' ship to IMMEDIATELY rescue every downed teammate!
   for (const down of downedOnEnemy) {
     const rescuers = allAllies
-      .filter((b) => b.isBot && !b.isDowned && b.shipId === 'enemy' && !friendlyRescueClaim.has(b.id))
+      .filter((b) => b.isBot && !b.isDowned && b.shipId === 'enemy' && !b.carryingEnemyId && !friendlyRescueClaim.has(b.id))
       .sort((a, b) => Math.hypot(a.x - down.x, a.y - down.y) - Math.hypot(b.x - down.x, b.y - down.y))
       .slice(0, 2);
     for (const r of rescuers) {
       friendlyRescueClaim.set(r.id, down.id);
+    }
+  }
+
+  // Assign up to 2 living bots (not rescuing allies, not caretaker, healthy) to capture uncaptured downed enemies as prisoners!
+  const livingEnemyCount = enemyShip.crew.filter((e) => !e.isDowned && !e.inBrig).length;
+  const uncapturedDownedEnemies = enemyShip.crew.filter(
+    (e) => e.isDowned && !e.inBrig && !e.capturedByPlayerId
+  );
+  const prisonerCaptureClaim = new Map<string, string>(); // botId -> enemyId
+  const claimedPrisonerIds = new Set<string>();
+  let activeBotCarriers = 0;
+  for (const al of allAllies) {
+    if (al.isBot && !al.isDowned && al.carryingEnemyId) {
+      activeBotCarriers++;
+      claimedPrisonerIds.add(al.carryingEnemyId);
+    }
+  }
+  const maxBotPrisonerCarriers = enemyShip.surrendered || livingEnemyCount <= 2 ? 2 : 1;
+  if (uncapturedDownedEnemies.length > 0 && activeBotCarriers < maxBotPrisonerCarriers) {
+    const slots = maxBotPrisonerCarriers - activeBotCarriers;
+    const candidateBots = allAllies.filter(
+      (b) =>
+        b.isBot &&
+        !b.isDowned &&
+        !b.carryingEnemyId &&
+        !friendlyRescueClaim.has(b.id) &&
+        !carryingAllyOnK8Ids.has(b.id) &&
+        !busyRescueBotIds?.has(b.id) &&
+        b.squadRole !== 'caretaker' &&
+        getUnitHp5(b) >= 5
+    );
+    let assigned = 0;
+    for (const downEn of uncapturedDownedEnemies) {
+      if (assigned >= slots) break;
+      if (claimedPrisonerIds.has(downEn.id)) continue;
+      // Only send a bot when on the same ship and either battle is calm or the enemy is very close
+      const sameShipBots = candidateBots
+        .filter((b) => (b.shipId ?? 'k8') === downEn.shipId && !prisonerCaptureClaim.has(b.id))
+        .sort((a, b) => Math.hypot(a.x - downEn.x, a.y - downEn.y) - Math.hypot(b.x - downEn.x, b.y - downEn.y));
+      const picker = sameShipBots[0];
+      if (!picker) continue;
+      const dist = Math.hypot(picker.x - downEn.x, picker.y - downEn.y);
+      const safeToCapture =
+        enemyShip.surrendered ||
+        livingEnemyCount <= 2 ||
+        downEn.shipId === 'k8' ||
+        dist <= 260;
+      if (!safeToCapture) continue;
+      prisonerCaptureClaim.set(picker.id, downEn.id);
+      claimedPrisonerIds.add(downEn.id);
+      assigned++;
     }
   }
 
@@ -1320,6 +1486,123 @@ export function tickBoardingSimulation(
         downed.isMoving = false;
         downed.roomId = getRoomAtPoint(drag.x, drag.y);
         result.movedPlayers.push(bot, downed);
+        continue;
+      }
+    }
+
+    // AI PRISONER ESCORT & CAPTURE: carry downed enemy back across airlock to K-8 West Wing Brig and lock them up!
+    if (bot.carryingEnemyId) {
+      const prisoner = enemyShip.crew.find(
+        (e) => e.id === bot.carryingEnemyId && e.isDowned && !e.inBrig
+      );
+      if (!prisoner) {
+        bot.carryingEnemyId = null;
+        result.prisonerBotUpdates?.push(bot);
+      } else {
+        if (shipId === 'enemy') {
+          const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+          if (dAir <= 115 && !boarding.airlockOpen) {
+            boarding.airlockOpen = true;
+            result.events.push(`🚪 AI ${bot.name} tự mở cửa cầu để áp giải tù binh ${prisoner.name} về Tàu K-8!`);
+          }
+          if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+            const botLand = clampToWalkable(
+              SHIP_AIRLOCK.portalX + ((myIdx % 3) - 1) * 20,
+              SHIP_AIRLOCK.portalY + 12,
+              SHIP_AIRLOCK.portalX,
+              SHIP_AIRLOCK.portalY
+            );
+            bot.shipId = 'k8';
+            bot.x = botLand.x;
+            bot.y = botLand.y;
+            bot.roomId = getRoomAtPoint(bot.x, bot.y);
+            prisoner.shipId = 'k8';
+            prisoner.x = botLand.x;
+            prisoner.y = botLand.y + 18;
+            prisoner.roomId = getRoomAtPoint(prisoner.x, prisoner.y);
+            result.movedPlayers.push(bot);
+            result.events.push(`⛓ AI ${bot.name} đã áp giải tù binh ${prisoner.name} về Tàu K-8 — đang đưa vào Phòng Giam Cánh Tây!`);
+            continue;
+          }
+          const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
+          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+          stepUnitToward(
+            fake,
+            onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+            onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+            152,
+            dtSec,
+            now,
+            onBridgeApproach
+          );
+          bot.x = fake.x;
+          bot.y = fake.y;
+          bot.vx = fake.vx;
+          bot.vy = fake.vy;
+          bot.facing = fake.facing;
+          bot.isMoving = fake.isMoving;
+          bot.roomId = fake.roomId;
+          result.movedPlayers.push(bot);
+          continue;
+        }
+        // On K-8: walk straight to West Wing Brig and lock the prisoner automatically!
+        if (isNearBrigZone(bot.x, bot.y, 'k8')) {
+          prisoner.inBrig = true;
+          prisoner.capturedByPlayerId = null;
+          bot.carryingEnemyId = null;
+          const pris = addPrisonerToBrig(hazards, prisoner, enemyShip.name, now);
+          bumpCounterRaidThreat(hazards, prisoner.isCommander ? 45 : 30);
+          if (prisoner.isCommander) {
+            awardRankPoints(bot, 50);
+            result.bonusCredits = (result.bonusCredits ?? 0) + 120;
+            result.bonusMorale = (result.bonusMorale ?? 0) + 20;
+            if (boarding.objectives) boarding.objectives.captainCaptured = true;
+            result.events.push(`👑 AI ${bot.name} ĐÃ BẮT SỐNG ${pris.name} vào Phòng Giam! (+120🪙 & +20 Tinh thần!)`);
+          } else {
+            awardRankPoints(bot, 28);
+            result.events.push(`🔒 AI ${bot.name} đã nhốt tù binh ${pris.name} vào Phòng Giam Cánh Tây!`);
+          }
+          result.prisonerBotUpdates?.push(bot);
+          continue;
+        }
+        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+        stepUnitToward(fake, K8_BRIG_ZONE.centerX, K8_BRIG_ZONE.centerY, 152, dtSec, now);
+        bot.x = fake.x;
+        bot.y = fake.y;
+        bot.vx = fake.vx;
+        bot.vy = fake.vy;
+        bot.facing = fake.facing;
+        bot.isMoving = fake.isMoving;
+        bot.roomId = fake.roomId;
+        result.movedPlayers.push(bot);
+        continue;
+      }
+    }
+
+    const captureEnemyId = prisonerCaptureClaim.get(bot.id);
+    if (captureEnemyId && !bot.carryingEnemyId) {
+      const targetEn = enemyShip.crew.find(
+        (e) => e.id === captureEnemyId && e.isDowned && !e.inBrig && !e.capturedByPlayerId && e.shipId === shipId
+      );
+      if (targetEn) {
+        const dEn = Math.hypot(targetEn.x - bot.x, targetEn.y - bot.y);
+        if (dEn <= ENEMY_CARRY_RANGE) {
+          targetEn.capturedByPlayerId = bot.id;
+          bot.carryingEnemyId = targetEn.id;
+          result.prisonerBotUpdates?.push(bot);
+          result.events.push(`⛓ AI ${bot.name} đã bắt sống tù binh ${targetEn.name} — đang khiêng về Phòng Giam Cánh Tây!`);
+          continue;
+        }
+        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+        stepUnitToward(fake, targetEn.x, targetEn.y, 186, dtSec, now);
+        bot.x = fake.x;
+        bot.y = fake.y;
+        bot.vx = fake.vx;
+        bot.vy = fake.vy;
+        bot.facing = fake.facing;
+        bot.isMoving = fake.isMoving;
+        bot.roomId = fake.roomId;
+        result.movedPlayers.push(bot);
         continue;
       }
     }
@@ -1754,7 +2037,15 @@ export function tickBoardingSimulation(
               en.carrierIds = [];
               en.treatProgress = 0;
               boarding.enemiesDownedCount += 1;
-              result.events.push(`⚔ Hạ gục ${en.name} (0/${en.maxHp5} HP)! Có thể khiêng về Phòng Giam Cánh Tây!`);
+              if (en.isCommander && boarding.objectives && !boarding.objectives.captainDowned) {
+                boarding.objectives.captainDowned = true;
+                result.bonusCredits = (result.bonusCredits ?? 0) + 45;
+                result.bonusMorale = (result.bonusMorale ?? 0) + 12;
+                if (shooter) awardRankPoints(shooter, 45);
+                result.events.push(`👑 HẠ GỤC ${en.name}! (+45🪙) Bắt sống về Phòng Giam để nhận thưởng lớn (+120🪙)!`);
+              } else {
+                result.events.push(`⚔ Hạ gục ${en.name} (0/${en.maxHp5} HP)! Có thể khiêng về Phòng Giam Cánh Tây!`);
+              }
             }
             break;
           }
@@ -1817,6 +2108,117 @@ export function tickBoardingSimulation(
       enemyShip.surrendered = true;
       boarding.phase = 'surrendered';
       result.events.push(`🏳 ${enemyShip.name} ĐẦU HÀNG! Chọn Tháo rã lấy tài nguyên hiếm hoặc Thu giữ làm tàu hộ tống!`);
+    }
+  }
+
+  // 4.5 Exciting Boarding Objectives: Enemy Reactor Core Sabotage, Hostage Rescue & K-8 Surprise Raid goal!
+  if (boarding.objectives && !enemyShip.surrendered) {
+    const obj = boarding.objectives;
+    // (a) Enemy Reactor Core Sabotage (hold inside enemy main_engine for 5s)
+    if (!obj.coreSabotage.completed) {
+      const allyNearCore = allAllies.some(
+        (a) =>
+          !a.isDowned &&
+          a.shipId === 'enemy' &&
+          Math.hypot(a.x - obj.coreSabotage.x, a.y - obj.coreSabotage.y) <= 135
+      );
+      if (allyNearCore) {
+        obj.coreSabotage.progressSec = Math.min(
+          obj.coreSabotage.durationSec,
+          obj.coreSabotage.progressSec + dtSec
+        );
+        if (obj.coreSabotage.progressSec >= obj.coreSabotage.durationSec) {
+          obj.coreSabotage.completed = true;
+          const hullDmg = Math.round(enemyShip.maxHullHp * 0.55);
+          enemyShip.hullHp = Math.max(0, enemyShip.hullHp - hullDmg);
+          if (!enemyShip.sabotagedRooms.includes('main_engine')) {
+            enemyShip.sabotagedRooms.push('main_engine');
+          }
+          boarding.sabotageCount += 1;
+          hazards.resources.crystals = Math.min(99, hazards.resources.crystals + 2);
+          hazards.resources.engineOil = Math.min(99, hazards.resources.engineOil + 2);
+          result.bonusCredits = (result.bonusCredits ?? 0) + obj.coreSabotage.rewardCredits;
+          result.bonusMorale = (result.bonusMorale ?? 0) + 15;
+          result.events.push(
+            `💥 PHÁ HỦY LÕI PHẢN ỨNG ${enemyShip.name}! (-${hullDmg} Vỏ tàu, +${obj.coreSabotage.rewardCredits}🪙, +2 Tinh thể & Dầu máy!)`
+          );
+          if (canEnemyShipSurrender(boarding)) {
+            enemyShip.surrendered = true;
+            boarding.phase = 'surrendered';
+            result.events.push(`🏳 ${enemyShip.name} mất Lõi Phản Ứng và ĐẦU HÀNG!`);
+          }
+        }
+      } else if (obj.coreSabotage.progressSec > 0) {
+        obj.coreSabotage.progressSec = Math.max(0, obj.coreSabotage.progressSec - dtSec * 0.25);
+      }
+    }
+
+    // (b) Hostage Rescue inside enemy ship (hold near hostage for 4s)
+    if (!obj.hostageRescue.rescued) {
+      const allyNearHostage = allAllies.some(
+        (a) =>
+          !a.isDowned &&
+          a.shipId === 'enemy' &&
+          Math.hypot(a.x - obj.hostageRescue.x, a.y - obj.hostageRescue.y) <= 135
+      );
+      if (allyNearHostage) {
+        obj.hostageRescue.progressSec = Math.min(
+          obj.hostageRescue.durationSec,
+          obj.hostageRescue.progressSec + dtSec
+        );
+        if (obj.hostageRescue.progressSec >= obj.hostageRescue.durationSec) {
+          obj.hostageRescue.rescued = true;
+          hazards.resources.medkits = Math.min(99, hazards.resources.medkits + 2);
+          hazards.resources.rations = Math.min(99, hazards.resources.rations + 2);
+          result.bonusCredits = (result.bonusCredits ?? 0) + obj.hostageRescue.rewardCredits;
+          result.bonusMorale = (result.bonusMorale ?? 0) + 20;
+          result.events.push(
+            `🆘 GIẢI CỨU THÀNH CÔNG ${obj.hostageRescue.name}! (+${obj.hostageRescue.rewardCredits}🪙, +2 Y tế, +2 Lương thực, +20 Tinh thần!)`
+          );
+        }
+      } else if (obj.hostageRescue.progressSec > 0) {
+        obj.hostageRescue.progressSec = Math.max(0, obj.hostageRescue.progressSec - dtSec * 0.25);
+      }
+    }
+
+    // (c) Enemy counter-raid / surprise ambush objective on K-8!
+    if (boarding.isCounterRaid && obj.k8RaidTarget && !enemyShip.surrendered) {
+      const targetKey = obj.k8RaidTarget;
+      const targetRoom = targetKey === 'brig' ? null : getRoomById(targetKey);
+      const tx = targetKey === 'brig' ? K8_BRIG_ZONE.centerX : (targetRoom?.waypointX ?? K8_BRIG_ZONE.centerX);
+      const ty = targetKey === 'brig' ? K8_BRIG_ZONE.centerY : (targetRoom?.waypointY ?? K8_BRIG_ZONE.centerY);
+      const enemyNearTarget = enemyShip.crew.some(
+        (e) => !e.isDowned && !e.inBrig && e.shipId === 'k8' && Math.hypot(e.x - tx, e.y - ty) <= 135
+      );
+      const allyDefending = allAllies.some(
+        (a) => !a.isDowned && (a.shipId ?? 'k8') === 'k8' && Math.hypot(a.x - tx, a.y - ty) <= 145
+      );
+      const dur = obj.k8RaidDurationSec ?? 8;
+      if (enemyNearTarget && !allyDefending) {
+        obj.k8RaidProgressSec = Math.min(dur, (obj.k8RaidProgressSec ?? 0) + dtSec);
+        if (obj.k8RaidProgressSec >= dur) {
+          obj.k8RaidProgressSec = 0;
+          if (targetKey === 'brig' && hazards.prisoners && hazards.prisoners.length > 0) {
+            const freed = hazards.prisoners.pop()!;
+            result.events.push(`🚨 BÁO ĐỘNG! Địch đã phá Phòng Giam và giải cứu tù binh ${freed.name}!`);
+            if (hazards.prisoners.length === 0) {
+              obj.k8RaidTarget = 'electrical';
+            }
+          } else {
+            hazards.powerLevel = Math.max(15, (hazards.powerLevel ?? 100) - 22);
+            hazards.shieldHitsLeft = Math.max(0, hazards.shieldHitsLeft - 1);
+            hazards.oxygenLevel = Math.max(25, hazards.oxygenLevel - 10);
+            result.events.push(
+              `💥 Địch đã phá hoại ${targetRoom?.shortName ?? 'hệ thống'} trên Tàu K-8! (-22% Điện, -10% O₂, -1 Khiên!)`
+            );
+            const nextTargets: RoomId[] = ['electrical', 'main_engine', 'helm', 'shields'];
+            const idx = nextTargets.indexOf(targetKey as RoomId);
+            obj.k8RaidTarget = nextTargets[(idx + 1) % nextTargets.length];
+          }
+        }
+      } else if (!enemyNearTarget && (obj.k8RaidProgressSec ?? 0) > 0) {
+        obj.k8RaidProgressSec = Math.max(0, (obj.k8RaidProgressSec ?? 0) - dtSec * 0.4);
+      }
     }
   }
 

@@ -959,6 +959,38 @@ export interface EnemyShipState {
   surrendered?: boolean;
 }
 
+export interface BoardingObjectiveCore {
+  roomId: RoomId;
+  x: number;
+  y: number;
+  progressSec: number;
+  durationSec: number;
+  completed: boolean;
+  rewardCredits: number;
+}
+
+export interface BoardingObjectiveHostage {
+  name: string;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  progressSec: number;
+  durationSec: number;
+  rescued: boolean;
+  rewardCredits: number;
+}
+
+export interface BoardingObjectivesState {
+  coreSabotage: BoardingObjectiveCore;
+  hostageRescue: BoardingObjectiveHostage;
+  captainDowned?: boolean;
+  captainCaptured?: boolean;
+  /** Target room on K-8 that surprise-ambush enemies try to sabotage or breach */
+  k8RaidTarget?: 'brig' | RoomId | null;
+  k8RaidProgressSec?: number;
+  k8RaidDurationSec?: number;
+}
+
 export interface BoardingState {
   active: boolean;
   airlockOpen: boolean;
@@ -992,6 +1024,10 @@ export interface BoardingState {
   isBossBattle?: boolean;
   /** True while defending K-8 against an enemy prisoner-rescue counter-raid */
   isCounterRaid?: boolean;
+  /** True when the enemy ambushed K-8 spontaneously without player initiating boarding */
+  isSurpriseAmbush?: boolean;
+  /** Exciting in-ship objectives: Reactor Core sabotage, Hostage rescue, Captain bounty & K-8 raid goal */
+  objectives?: BoardingObjectivesState | null;
   /** Live per-unit battle telemetry for post-battle chart */
   battleStats?: Record<string, BoardingBattleEntry>;
   /** Summary of the most recently finished boarding battle */
@@ -1052,6 +1088,8 @@ export interface ShipDrone {
   roomId: RoomId | null;
   lastActionAt: number;
   statusLabel: string;
+  /** ID of the station, breach, or player currently reserved by this drone so drones don't pile onto the same room */
+  targetEntityId?: string;
 }
 
 export interface VoyageState {

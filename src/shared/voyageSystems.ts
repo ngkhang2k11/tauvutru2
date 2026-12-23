@@ -201,8 +201,8 @@ export const MAX_DRONES_TOTAL = 6;
 export const MAX_DRONE_LEVEL = 3;
 export const MORALE_MIN_BOOST = 80;
 export const MORALE_LOW_THRESHOLD = 35;
-export const CCTV_SABOTAGE_DURATION_MS = 25_000;
-export const CCTV_SABOTAGE_COOLDOWN_MS = 60_000;
+export const CCTV_SABOTAGE_DURATION_MS = 15_000;
+export const CCTV_SABOTAGE_COOLDOWN_MS = 95_000;
 
 export const FIRST_VOYAGE_EVENT_DELAY_MS = 45_000;
 export const NEXT_VOYAGE_EVENT_DELAY_MS = 80_000;
@@ -498,21 +498,76 @@ export function tickShipDrones(
   hazards: ShipHazardState,
   repairs: RepairRoundState | null,
   now: number,
-  dtSec: number
+  dtSec: number,
+  players?: Iterable<PlayerState>
 ): {
   repairedStationId?: string;
+  repairedStationIds?: string[];
   weldedBreachId?: string;
+  weldedBreachIds?: string[];
   collectedOre?: number;
   scoutAlert?: { roomId: RoomId; label: string };
-  medicHealTick?: { amount: number; x: number; y: number };
+  medicHealTick?: { amount: number; x: number; y: number; playerId?: string };
+  medicHealTicks?: Array<{ amount: number; x: number; y: number; playerId?: string }>;
 } {
+  const repairedStationIds: string[] = [];
+  const weldedBreachIds: string[] = [];
+  const medicHealTicks: Array<{ amount: number; x: number; y: number; playerId?: string }> = [];
   const out: {
     repairedStationId?: string;
+    repairedStationIds?: string[];
     weldedBreachId?: string;
+    weldedBreachIds?: string[];
     collectedOre?: number;
     scoutAlert?: { roomId: RoomId; label: string };
-    medicHealTick?: { amount: number; x: number; y: number };
+    medicHealTick?: { amount: number; x: number; y: number; playerId?: string };
+    medicHealTicks?: Array<{ amount: number; x: number; y: number; playerId?: string }>;
   } = {};
+
+  const breaches = hazards.hullBreaches ?? [];
+  const activeTasks = repairs?.status === 'active' ? repairs.tasks.filter((t) => !t.fixed) : [];
+  const criticalRooms = new Set<RoomId>(['electrical', 'main_engine', 'zen_oxygen', 'shields', 'helm']);
+
+  // Track claimed targets so drones NEVER waste time/effort piling into the same room!
+  const claimedBreachIds = new Set<string>();
+  const claimedStationIds = new Set<string>();
+  const claimedRepairRooms = new Set<RoomId>();
+  const claimedScoutRooms = new Set<RoomId>();
+  const claimedCollectorRooms = new Set<RoomId>();
+  const claimedMedicTargets = new Set<string>();
+  const claimedMedicRooms = new Set<RoomId>();
+
+  const validBreachIds = new Set(breaches.map((b) => b.id));
+  const validStationIds = new Set(activeTasks.map((t) => t.stationId));
+
+  // First pass: preserve valid existing reservations so drones don't flip-flop between rooms
+  for (const d of voyage.drones) {
+    if (d.kind === 'repair' && d.targetEntityId) {
+      if (validBreachIds.has(d.targetEntityId) && !claimedBreachIds.has(d.targetEntityId)) {
+        const b = breaches.find((x) => x.id === d.targetEntityId)!;
+        claimedBreachIds.add(b.id);
+        claimedRepairRooms.add(b.roomId);
+      } else if (validStationIds.has(d.targetEntityId) && !claimedStationIds.has(d.targetEntityId)) {
+        const t = activeTasks.find((x) => x.stationId === d.targetEntityId)!;
+        if (!claimedRepairRooms.has(t.roomId)) {
+          claimedStationIds.add(t.stationId);
+          claimedRepairRooms.add(t.roomId);
+        } else {
+          d.targetEntityId = undefined;
+        }
+      } else {
+        d.targetEntityId = undefined;
+      }
+    }
+  }
+
+  const injuredPlayers: PlayerState[] = [];
+  if (players) {
+    for (const p of players) {
+      if (p.isDead || p.isDowned || (p.shipId ?? 'k8') !== 'k8') continue;
+      if ((p.vitals?.hp ?? 100) < 95) injuredPlayers.push(p);
+    }
+  }
 
   for (let i = 0; i < voyage.drones.length; i++) {
     const d = voyage.drones[i];
@@ -528,19 +583,61 @@ export function tickShipDrones(
 
     if (d.kind === 'repair') {
       const cd = Math.max(4500, 11000 - d.level * 2200);
-      const breach = hazards.hullBreaches?.[0];
-      const task = repairs?.status === 'active' ? repairs.tasks.find((t) => !t.fixed) : undefined;
-      if (breach) {
-        d.targetX = breach.x;
-        d.targetY = breach.y;
-        d.roomId = breach.roomId;
-        d.statusLabel = `Hàn nứt · ${getRoomById(breach.roomId)?.shortName ?? ''}`;
-        if (Math.hypot(breach.x - d.x, breach.y - d.y) < 36 && now - d.lastActionAt >= cd) {
-          d.lastActionAt = now;
-          out.weldedBreachId = breach.id;
+      let chosenBreach = d.targetEntityId ? breaches.find((b) => b.id === d.targetEntityId) : undefined;
+      let chosenTask = !chosenBreach && d.targetEntityId ? activeTasks.find((t) => t.stationId === d.targetEntityId) : undefined;
+
+      if (!chosenBreach && !chosenTask) {
+        // Pick closest unclaimed breach first (never duplicate if another drone already claimed it!)
+        const unclaimedBreaches = breaches
+          .filter((b) => !claimedBreachIds.has(b.id))
+          .sort((a, b) => Math.hypot(a.x - d.x, a.y - d.y) - Math.hypot(b.x - d.x, b.y - d.y));
+        if (unclaimedBreaches.length > 0) {
+          chosenBreach = unclaimedBreaches[0];
+          d.targetEntityId = chosenBreach.id;
+          claimedBreachIds.add(chosenBreach.id);
+          claimedRepairRooms.add(chosenBreach.roomId);
+        } else {
+          // Next pick highest-urgency unclaimed broken station in an unclaimed room
+          const unclaimedTasks = activeTasks
+            .filter((t) => !claimedStationIds.has(t.stationId) && !claimedRepairRooms.has(t.roomId))
+            .sort((a, b) => {
+              const aCrit = criticalRooms.has(a.roomId) ? -500 : 0;
+              const bCrit = criticalRooms.has(b.roomId) ? -500 : 0;
+              const rmA = getRoomById(a.roomId);
+              const rmB = getRoomById(b.roomId);
+              const dA = rmA ? Math.hypot(rmA.waypointX - d.x, rmA.waypointY - d.y) : 9999;
+              const dB = rmB ? Math.hypot(rmB.waypointX - d.x, rmB.waypointY - d.y) : 9999;
+              return (aCrit + dA * 0.4) - (bCrit + dB * 0.4);
+            });
+          if (unclaimedTasks.length > 0) {
+            chosenTask = unclaimedTasks[0];
+            d.targetEntityId = chosenTask.stationId;
+            claimedStationIds.add(chosenTask.stationId);
+            claimedRepairRooms.add(chosenTask.roomId);
+          } else {
+            // Fallback: pick another unclaimed station even in same room if different station
+            const altTask = activeTasks.find((t) => !claimedStationIds.has(t.stationId));
+            if (altTask) {
+              chosenTask = altTask;
+              d.targetEntityId = altTask.stationId;
+              claimedStationIds.add(altTask.stationId);
+            }
+          }
         }
-      } else if (task) {
-        const rm = getRoomById(task.roomId);
+      }
+
+      if (chosenBreach) {
+        d.targetX = chosenBreach.x;
+        d.targetY = chosenBreach.y;
+        d.roomId = chosenBreach.roomId;
+        d.statusLabel = `Hàn nứt · ${getRoomById(chosenBreach.roomId)?.shortName ?? ''}`;
+        if (Math.hypot(chosenBreach.x - d.x, chosenBreach.y - d.y) < 36 && now - d.lastActionAt >= cd) {
+          d.lastActionAt = now;
+          weldedBreachIds.push(chosenBreach.id);
+          d.targetEntityId = undefined;
+        }
+      } else if (chosenTask) {
+        const rm = getRoomById(chosenTask.roomId);
         if (rm) {
           d.targetX = rm.waypointX;
           d.targetY = rm.waypointY;
@@ -548,34 +645,50 @@ export function tickShipDrones(
           d.statusLabel = `Sửa · ${rm.shortName}`;
           if (Math.hypot(rm.waypointX - d.x, rm.waypointY - d.y) < 42 && now - d.lastActionAt >= cd) {
             d.lastActionAt = now;
-            out.repairedStationId = task.stationId;
+            repairedStationIds.push(chosenTask.stationId);
+            d.targetEntityId = undefined;
           }
         }
       } else {
+        d.targetEntityId = undefined;
         const bay = getRoomById('robotics_bay');
         if (bay) {
           d.targetX = bay.waypointX + (i % 3) * 38;
-          d.targetY = bay.waypointY;
+          d.targetY = bay.waypointY + Math.floor(i / 3) * 28;
           d.roomId = bay.id;
         }
-        d.statusLabel = 'Tuần trực';
+        d.statusLabel = 'Chờ việc (đã phân công)';
       }
     } else if (d.kind === 'collector') {
-      const room = getRoomById(i % 2 === 0 ? 'asteroid_collector' : 'cargo_bay') ?? ROOMS[0];
+      const collectorRooms: RoomId[] = ['asteroid_collector', 'cargo_bay', 'ore_refinery', 'supply_dock'];
+      const chosenRoomId =
+        collectorRooms.find((rid) => !claimedCollectorRooms.has(rid)) ??
+        collectorRooms[i % collectorRooms.length];
+      claimedCollectorRooms.add(chosenRoomId);
+      const room = getRoomById(chosenRoomId) ?? ROOMS[0];
       d.targetX = room.waypointX;
       d.targetY = room.waypointY;
       d.roomId = room.id;
       const cd = Math.max(9000, 20000 - d.level * 3800);
-      d.statusLabel = `Thu gom Lv.${d.level}`;
+      d.statusLabel = `Thu gom · ${room.shortName}`;
       if (now - d.lastActionAt >= cd) {
         d.lastActionAt = now;
         const ore = d.level >= 3 ? 2 : 1;
         out.collectedOre = (out.collectedOre ?? 0) + ore;
       }
-    } else {
-      // Scout drone patrols between key rooms & flags zombies
-      const patrolRooms: RoomId[] = ['lounge', 'electrical', 'medbay', 'map_room', 'helm', 'dining', 'cargo_bay'];
-      const targetRoomId = patrolRooms[(Math.floor(now / 7000) + i * 2) % patrolRooms.length];
+    } else if (d.kind === 'scout') {
+      // Scout drone patrols DISTINCT key rooms & flags zombies
+      const patrolRooms: RoomId[] = ['lounge', 'electrical', 'medbay', 'map_room', 'helm', 'dining', 'cargo_bay', 'main_engine'];
+      const baseIdx = (Math.floor(now / 7000) + i * 2) % patrolRooms.length;
+      let targetRoomId = patrolRooms[baseIdx];
+      for (let off = 0; off < patrolRooms.length; off++) {
+        const cand = patrolRooms[(baseIdx + off) % patrolRooms.length];
+        if (!claimedScoutRooms.has(cand)) {
+          targetRoomId = cand;
+          break;
+        }
+      }
+      claimedScoutRooms.add(targetRoomId);
       const rm = getRoomById(targetRoomId);
       if (rm) {
         d.targetX = rm.waypointX;
@@ -584,7 +697,7 @@ export function tickShipDrones(
         d.statusLabel = `Soi · ${rm.shortName}`;
       }
       const cd = Math.max(8000, 16000 - d.level * 2500);
-      const zombie = hazards.outbreak?.zombies?.[0];
+      const zombie = hazards.outbreak?.zombies?.[i % Math.max(1, hazards.outbreak?.zombies?.length ?? 1)];
       if (zombie?.roomId && now - d.lastActionAt >= cd) {
         d.lastActionAt = now;
         out.scoutAlert = {
@@ -592,21 +705,55 @@ export function tickShipDrones(
           label: `Drone báo zombie tại ${getRoomById(zombie.roomId)?.shortName ?? zombie.roomId}!`,
         };
       }
-    }
-    if (d.kind === 'medic') {
-      const medbay = getRoomById('medbay') ?? ROOMS[0];
-      const lounge = getRoomById('lounge') ?? medbay;
-      const target = Math.floor(now / 8000 + i) % 2 === 0 ? medbay : lounge;
-      d.targetX = target.waypointX + (i % 2) * 32;
-      d.targetY = target.waypointY;
-      d.roomId = target.id;
-      d.statusLabel = `Hồi máu Lv.${d.level}`;
+    } else if (d.kind === 'medic') {
+      const targetPlayer = injuredPlayers
+        .filter((p) => !claimedMedicTargets.has(p.id))
+        .sort((a, b) => (a.vitals?.hp ?? 100) - (b.vitals?.hp ?? 100))[0];
+      if (targetPlayer) {
+        claimedMedicTargets.add(targetPlayer.id);
+        if (targetPlayer.roomId) claimedMedicRooms.add(targetPlayer.roomId);
+        d.targetEntityId = targetPlayer.id;
+        d.targetX = targetPlayer.x;
+        d.targetY = targetPlayer.y;
+        d.roomId = targetPlayer.roomId;
+        d.statusLabel = `Hồi · ${targetPlayer.name.split(' ').slice(-1)[0]}`;
+      } else {
+        d.targetEntityId = undefined;
+        const medicRooms: RoomId[] = ['medbay', 'lounge', 'dining', 'helm', 'main_engine'];
+        const chosenRoomId =
+          medicRooms.find((rid) => !claimedMedicRooms.has(rid)) ??
+          medicRooms[(Math.floor(now / 8000) + i) % medicRooms.length];
+        claimedMedicRooms.add(chosenRoomId);
+        const target = getRoomById(chosenRoomId) ?? ROOMS[0];
+        d.targetX = target.waypointX + (i % 2) * 32;
+        d.targetY = target.waypointY;
+        d.roomId = target.id;
+        d.statusLabel = `Hồi máu · ${target.shortName}`;
+      }
       const cd = Math.max(4500, 9500 - d.level * 1800);
       if (now - d.lastActionAt >= cd) {
         d.lastActionAt = now;
-        out.medicHealTick = { amount: 6 + d.level * 4, x: d.x, y: d.y };
+        medicHealTicks.push({
+          amount: 6 + d.level * 4,
+          x: d.x,
+          y: d.y,
+          playerId: targetPlayer?.id,
+        });
       }
     }
+  }
+
+  if (repairedStationIds.length > 0) {
+    out.repairedStationId = repairedStationIds[0];
+    out.repairedStationIds = repairedStationIds;
+  }
+  if (weldedBreachIds.length > 0) {
+    out.weldedBreachId = weldedBreachIds[0];
+    out.weldedBreachIds = weldedBreachIds;
+  }
+  if (medicHealTicks.length > 0) {
+    out.medicHealTick = medicHealTicks[0];
+    out.medicHealTicks = medicHealTicks;
   }
 
   return out;

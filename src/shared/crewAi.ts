@@ -1298,12 +1298,12 @@ export function tickCrewBots(
         }
       }
 
-      // Occasional strategic emergency sabotage or door lock
+      // Occasional strategic emergency sabotage or door lock (balanced cooldown & lower chance)
       if (now >= bot.nextSabotageThinkAt) {
-        bot.nextSabotageThinkAt = now + 22000 + Math.round(rng() * 18000);
-        if (!social.emergency?.active && now >= social.emergencyCooldownUntil && rng() < 0.45) {
+        bot.nextSabotageThinkAt = now + 42000 + Math.round(rng() * 32000);
+        if (!social.emergency?.active && now >= social.emergencyCooldownUntil && rng() < 0.25) {
           actions.push({ type: 'trigger_emergency', botId: bot.id });
-        } else if (self.roomId && rng() < 0.35) {
+        } else if (self.roomId && rng() < 0.2) {
           const lock = social.doorLocks[self.roomId];
           if (!lock || now >= lock.cooldownUntil) {
             actions.push({ type: 'toggle_door', botId: bot.id, roomId: self.roomId, closed: true });

@@ -407,11 +407,15 @@ export class ShipRenderer {
     if (boardingActive && selfShipId === 'enemy') {
       this.drawEnemyShipOverlays(ctx, time, hazards);
       this.drawBossStructures(ctx, time, hazards);
+      this.drawBoardingObjectivesOverlay(ctx, time, hazards, 'enemy');
     }
 
-    // 9.4c West Wing Brig (Phòng Giam Cánh Tây) when aboard K-8
+    // 9.4c West Wing Brig (Phòng Giam Cánh Tây) & ambush raid target when aboard K-8
     if (selfShipId === 'k8') {
       this.drawK8BrigZone(ctx, time, hazards);
+      if (boardingActive) {
+        this.drawBoardingObjectivesOverlay(ctx, time, hazards, 'k8');
+      }
     }
 
     // 9.4d Tactical Cover blocks (sandbags, consoles, crates) on BOTH ships!
@@ -4425,14 +4429,21 @@ export class ShipRenderer {
     }
     ctx.restore();
 
-    // Unmistakable RED enemy nameplate
-    const roleTag =
-      en.role === 'medic' ? '🩺 ' : en.role === 'engineer' ? '🔧 ' : en.role === 'counter_boarder' ? '⚡ ' : '⚔ ';
+    // Unmistakable RED enemy nameplate (golden crown for Captain / Commander!)
+    const roleTag = en.isCommander
+      ? '👑 '
+      : en.role === 'medic'
+        ? '🩺 '
+        : en.role === 'engineer'
+          ? '🔧 '
+          : en.role === 'counter_boarder'
+            ? '⚡ '
+            : '⚔ ';
     const labelText = isDowned ? `🆘 ${en.name}` : `${roleTag}${en.name}`;
     ctx.font = '700 13px "Be Vietnam Pro", sans-serif';
     const textW = Math.max(44, this.measureTextCached(ctx, labelText) + 12);
-    ctx.fillStyle = 'rgba(76, 5, 25, 0.92)';
-    ctx.strokeStyle = 'rgba(248, 113, 113, 0.8)';
+    ctx.fillStyle = en.isCommander && !isDowned ? 'rgba(69, 26, 3, 0.94)' : 'rgba(76, 5, 25, 0.92)';
+    ctx.strokeStyle = en.isCommander && !isDowned ? '#fbbf24' : 'rgba(248, 113, 113, 0.8)';
     ctx.lineWidth = 1.5;
     this.roundRect(ctx, -textW / 2, -44, textW, 20, 6);
     ctx.fill();
@@ -4621,59 +4632,61 @@ export class ShipRenderer {
 
   private drawBossStructures(ctx: CanvasRenderingContext2D, time: number, hazards: ShipHazardState | null): void {
     const boarding = hazards?.boarding;
-    if (!boarding?.isBossBattle) return;
+    if (!boarding?.active) return;
     ctx.save();
 
-    // Draw breakable steel blast doors
-    if (boarding.blastDoors) {
-      for (const door of boarding.blastDoors) {
-        if (door.broken) continue;
-        ctx.fillStyle = '#1e293b';
-        ctx.strokeStyle = '#f59e0b';
-        ctx.lineWidth = 3;
-        this.roundRect(ctx, door.x, door.y, door.w, door.h, 6);
-        ctx.fill();
-        ctx.stroke();
-        const pct = Math.max(0, door.hp / Math.max(1, door.maxHp));
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(door.x + 8, door.y + door.h - 10, door.w - 16, 6);
-        ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(door.x + 8, door.y + door.h - 10, (door.w - 16) * pct, 6);
-        ctx.font = '700 10px "Chakra Petch", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = '#fde68a';
-        ctx.fillText(`🔒 ${door.hp}/${door.maxHp}`, door.x + door.w / 2, door.y + 16);
+    if (boarding.isBossBattle) {
+      // Draw breakable steel blast doors
+      if (boarding.blastDoors) {
+        for (const door of boarding.blastDoors) {
+          if (door.broken) continue;
+          ctx.fillStyle = '#1e293b';
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 3;
+          this.roundRect(ctx, door.x, door.y, door.w, door.h, 6);
+          ctx.fill();
+          ctx.stroke();
+          const pct = Math.max(0, door.hp / Math.max(1, door.maxHp));
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(door.x + 8, door.y + door.h - 10, door.w - 16, 6);
+          ctx.fillStyle = '#f59e0b';
+          ctx.fillRect(door.x + 8, door.y + door.h - 10, (door.w - 16) * pct, 6);
+          ctx.font = '700 10px "Chakra Petch", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#fde68a';
+          ctx.fillText(`🔒 ${door.hp}/${door.maxHp}`, door.x + door.w / 2, door.y + 16);
+        }
+      }
+
+      // Draw Boss automated laser turrets
+      if (boarding.autoTurrets) {
+        const pulse = 0.5 + 0.5 * Math.sin(time * 8);
+        for (const tur of boarding.autoTurrets) {
+          if (tur.destroyed) continue;
+          ctx.save();
+          ctx.translate(tur.x, tur.y);
+          ctx.fillStyle = '#334155';
+          ctx.strokeStyle = `rgba(249, 115, 22, ${0.7 + pulse * 0.3})`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, 20, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.rotate(tur.facing);
+          ctx.fillStyle = '#fb923c';
+          ctx.fillRect(6, -5, 18, 4);
+          ctx.fillRect(6, 1, 18, 4);
+          ctx.restore();
+          const pct = Math.max(0, tur.hp / Math.max(1, tur.maxHp));
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(tur.x - 18, tur.y - 30, 36, 5);
+          ctx.fillStyle = '#fb923c';
+          ctx.fillRect(tur.x - 18, tur.y - 30, 36 * pct, 5);
+        }
       }
     }
 
-    // Draw Boss automated laser turrets
-    if (boarding.autoTurrets) {
-      const pulse = 0.5 + 0.5 * Math.sin(time * 8);
-      for (const tur of boarding.autoTurrets) {
-        if (tur.destroyed) continue;
-        ctx.save();
-        ctx.translate(tur.x, tur.y);
-        ctx.fillStyle = '#334155';
-        ctx.strokeStyle = `rgba(249, 115, 22, ${0.7 + pulse * 0.3})`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, 20, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.rotate(tur.facing);
-        ctx.fillStyle = '#fb923c';
-        ctx.fillRect(6, -5, 18, 4);
-        ctx.fillRect(6, 1, 18, 4);
-        ctx.restore();
-        const pct = Math.max(0, tur.hp / Math.max(1, tur.maxHp));
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(tur.x - 18, tur.y - 30, 36, 5);
-        ctx.fillStyle = '#fb923c';
-        ctx.fillRect(tur.x - 18, tur.y - 30, 36 * pct, 5);
-      }
-    }
-
-    // Bridge capture ring when enemy helm is being captured!
+    // Bridge capture ring when enemy helm is being captured (ALL boarding battles!)
     const capPct = (boarding.bridgeCaptureProgress ?? 0) / BRIDGE_CAPTURE_SECONDS;
     const helm = ROOM_MAP.get('helm');
     if (helm && capPct > 0.01) {
@@ -4682,6 +4695,116 @@ export class ShipRenderer {
       ctx.beginPath();
       ctx.arc(helm.waypointX, helm.waypointY, 68, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, capPct));
       ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawBoardingObjectivesOverlay(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    hazards: ShipHazardState | null,
+    shipId: ShipSide
+  ): void {
+    const boarding = hazards?.boarding;
+    const obj = boarding?.objectives;
+    if (!boarding?.active || !obj || boarding.enemyShip?.surrendered) return;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 5);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (shipId === 'enemy') {
+      // Enemy Reactor Core Sabotage marker
+      if (!obj.coreSabotage.completed) {
+        const { x, y, progressSec, durationSec } = obj.coreSabotage;
+        const pct = Math.min(1, progressSec / Math.max(1, durationSec));
+        ctx.fillStyle = `rgba(249, 115, 22, ${0.18 + pulse * 0.14})`;
+        ctx.strokeStyle = `rgba(251, 146, 60, ${0.7 + pulse * 0.3})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x, y, 58, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (pct > 0.01) {
+          ctx.strokeStyle = '#fef08a';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.arc(x, y, 66, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+          ctx.stroke();
+        }
+        ctx.font = '800 12px "Chakra Petch", sans-serif';
+        ctx.fillStyle = '#fed7aa';
+        ctx.fillText('💥 PHÁ LÕI PHẢN ỨNG', x, y - 6);
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText(
+          pct > 0 ? `${progressSec.toFixed(1)}/${durationSec}s` : `Đứng gần ${durationSec}s (+${obj.coreSabotage.rewardCredits}🪙)`,
+          x,
+          y + 12
+        );
+      }
+
+      // Hostage Rescue marker
+      if (!obj.hostageRescue.rescued) {
+        const { x, y, name, progressSec, durationSec } = obj.hostageRescue;
+        const pct = Math.min(1, progressSec / Math.max(1, durationSec));
+        ctx.fillStyle = `rgba(14, 165, 233, ${0.18 + pulse * 0.14})`;
+        ctx.strokeStyle = `rgba(56, 189, 248, ${0.7 + pulse * 0.3})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x, y, 50, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        if (pct > 0.01) {
+          ctx.strokeStyle = '#34d399';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.arc(x, y, 58, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+          ctx.stroke();
+        }
+        ctx.font = '800 12px "Chakra Petch", sans-serif';
+        ctx.fillStyle = '#e0f2fe';
+        ctx.fillText(`🆘 CỨU ${name.toUpperCase()}`, x, y - 6);
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#6ee7b7';
+        ctx.fillText(
+          pct > 0 ? `${progressSec.toFixed(1)}/${durationSec}s` : `Giữ ${durationSec}s (+${obj.hostageRescue.rewardCredits}🪙)`,
+          x,
+          y + 12
+        );
+      }
+    } else if (boarding.isCounterRaid && obj.k8RaidTarget) {
+      // K-8 Surprise Ambush target warning ring so defenders immediately know where to rally!
+      const raidTarget = obj.k8RaidTarget;
+      const isBrig = raidTarget === 'brig';
+      const targetRoom = raidTarget === 'brig' ? null : ROOM_MAP.get(raidTarget);
+      const tx = isBrig ? K8_BRIG_ZONE.centerX : (targetRoom?.waypointX ?? K8_BRIG_ZONE.centerX);
+      const ty = isBrig ? K8_BRIG_ZONE.centerY : (targetRoom?.waypointY ?? K8_BRIG_ZONE.centerY);
+      const dur = obj.k8RaidDurationSec ?? 8;
+      const prog = obj.k8RaidProgressSec ?? 0;
+      const pct = Math.min(1, prog / Math.max(1, dur));
+      ctx.strokeStyle = `rgba(244, 63, 94, ${0.65 + pulse * 0.35})`;
+      ctx.lineWidth = 4;
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath();
+      ctx.arc(tx, ty, 78 + pulse * 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (pct > 0.01) {
+        ctx.strokeStyle = '#fb7185';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 88, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+        ctx.stroke();
+      }
+      ctx.font = '800 12px "Chakra Petch", sans-serif';
+      ctx.fillStyle = '#fecdd3';
+      ctx.fillText(
+        isBrig ? '🚨 BẢO VỆ PHÒNG GIAM!' : `🚨 ĐỊCH PHÁ ${(targetRoom?.shortName ?? 'MỤC TIÊU').toUpperCase()}!`,
+        tx,
+        ty - 94
+      );
     }
 
     ctx.restore();

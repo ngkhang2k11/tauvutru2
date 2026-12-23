@@ -681,6 +681,215 @@ export function pickBalancedBotJob(
   return bestJob;
 }
 
+export interface ShipJobBalanceContext {
+  activeFaultCount: number;
+  breachCount: number;
+  powerLevel: number;
+  powerOutage: boolean;
+  oxygenLevel: number;
+  injuredCount: number;
+  downedCount: number;
+  cookedMeals: number;
+  rations: number;
+  rawOre: number;
+  engineOil: number;
+  zombieCount: number;
+  boardingActive?: boolean;
+}
+
+export interface BotJobReassignment {
+  botId: string;
+  oldJob: CrewJobId | undefined;
+  newJob: CrewJobId;
+  reason: string;
+}
+
+/**
+ * Dynamically rebalances AI bot jobs based on live ship emergencies and shortages.
+ * Never touches human players, dead/downed bots, bots carrying teammates/prisoners,
+ * or boarders actively fighting on an enemy ship. Only pulls donors from surplus/low-urgency roles
+ * so no critical role is ever starved to zero.
+ */
+export function computeDynamicBotJobReassignments(
+  players: Iterable<{
+    id: string;
+    isBot?: boolean;
+    isDead?: boolean;
+    isDowned?: boolean;
+    job?: CrewJobId;
+    shipId?: 'k8' | 'enemy';
+    carryingEnemyId?: string | null;
+    squadRole?: string;
+  }>,
+  ctx: ShipJobBalanceContext,
+  lastSwitchAt: Map<string, number>,
+  now: number,
+  options: { cooldownMs?: number; maxChangesPerTick?: number } = {}
+): BotJobReassignment[] {
+  const cooldownMs = options.cooldownMs ?? 18_000;
+  const maxChanges = options.maxChangesPerTick ?? 2;
+  const all = Array.from(players);
+
+  // Desired minimum counts for vital jobs based on current ship condition
+  const desiredMin = new Map<CrewJobId, { min: number; reason: string; priority: number }>();
+
+  const elecNeed =
+    (ctx.powerOutage && ctx.activeFaultCount >= 3) || ctx.activeFaultCount >= 6
+      ? 3
+      : ctx.powerOutage || ctx.powerLevel < 45 || ctx.activeFaultCount >= 3
+      ? 2
+      : 1;
+  desiredMin.set('electrician', {
+    min: elecNeed,
+    reason: ctx.powerOutage
+      ? 'mất điện'
+      : ctx.activeFaultCount >= 3
+      ? `nhiều lỗi (${ctx.activeFaultCount})`
+      : 'duy trì điện',
+    priority: ctx.powerOutage ? 100 : ctx.activeFaultCount >= 3 ? 92 : 70,
+  });
+
+  const mechNeed =
+    ctx.breachCount >= 3 || ctx.activeFaultCount >= 6
+      ? 3
+      : ctx.breachCount >= 1 || ctx.activeFaultCount >= 3
+      ? 2
+      : 1;
+  desiredMin.set('mechanic', {
+    min: mechNeed,
+    reason:
+      ctx.breachCount >= 1
+        ? `vết nứt vỏ tàu (${ctx.breachCount})`
+        : ctx.activeFaultCount >= 3
+        ? `nhiều lỗi (${ctx.activeFaultCount})`
+        : 'bảo trì động cơ',
+    priority: ctx.breachCount >= 2 ? 98 : ctx.breachCount >= 1 ? 90 : ctx.activeFaultCount >= 3 ? 85 : 68,
+  });
+
+  const docNeed = ctx.downedCount >= 2 || ctx.injuredCount >= 3 ? 2 : 1;
+  desiredMin.set('doctor', {
+    min: docNeed,
+    reason: ctx.downedCount >= 1 ? 'đồng đội kiệt sức' : ctx.injuredCount >= 2 ? 'nhiều người bị thương' : 'trực Y tế',
+    priority: ctx.downedCount >= 1 ? 96 : ctx.injuredCount >= 3 ? 84 : 72,
+  });
+
+  if (ctx.oxygenLevel < 60) {
+    desiredMin.set('zen_keeper', {
+      min: ctx.oxygenLevel < 35 ? 2 : 1,
+      reason: `ô xi thấp (${Math.round(ctx.oxygenLevel)}%)`,
+      priority: ctx.oxygenLevel < 35 ? 95 : 80,
+    });
+  }
+
+  if (ctx.zombieCount >= 1) {
+    desiredMin.set('patroller', {
+      min: ctx.zombieCount >= 3 ? 2 : 1,
+      reason: `${ctx.zombieCount} zombie trên tàu`,
+      priority: ctx.zombieCount >= 3 ? 93 : 82,
+    });
+  }
+
+  if (ctx.cookedMeals < 3 && ctx.rations >= 1) {
+    desiredMin.set('chef', { min: 1, reason: 'sắp hết suất ăn', priority: 74 });
+  }
+  if (ctx.rations < 2 && ctx.cookedMeals < 3) {
+    desiredMin.set('botanist', { min: 1, reason: 'thiếu lương thực', priority: 73 });
+  }
+  if (ctx.engineOil < 2 && ctx.rawOre >= 1) {
+    desiredMin.set('refinery_worker', { min: 1, reason: 'sắp hết dầu động cơ', priority: 76 });
+  }
+  if (ctx.rawOre < 2 && ctx.engineOil < 3) {
+    desiredMin.set('miner', { min: 1, reason: 'thiếu quặng thô', priority: 66 });
+  }
+
+  // Count current living crew (including humans so AI fills only real gaps!)
+  const counts = new Map<CrewJobId, number>();
+  for (const p of all) {
+    if (p.isDead || !p.job) continue;
+    counts.set(p.job, (counts.get(p.job) ?? 0) + 1);
+  }
+
+  // Sort shortages highest priority first
+  const shortages = Array.from(desiredMin.entries())
+    .filter(([job, cfg]) => (counts.get(job) ?? 0) < cfg.min)
+    .sort((a, b) => b[1].priority - a[1].priority);
+
+  if (shortages.length === 0) return [];
+
+  // Low-urgency jobs we can safely borrow from first
+  const donorOrder: Record<string, number> = {
+    archivist: 1,
+    fitness_coach: 2,
+    astronomer: 3,
+    shuttle_pilot: 4,
+    quartermaster: 5,
+    turbine_tech_3: 6,
+    turbine_tech_2: 7,
+    turbine_tech_1: 8,
+    radar_scanner: 9,
+    comms_officer: 10,
+    logistics_officer: 11,
+    asteroid_breaker: 12,
+    shield_operator: 13,
+    water_engineer: 14,
+    robotics_engineer: 15,
+    biologist: 16,
+    miner: 17,
+    refinery_worker: 18,
+    botanist: 19,
+    chef: 20,
+    zen_keeper: 21,
+    patroller: 22,
+    mechanic: 24,
+    electrician: 25,
+    doctor: 26,
+  };
+
+  const results: BotJobReassignment[] = [];
+  const usedIds = new Set<string>();
+
+  for (const [needJob, cfg] of shortages) {
+    if (results.length >= maxChanges) break;
+    const deficit = cfg.min - (counts.get(needJob) ?? 0);
+    for (let k = 0; k < deficit && results.length < maxChanges; k++) {
+      // Find a healthy, idle-to-switch bot whose current job is strictly ABOVE its desired minimum
+      const donor = all
+        .filter((b) => {
+          if (!b.isBot || b.isDead || b.isDowned) return false;
+          if (usedIds.has(b.id)) return false;
+          if (b.carryingEnemyId) return false;
+          if (ctx.boardingActive && (b.shipId ?? 'k8') === 'enemy') return false;
+          if (b.job === needJob) return false;
+          if (now - (lastSwitchAt.get(b.id) ?? 0) < cooldownMs) return false;
+          const curMin = b.job ? (desiredMin.get(b.job)?.min ?? 0) : 0;
+          const curCount = b.job ? (counts.get(b.job) ?? 0) : 0;
+          // Only borrow if current job still stays >= curMin after borrowing!
+          return !b.job || curCount > curMin;
+        })
+        .sort((a, b) => {
+          // Prefer unassigned, then caretaker bots when switching to repair/elec, then lowest-urgency donor job
+          const aCaretakerBoost =
+            (needJob === 'electrician' || needJob === 'mechanic') && a.squadRole === 'caretaker' ? -3 : 0;
+          const bCaretakerBoost =
+            (needJob === 'electrician' || needJob === 'mechanic') && b.squadRole === 'caretaker' ? -3 : 0;
+          const aScore = (a.job ? (donorOrder[a.job] ?? 12) : 0) + aCaretakerBoost;
+          const bScore = (b.job ? (donorOrder[b.job] ?? 12) : 0) + bCaretakerBoost;
+          return aScore - bScore;
+        })[0];
+
+      if (!donor) break;
+      const oldJob = donor.job;
+      if (oldJob) counts.set(oldJob, Math.max(0, (counts.get(oldJob) ?? 1) - 1));
+      counts.set(needJob, (counts.get(needJob) ?? 0) + 1);
+      usedIds.add(donor.id);
+      lastSwitchAt.set(donor.id, now);
+      results.push({ botId: donor.id, oldJob, newJob: needJob, reason: cfg.reason });
+    }
+  }
+
+  return results;
+}
+
 /** Maps a real CrewJobId to the matching BotBrainState specialty bucket. */
 export function getBrainSpecialtyForJob(
   job?: CrewJobId
