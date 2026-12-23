@@ -307,7 +307,7 @@ export function HelmFlightModal({
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if ((k === 'e' || k === 'b') && dockTargetRef.current && dockTargetRef.current.dist <= 165) {
+      if ((k === 'e' || k === 'b') && dockTargetRef.current) {
         e.stopPropagation();
         e.preventDefault();
         onDockRef.current?.(dockTargetRef.current.label, dockTargetRef.current.maxHullHp);
@@ -376,6 +376,16 @@ export function HelmFlightModal({
         if (ks.has('d') || ks.has('arrowright')) steerX += 1;
         if (ks.has('w') || ks.has('arrowup')) steerY -= 1;
         if (ks.has('s') || ks.has('arrowdown')) steerY += 1;
+        // Touch/mouse drag steering so mobile players can pilot smoothly without WASD
+        if (steerX === 0 && steerY === 0 && mouseRef.current.down) {
+          const dx = mouseRef.current.x - shipX;
+          const dy = mouseRef.current.y - shipY;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 18) {
+            steerX = dx / dist;
+            steerY = dy / dist;
+          }
+        }
       } else {
         // Predictive Time-to-Closest-Approach (TCPA) evasion + tactical spacing
         const margin = 105;
@@ -493,6 +503,18 @@ export function HelmFlightModal({
           const strafeDir = Math.sin(now * 0.0012) >= 0 ? 1 : -1;
           steerX += (-ey / nearestEnD) * 0.95 * strafeDir;
           steerY += (ex / nearestEnD) * 0.95 * strafeDir;
+        } else {
+          // If no active enemy, gently drift toward any disabled ship ready to be boarded
+          const disabledEn = enemies.find((e) => e.disabled);
+          if (disabledEn) {
+            const dxD = disabledEn.x - shipX;
+            const dyD = disabledEn.y - shipY;
+            const distD = Math.hypot(dxD, dyD);
+            if (distD > 110) {
+              steerX += (dxD / distD) * 1.4;
+              steerY += (dyD / distD) * 1.4;
+            }
+          }
         }
 
         if (imminentThreat) {
@@ -1079,8 +1101,8 @@ export function HelmFlightModal({
                 {stage === 'setup'
                   ? 'Chọn ít nhất 2 AI làm cộng sự (1 lái tàu, 1 bắn đạn) và chọn vai trò của bạn.'
                   : role === 'pilot'
-                  ? 'WASD / Mũi tên để lái né thiên thạch & đạn · AI cộng sự tự động ngắm bắn!'
-                  : 'Di chuột & Nhấp / Space để bắn tàu địch · AI cộng sự tự động lái né đạn!'}
+                  ? 'WASD / chạm giữ & kéo để lái né · AI cộng sự tự động ngắm bắn!'
+                  : 'Chạm / di chuột & giữ để bắn tàu địch · AI cộng sự tự động lái né!'}
               </p>
             </div>
           </div>
@@ -1304,7 +1326,7 @@ export function HelmFlightModal({
                 ref={canvasRef}
                 width={ARENA_W}
                 height={ARENA_H}
-                className="block h-auto max-h-[68vh] max-w-full w-full cursor-crosshair touch-none"
+                className="block h-auto max-h-full max-w-full w-full cursor-crosshair touch-none"
                 onMouseMove={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   mouseRef.current.x = ((e.clientX - rect.left) / rect.width) * ARENA_W;
@@ -1336,34 +1358,40 @@ export function HelmFlightModal({
                 onTouchEnd={() => { mouseRef.current.down = false; }}
               />
               {recentNotice && (
-                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-lg border border-sky-400/60 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-sky-100">
+                <div className="pointer-events-none absolute top-2 left-1/2 max-w-[92%] -translate-x-1/2 rounded-lg border border-sky-400/60 bg-slate-950/90 px-2.5 py-1 text-center text-[11px] font-semibold text-sky-100 sm:top-3 sm:px-3 sm:py-1.5 sm:text-xs">
                   {recentNotice}
                 </div>
               )}
-              {dockTarget && onDockEnemyShip && (
-                <div className="absolute bottom-3 right-3 z-10 flex flex-col items-end gap-1.5">
-                  {dockTarget.dist <= 165 ? (
-                    <button
-                      type="button"
-                      data-testid="dock-enemy-ship-btn"
-                      onClick={() => onDockEnemyShip(dockTarget.label, dockTarget.maxHullHp)}
-                      className="animate-pulse rounded-xl border-2 border-emerald-200 bg-emerald-500 px-5 py-2.5 text-sm font-extrabold text-slate-950 shadow-[0_0_28px_rgba(16,185,129,0.65)] transition hover:bg-emerald-400 active:scale-95"
-                    >
-                      ⚓ ĐỔ BỘ VÀO {dockTarget.label.toUpperCase()} [E]
-                    </button>
-                  ) : (
-                    <div className="pointer-events-none rounded-lg border border-amber-400/70 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-amber-200">
-                      🔥 {dockTarget.label} đã hỏng · Lại gần ({Math.round(dockTarget.dist)}m) để ấn Đổ bộ
-                    </div>
-                  )}
-                </div>
-              )}
-              {breachCount > 0 && (
-                <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border border-rose-400/80 bg-rose-950/92 px-3 py-1.5 text-xs font-bold text-rose-100">
-                  ⚠ Có {breachCount} vết nứt vỏ tàu đang xì O₂ rất nhanh! Hãy rời ghế lái để hàn ngay!
-                </div>
-              )}
             </div>
+
+            {((dockTarget && onDockEnemyShip) || breachCount > 0) && (
+              <div
+                className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-slate-800 bg-[#050a14] px-3 py-2"
+                style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
+              >
+                {dockTarget && onDockEnemyShip && (
+                  <button
+                    type="button"
+                    data-testid="dock-enemy-ship-btn"
+                    onClick={() => onDockEnemyShip(dockTarget.label, dockTarget.maxHullHp)}
+                    className={`w-full max-w-full rounded-xl border-2 px-4 py-2.5 text-xs font-extrabold shadow-lg transition active:scale-95 sm:w-auto sm:px-5 sm:text-sm ${
+                      dockTarget.dist <= 165
+                        ? 'animate-pulse border-emerald-200 bg-emerald-500 text-slate-950 shadow-[0_0_24px_rgba(16,185,129,0.55)] hover:bg-emerald-400'
+                        : 'border-amber-200 bg-amber-400 text-slate-950 hover:bg-amber-300'
+                    }`}
+                  >
+                    {dockTarget.dist <= 165
+                      ? `⚓ ĐỔ BỘ VÀO ${dockTarget.label.toUpperCase()} [E]`
+                      : `⚓ ĐỔ BỘ ${dockTarget.label.toUpperCase()} (${Math.round(dockTarget.dist)}m)`}
+                  </button>
+                )}
+                {breachCount > 0 && (
+                  <div className="pointer-events-none rounded-lg border border-rose-400/80 bg-rose-950/92 px-3 py-1.5 text-center text-[11px] font-bold text-rose-100 sm:text-xs">
+                    ⚠ Có {breachCount} vết nứt vỏ tàu đang xì O₂! Hãy rời ghế lái để hàn ngay!
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
