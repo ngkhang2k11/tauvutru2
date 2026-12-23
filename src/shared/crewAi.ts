@@ -883,7 +883,7 @@ function pickBestGoal(
       .slice()
       .sort((a, b) => (b.level ?? 1) - (a.level ?? 1) || Math.hypot(a.x - self.x, a.y - self.y) - Math.hypot(b.x - self.x, b.y - self.y));
 
-    const canJoinCombat = !isZombieMode || totalCombatBots < 4;
+    const canJoinCombat = !isZombieMode || totalCombatBots < Math.max(6, Math.ceil(players.size * 0.5));
     if (!hasAntiZombieGear) {
       if (canJoinCombat && (tryCraftItem('plasma_sprayer') || (bot.specialty === 'defense' && tryCraftItem('laser_rifle')))) {
         bot.nextThinkAt = now + 800;
@@ -909,11 +909,16 @@ function pickBestGoal(
       return;
     }
 
-    if (revealedNests.length > 0 && hasAntiZombieGear && canJoinCombat) {
-      const maxPerNest = isZombieMode ? 2 : 3;
+    const nearbyUnrevealedNests = hazards.outbreak.nests
+      .filter((n) => !n.revealed && (n.roomId === self.roomId || Math.hypot(n.x - self.x, n.y - self.y) <= 520))
+      .sort((a, b) => (b.level ?? 1) - (a.level ?? 1) || Math.hypot(a.x - self.x, a.y - self.y) - Math.hypot(b.x - self.x, b.y - self.y));
+    const assaultableNests = revealedNests.length > 0 ? revealedNests : nearbyUnrevealedNests;
+
+    if (assaultableNests.length > 0 && hasAntiZombieGear && canJoinCombat) {
+      const maxPerNest = isZombieMode ? 3 : 4;
       const targetNest =
-        revealedNests.find((n) => (claimedNestCounts.get(n.id) ?? 0) < maxPerNest) ??
-        (!isZombieMode ? revealedNests[0] : null);
+        assaultableNests.find((n) => (claimedNestCounts.get(n.id) ?? 0) < maxPerNest) ??
+        assaultableNests[0];
       if (
         targetNest &&
         setBotGoal(
@@ -933,7 +938,7 @@ function pickBestGoal(
           actions.push({
             type: 'chat',
             botId: bot.id,
-            text: `Phát hiện ổ zombie Lv.${targetNest.level ?? 1} tại ${rn}! Mọi người hỗ trợ nhé!`,
+            text: `Tập trung tấn công ổ zombie Lv.${targetNest.level ?? 1} tại ${rn}!`,
           });
         }
         return;
@@ -1345,51 +1350,49 @@ export function tickCrewBots(
       };
       const zombieFireCd = isZombieModeActive
         ? activeWeapon?.type === 'laser_rifle'
-          ? 1650
-          : 2150
+          ? 850
+          : 1150
         : activeWeapon?.type === 'laser_rifle'
-        ? 650
-        : 900;
+        ? 550
+        : 780;
       const nestFireCd = isZombieModeActive
         ? activeWeapon?.type === 'laser_rifle'
-          ? 1850
-          : 2400
+          ? 900
+          : 1200
         : activeWeapon?.type === 'laser_rifle'
-        ? 750
-        : 1050;
+        ? 600
+        : 850;
 
+      const closeNest = hazards.outbreak.nests.find((n) => canSeeTarget(n.x, n.y, n.roomId));
       const closeZombie = hazards.outbreak.zombies.find((z) => canSeeTarget(z.x, z.y, z.roomId));
-      if (closeZombie && now >= bot.workingUntil) {
-        if (isZombieModeActive && rng() < 0.25) {
-          // Slight human-like hesitation/miss under zombie pressure
-          bot.workingUntil = now + 900;
-        } else {
-          actions.push({
-            type: 'spray_antivirus',
-            botId: bot.id,
-            targetKind: 'zombie',
-            targetId: closeZombie.id,
-          });
-          bot.workingUntil = now + zombieFireCd;
-        }
+      const zombieVeryClose = closeZombie && Math.hypot(closeZombie.x - self.x, closeZombie.y - self.y) <= 85;
+
+      // Prioritize destroying the zombie nest so it stops spawning — unless a zombie is right in melee range!
+      if (closeNest && (!zombieVeryClose || bot.goalKind === 'spray_nest') && now >= bot.workingUntil) {
+        actions.push({
+          type: 'spray_antivirus',
+          botId: bot.id,
+          targetKind: 'nest',
+          targetId: closeNest.id,
+        });
+        bot.workingUntil = now + nestFireCd;
         if (now >= bot.nextEmoteAt) {
           bot.nextEmoteAt = now + 9000 + Math.round(rng() * 6000);
           actions.push({ type: 'emote', botId: bot.id, emote: 'alert' });
         }
         continue;
       }
-      const closeNest = hazards.outbreak.nests.find((n) => canSeeTarget(n.x, n.y, n.roomId));
-      if (closeNest && now >= bot.workingUntil) {
-        if (isZombieModeActive && rng() < 0.2) {
-          bot.workingUntil = now + 950;
-        } else {
-          actions.push({
-            type: 'spray_antivirus',
-            botId: bot.id,
-            targetKind: 'nest',
-            targetId: closeNest.id,
-          });
-          bot.workingUntil = now + nestFireCd;
+      if (closeZombie && now >= bot.workingUntil) {
+        actions.push({
+          type: 'spray_antivirus',
+          botId: bot.id,
+          targetKind: 'zombie',
+          targetId: closeZombie.id,
+        });
+        bot.workingUntil = now + zombieFireCd;
+        if (now >= bot.nextEmoteAt) {
+          bot.nextEmoteAt = now + 9000 + Math.round(rng() * 6000);
+          actions.push({ type: 'emote', botId: bot.id, emote: 'alert' });
         }
         continue;
       }

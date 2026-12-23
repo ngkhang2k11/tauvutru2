@@ -105,6 +105,8 @@ import {
   SURPRISE_AMBUSH_SHIP_NAMES,
   applyLootFromEnemyRoom,
   applySabotageToEnemyRoom,
+  beginBoardingRetreat,
+  canRetreatFromBoarding,
   dockEnemyShip,
   ensureBoardingState,
   firePlayerBoardingAttack,
@@ -3752,52 +3754,78 @@ export class P2PHostRoom {
         if (!player || player.isDead || this.matchEnd) return;
         const boarding = ensureBoardingState(this.hazards);
         if (!boarding.active) return;
-        const ret = retreatFromBoarding(boarding, this.players.values(), now);
-        this.hazards = {
-          ...this.hazards,
-          crewScore: this.hazards.crewScore + (ret.victory ? 120 : 25),
-          boardingWins: (this.hazards.boardingWins ?? 0) + (ret.victory ? 1 : 0),
-          boarding: { ...boarding },
-        };
-        for (const p of this.players.values()) {
-          p.carryingEnemyId = null;
-          this.transport.broadcast({
-            type: 'player_rescue_state',
-            playerId: p.id,
-            shipId: p.shipId,
-            boardingRole: p.boardingRole,
-            squadRole: p.squadRole,
-            carryingEnemyId: null,
-            isDowned: p.isDowned,
-            carrierIds: p.carrierIds,
-            x: p.x,
-            y: p.y,
-            roomId: p.roomId,
-          });
-          if (ret.returnedPlayers.some((rp) => rp.id === p.id)) {
+        if (!canRetreatFromBoarding(boarding)) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Bên đang bị tấn công không thể rút lui!' });
+          return;
+        }
+        const start = beginBoardingRetreat(boarding, this.players.values(), now);
+        if (!start.ok) {
+          this.transport.sendTo(senderId, { type: 'error', message: start.reason ?? 'Không thể rút lui lúc này.' });
+          return;
+        }
+        if (start.immediateResult) {
+          const ret = start.immediateResult;
+          this.hazards = {
+            ...this.hazards,
+            crewScore: this.hazards.crewScore + (ret.victory ? 120 : 25),
+            boardingWins: (this.hazards.boardingWins ?? 0) + (ret.victory ? 1 : 0),
+            boarding: { ...boarding },
+          };
+          for (const p of this.players.values()) {
+            p.carryingEnemyId = null;
             this.transport.broadcast({
-              type: 'player_moved',
+              type: 'player_rescue_state',
               playerId: p.id,
+              shipId: p.shipId,
+              boardingRole: p.boardingRole,
+              squadRole: p.squadRole,
+              carryingEnemyId: null,
+              isDowned: p.isDowned,
+              carrierIds: p.carrierIds,
               x: p.x,
               y: p.y,
-              vx: 0,
-              vy: 0,
-              facing: p.facing,
-              isMoving: false,
               roomId: p.roomId,
             });
+            if (ret.returnedPlayers.some((rp) => rp.id === p.id)) {
+              this.transport.broadcast({
+                type: 'player_moved',
+                playerId: p.id,
+                x: p.x,
+                y: p.y,
+                vx: 0,
+                vy: 0,
+                facing: p.facing,
+                isMoving: false,
+                roomId: p.roomId,
+              });
+            }
           }
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: this.hazards,
+            event: {
+              id: makeId(),
+              kind: 'boarding_retreated',
+              message: boarding.lastSummary ?? `Đã rút lui về Tàu K-8! Thu ${ret.extractedDowned.length} đồng đội bị thương về Y tế.`,
+              timestamp: now,
+            },
+          });
+        } else {
+          this.hazards = {
+            ...this.hazards,
+            boarding: { ...boarding },
+          };
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: this.hazards,
+            event: {
+              id: makeId(),
+              kind: 'boarding_retreated',
+              message: `🏳 Bắt đầu rút lui! AI đồng đội đang quay lại khiêng toàn bộ ${start.downedOnEnemyCount > 0 ? `${start.downedOnEnemyCount} đồng đội bị thương và ` : ''}toàn đội (${start.remainingOnEnemyCount} người) về Tàu K-8!`,
+              timestamp: now,
+            },
+          });
         }
-        this.transport.broadcast({
-          type: 'hazard_state',
-          hazards: this.hazards,
-          event: {
-            id: makeId(),
-            kind: 'boarding_retreated',
-            message: boarding.lastSummary ?? `Đã rút lui về Tàu K-8! Thu ${ret.extractedDowned.length} đồng đội bị thương về Y tế.`,
-            timestamp: now,
-          },
-        });
         break;
       }
 
@@ -4962,20 +4990,69 @@ export class P2PHostRoom {
           }
         }
       }
-      this.hazards = { ...this.hazards, boarding: { ...this.hazards.boarding } };
-      this.transport.broadcast({
-        type: 'hazard_state',
-        hazards: this.hazards,
-        event:
-          bTick.events.length > 0
-            ? {
-                id: makeId(),
-                kind: bTick.downedPlayers.length > 0 ? 'player_downed' : 'boarding_sabotage',
-                message: bTick.events[0],
-                timestamp: now,
-              }
-            : undefined,
-      });
+      if (bTick.retreatCompleted) {
+        const ret = bTick.retreatCompleted;
+        this.hazards = {
+          ...this.hazards,
+          crewScore: this.hazards.crewScore + (ret.victory ? 120 : 25),
+          boardingWins: (this.hazards.boardingWins ?? 0) + (ret.victory ? 1 : 0),
+          boarding: { ...this.hazards.boarding },
+        };
+        for (const p of this.players.values()) {
+          p.carryingEnemyId = null;
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+            carryingEnemyId: null,
+            isDowned: p.isDowned,
+            carrierIds: p.carrierIds,
+            x: p.x,
+            y: p.y,
+            roomId: p.roomId,
+          });
+          if (ret.returnedPlayers.some((rp) => rp.id === p.id)) {
+            this.transport.broadcast({
+              type: 'player_moved',
+              playerId: p.id,
+              x: p.x,
+              y: p.y,
+              vx: 0,
+              vy: 0,
+              facing: p.facing,
+              isMoving: false,
+              roomId: p.roomId,
+            });
+          }
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'boarding_retreated',
+            message: this.hazards.boarding?.lastSummary ?? `Đã rút lui về Tàu K-8! Thu ${ret.extractedDowned.length} đồng đội bị thương về Y tế.`,
+            timestamp: now,
+          },
+        });
+      } else {
+        this.hazards = { ...this.hazards, boarding: { ...this.hazards.boarding } };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event:
+            bTick.events.length > 0
+              ? {
+                  id: makeId(),
+                  kind: bTick.downedPlayers.length > 0 ? 'player_downed' : 'boarding_sabotage',
+                  message: bTick.events[0],
+                  timestamp: now,
+                }
+              : undefined,
+        });
+      }
     } else if (
       !this.hazards.boarding?.active &&
       !this.meeting?.active &&

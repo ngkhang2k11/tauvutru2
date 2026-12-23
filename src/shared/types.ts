@@ -994,8 +994,9 @@ export interface BoardingObjectivesState {
 export interface BoardingState {
   active: boolean;
   airlockOpen: boolean;
-  phase: 'idle' | 'prep' | 'engaged' | 'surrendered' | 'victory' | 'retreated';
+  phase: 'idle' | 'prep' | 'engaged' | 'retreating' | 'surrendered' | 'victory' | 'retreated';
   startedAt: number;
+  retreatStartedAt?: number;
   enemyShip: EnemyShipState | null;
   projectiles: BoardingProjectile[];
   lootCollected: Partial<ShipResources> & { ammo?: number; credits?: number };

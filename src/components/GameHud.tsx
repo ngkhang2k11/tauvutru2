@@ -773,15 +773,31 @@ export const GameHud = memo(function GameHud({
                       Bản đồ địch
                     </span>
                   )}
-                  {onBoardingRetreat && (
-                    <button
-                      type="button"
-                      data-testid="boarding-retreat-btn"
-                      onClick={onBoardingRetreat}
-                      className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                  {activeBoarding?.isCounterRaid || activeBoarding?.isSurpriseAmbush ? (
+                    <span
+                      data-testid="boarding-defender-badge"
+                      className="rounded-lg border border-rose-400/70 bg-rose-900/80 px-2 py-0.5 text-[10px] font-extrabold text-rose-100"
                     >
-                      Rút lui & Thu đồng đội
-                    </button>
+                      🛡 Đang phòng thủ (Không thể rút lui)
+                    </span>
+                  ) : activeBoarding?.phase === 'retreating' ? (
+                    <span
+                      data-testid="boarding-retreating-badge"
+                      className="rounded-lg border border-amber-300/80 bg-amber-500/25 px-2 py-0.5 text-[10px] font-extrabold text-amber-100 animate-pulse"
+                    >
+                      ↩ Đang rút lui · AI đang khiêng đồng đội về ({players.filter((p) => !p.isDead && p.shipId === 'enemy').length} trên tàu địch)
+                    </span>
+                  ) : (
+                    onBoardingRetreat && (
+                      <button
+                        type="button"
+                        data-testid="boarding-retreat-btn"
+                        onClick={onBoardingRetreat}
+                        className="rounded-lg border border-amber-300/80 bg-amber-500 px-2 py-0.5 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400 active:scale-95"
+                      >
+                        Rút lui & Thu đồng đội
+                      </button>
+                    )
                   )}
                 </div>
 

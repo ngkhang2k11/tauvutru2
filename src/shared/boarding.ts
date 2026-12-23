@@ -729,6 +729,63 @@ export function retreatFromBoarding(
 }
 
 /**
+ * Only the attacking ship may retreat; defending against a counter-raid or surprise ambush cannot retreat.
+ */
+export function canRetreatFromBoarding(boarding: BoardingState | null | undefined): boolean {
+  return Boolean(boarding?.active && !boarding.isCounterRaid && !boarding.isSurpriseAmbush);
+}
+
+/**
+ * Starts a physical evacuation ('retreating') instead of instantly teleporting teammates back to K-8.
+ * If no allies remain on the enemy ship, finalizes the retreat immediately.
+ */
+export function beginBoardingRetreat(
+  boarding: BoardingState,
+  players: Iterable<PlayerState>,
+  now: number
+): {
+  ok: boolean;
+  reason?: string;
+  started?: boolean;
+  immediateResult?: { extractedDowned: PlayerState[]; returnedPlayers: PlayerState[]; victory: boolean };
+  remainingOnEnemyCount: number;
+  downedOnEnemyCount: number;
+} {
+  if (!canRetreatFromBoarding(boarding)) {
+    return {
+      ok: false,
+      reason: 'Bên đang bị tấn công không thể rút lui!',
+      remainingOnEnemyCount: 0,
+      downedOnEnemyCount: 0,
+    };
+  }
+  const allPlayers = Array.from(players);
+  const onEnemy = allPlayers.filter((p) => !p.isDead && p.shipId === 'enemy');
+  const downedOnEnemy = onEnemy.filter((p) => p.isDowned);
+  if (onEnemy.length === 0) {
+    const immediateResult = retreatFromBoarding(boarding, allPlayers, now);
+    return {
+      ok: true,
+      immediateResult,
+      remainingOnEnemyCount: 0,
+      downedOnEnemyCount: 0,
+    };
+  }
+  if (boarding.phase !== 'retreating') {
+    boarding.phase = 'retreating';
+    boarding.retreatStartedAt = now;
+  }
+  boarding.airlockOpen = true;
+  boarding.lastActionAt = now;
+  return {
+    ok: true,
+    started: true,
+    remainingOnEnemyCount: onEnemy.length,
+    downedOnEnemyCount: downedOnEnemy.length,
+  };
+}
+
+/**
  * Returns a perpendicular dodge vector if an incoming opposing projectile on the same ship is heading close.
  */
 function computeProjectileDodgeVector(
@@ -855,6 +912,7 @@ export interface BoardingTickEvents {
   prisonerBotUpdates?: PlayerState[];
   bonusCredits?: number;
   bonusMorale?: number;
+  retreatCompleted?: { extractedDowned: PlayerState[]; returnedPlayers: PlayerState[]; victory: boolean };
   events: string[];
 }
 
@@ -1334,6 +1392,10 @@ export function tickBoardingSimulation(
   }
 
   // 2. Friendly BOARDER bots — SMART SQUAD TACTICS + GUARANTEED RESCUE ACROSS THE AIRLOCK!
+  const isRetreating = boarding.phase === 'retreating';
+  if (isRetreating) {
+    boarding.airlockOpen = true;
+  }
   const humanLeader = allAllies.find((a) => !a.isBot && !a.isDowned) ?? allAllies.find((a) => !a.isBot);
   const allyAnyOnEnemy = allAllies.some((a) => !a.isBot && a.shipId === 'enemy');
   const downedOnEnemy = allAllies.filter((a) => a.isDowned && a.shipId === 'enemy');
@@ -1346,11 +1408,21 @@ export function tickBoardingSimulation(
     }
   }
   const friendlyRescueClaim = new Map<string, string>(); // botId -> downedId
-  // Assign up to 2 nearest living friendly bots on 'enemy' ship to IMMEDIATELY rescue every downed teammate!
+  // Assign up to 2 nearest living friendly bots to IMMEDIATELY rescue every downed teammate on 'enemy'!
+  // During physical retreat, also dispatch healthy bots from K-8 if not enough rescuers remain on 'enemy'.
   for (const down of downedOnEnemy) {
     const rescuers = allAllies
-      .filter((b) => b.isBot && !b.isDowned && b.shipId === 'enemy' && !b.carryingEnemyId && !friendlyRescueClaim.has(b.id))
-      .sort((a, b) => Math.hypot(a.x - down.x, a.y - down.y) - Math.hypot(b.x - down.x, b.y - down.y))
+      .filter((b) => {
+        if (!b.isBot || b.isDowned || b.carryingEnemyId || friendlyRescueClaim.has(b.id)) return false;
+        if (carryingAllyOnK8Ids.has(b.id) || busyRescueBotIds?.has(b.id)) return false;
+        return isRetreating ? (b.shipId === 'enemy' || getUnitHp5(b) >= 4) : b.shipId === 'enemy';
+      })
+      .sort((a, b) => {
+        const aOnEnemy = a.shipId === 'enemy' ? 0 : 1;
+        const bOnEnemy = b.shipId === 'enemy' ? 0 : 1;
+        if (aOnEnemy !== bOnEnemy) return aOnEnemy - bOnEnemy;
+        return Math.hypot(a.x - down.x, a.y - down.y) - Math.hypot(b.x - down.x, b.y - down.y);
+      })
       .slice(0, 2);
     for (const r of rescuers) {
       friendlyRescueClaim.set(r.id, down.id);
@@ -1372,7 +1444,7 @@ export function tickBoardingSimulation(
     }
   }
   const maxBotPrisonerCarriers = enemyShip.surrendered || livingEnemyCount <= 2 ? 2 : 1;
-  if (uncapturedDownedEnemies.length > 0 && activeBotCarriers < maxBotPrisonerCarriers) {
+  if (!isRetreating && uncapturedDownedEnemies.length > 0 && activeBotCarriers < maxBotPrisonerCarriers) {
     const slots = maxBotPrisonerCarriers - activeBotCarriers;
     const candidateBots = allAllies.filter(
       (b) =>
@@ -1497,6 +1569,42 @@ export function tickBoardingSimulation(
 
     // HIGHEST PRIORITY: If assigned to rescue a downed teammate on the enemy ship, sprint to carry them home to K-8 Medbay!
     const rescueTargetId = friendlyRescueClaim.get(bot.id);
+    if (rescueTargetId && isRetreating && shipId === 'k8') {
+      const downed = players.get(rescueTargetId);
+      if (downed && downed.isDowned && downed.shipId === 'enemy') {
+        boarding.airlockOpen = true;
+        if (bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+          bot.shipId = 'enemy';
+          bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
+          bot.y = BOARDING_BRIDGE.landingY;
+          bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          result.movedPlayers.push(bot);
+          result.events.push(`🚑 AI ${bot.name} quay lại tàu địch để khiêng ${downed.name} về Tàu K-8!`);
+        } else {
+          const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+          const onBridgeApproach = dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0);
+          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+          stepUnitToward(
+            fake,
+            onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+            onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+            198,
+            dtSec,
+            now,
+            onBridgeApproach
+          );
+          bot.x = fake.x;
+          bot.y = fake.y;
+          bot.vx = fake.vx;
+          bot.vy = fake.vy;
+          bot.facing = fake.facing;
+          bot.isMoving = fake.isMoving;
+          bot.roomId = fake.roomId;
+          result.movedPlayers.push(bot);
+        }
+        continue;
+      }
+    }
     if (rescueTargetId && shipId === 'enemy') {
       const downed = players.get(rescueTargetId);
       if (downed && downed.isDowned && downed.shipId === 'enemy') {
@@ -1742,6 +1850,51 @@ export function tickBoardingSimulation(
           onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
           onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
           190,
+          dtSec,
+          now,
+          onBridgeApproach
+        );
+        bot.x = fake.x;
+        bot.y = fake.y;
+        bot.vx = fake.vx;
+        bot.vy = fake.vy;
+        bot.facing = fake.facing;
+        bot.isMoving = fake.isMoving;
+        bot.roomId = fake.roomId;
+        result.movedPlayers.push(bot);
+      }
+      continue;
+    }
+
+    // PHYSICAL RETREAT: Living AI bots on the enemy ship who aren't rescuing or carrying anyone walk back across the bridge!
+    if (isRetreating) {
+      if (shipId === 'enemy') {
+        const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+        if (dAir <= 115 && !boarding.airlockOpen) {
+          boarding.airlockOpen = true;
+        }
+        if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+          const botLand = clampToWalkable(
+            SHIP_AIRLOCK.portalX + ((myIdx % 3) - 1) * 24,
+            SHIP_AIRLOCK.portalY,
+            SHIP_AIRLOCK.portalX,
+            SHIP_AIRLOCK.portalY
+          );
+          bot.shipId = 'k8';
+          bot.x = botLand.x;
+          bot.y = botLand.y;
+          bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          result.movedPlayers.push(bot);
+          result.events.push(`↩ AI ${bot.name} đã rút lui an toàn qua cầu về Tàu K-8!`);
+          continue;
+        }
+        const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
+        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+        stepUnitToward(
+          fake,
+          onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
+          onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
+          196,
           dtSec,
           now,
           onBridgeApproach
@@ -2414,6 +2567,26 @@ export function tickBoardingSimulation(
   } else if (!boarding.weather && boarding.nextWeatherAt && now >= boarding.nextWeatherAt && boarding.phase === 'engaged') {
     boarding.weather = spawnRandomBoardingWeather(now);
     result.events.push(`⚡ ${boarding.weather.title} ${boarding.weather.description}`);
+  }
+
+  // 6. Finalize physical retreat once nobody remains on the enemy ship (or safety fallback if zero living bots exist)
+  if (boarding.phase === 'retreating') {
+    const remainingOnEnemy = allAllies.filter((a) => a.shipId === 'enemy');
+    const livingBotsAnywhere = allAllies.filter((a) => a.isBot && !a.isDowned);
+    const onlyDownedLeftNoBots =
+      remainingOnEnemy.length > 0 &&
+      remainingOnEnemy.every((a) => a.isDowned) &&
+      livingBotsAnywhere.length === 0 &&
+      now - (boarding.retreatStartedAt ?? now) >= 8000;
+    if (remainingOnEnemy.length === 0 || onlyDownedLeftNoBots) {
+      const finished = retreatFromBoarding(boarding, allAllies, now);
+      result.retreatCompleted = finished;
+      result.events.push(
+        finished.victory
+          ? `🏆 Hoàn tất rút lui thắng lợi! Đã đưa ${finished.extractedDowned.length} đồng đội bị thương về Phòng khám.`
+          : `✅ Toàn đội đã rút lui về Tàu K-8 an toàn! (${finished.extractedDowned.length} đồng đội bị thương đã vào Phòng khám.)`
+      );
+    }
   }
 
   return result;
