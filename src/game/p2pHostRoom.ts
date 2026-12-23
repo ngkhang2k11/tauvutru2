@@ -184,10 +184,13 @@ import {
   DOCTOR_REVIVE_PAY,
   INITIAL_CREDITS,
   NON_DOCTOR_REVIVE_PAY,
+  MAX_TRANSFER_AMOUNT,
+  MIN_TRANSFER_AMOUNT,
   canBuyCanteenItem,
   canJobDoMission,
   canJobRepair,
   canJobWeldBreach,
+  computeAiCreditTransfers,
   computeDynamicBotJobReassignments,
   computeWorkSalary,
   getBrainSpecialtyForJob,
@@ -378,6 +381,7 @@ export class P2PHostRoom {
   private blackoutCooldowns = new Map<string, number>();
   private damageCooldowns = new Map<string, number>();
   private lastJobSwitchAt = new Map<string, number>();
+  private lastAiTransferAt = new Map<string, number>();
   private nextJobRebalanceAt = 0;
   private nextSurpriseAmbushAt = 0;
   private lastFlashlightDrainAt = 0;
@@ -4305,6 +4309,58 @@ export class P2PHostRoom {
         });
         break;
       }
+
+      case 'transfer_credits': {
+        const sender = this.players.get(senderId);
+        const target = this.players.get(msg.targetId);
+        if (!sender || !target || sender.id === target.id) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Không tìm thấy người nhận hợp lệ.' });
+          return;
+        }
+        if (sender.isDead || target.isDead) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Chỉ có thể chuyển khoản cho thành viên còn sống.' });
+          return;
+        }
+        const amount = Math.floor(Number(msg.amount));
+        if (!Number.isFinite(amount) || amount < MIN_TRANSFER_AMOUNT || amount > MAX_TRANSFER_AMOUNT) {
+          this.transport.sendTo(senderId, {
+            type: 'error',
+            message: `Số tiền chuyển phải từ ${MIN_TRANSFER_AMOUNT} đến ${MAX_TRANSFER_AMOUNT}🪙.`,
+          });
+          return;
+        }
+        const senderCredits = sender.credits ?? INITIAL_CREDITS;
+        if (senderCredits < amount) {
+          this.transport.sendTo(senderId, {
+            type: 'error',
+            message: `Không đủ tiền để chuyển (hiện có ${senderCredits}🪙).`,
+          });
+          return;
+        }
+        sender.credits = senderCredits - amount;
+        target.credits = (target.credits ?? INITIAL_CREDITS) + amount;
+        this.transport.broadcast({
+          type: 'player_rescue_state',
+          playerId: sender.id,
+          credits: sender.credits,
+        });
+        this.transport.broadcast({
+          type: 'player_rescue_state',
+          playerId: target.id,
+          credits: target.credits,
+        });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'morale_boosted',
+            message: `💸 ${sender.name} đã chuyển ${amount}🪙 cho ${target.name}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
     }
   }
 
@@ -5558,6 +5614,39 @@ export class P2PHostRoom {
             type: 'player_rescue_state',
             playerId: bot.id,
             job: ch.newJob,
+          });
+        }
+
+        // AI mutual-aid credit transfers to broke/hungry humans & fellow AI teammates!
+        const aiTransfers = computeAiCreditTransfers(playerStates, this.lastAiTransferAt, now, 2);
+        for (const tr of aiTransfers) {
+          const fromP = this.players.get(tr.fromId);
+          const toP = this.players.get(tr.toId);
+          if (!fromP || !toP) continue;
+          const fromCredits = fromP.credits ?? INITIAL_CREDITS;
+          if (fromCredits < tr.amount) continue;
+          fromP.credits = fromCredits - tr.amount;
+          toP.credits = (toP.credits ?? INITIAL_CREDITS) + tr.amount;
+          this.lastAiTransferAt.set(tr.fromId, now);
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: fromP.id,
+            credits: fromP.credits,
+          });
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: toP.id,
+            credits: toP.credits,
+          });
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: this.hazards,
+            event: {
+              id: makeId(),
+              kind: 'morale_boosted',
+              message: `🤝 AI ${fromP.name} đã chuyển ${tr.amount}🪙 hỗ trợ ${toP.name}${tr.reason.startsWith('hungry') ? ' mua đồ ăn' : ''}!`,
+              timestamp: now,
+            },
           });
         }
       }

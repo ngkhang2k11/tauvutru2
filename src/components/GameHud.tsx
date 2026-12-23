@@ -237,6 +237,7 @@ interface GameHudProps {
   onSpawnBossBattle?: () => void;
   onTriggerCounterRaid?: () => void;
   onSetPerfMode?: (perfMode: 'normal' | 'eco') => void;
+  onTransferCredits?: (targetId: string, amount: number) => void;
 }
 
 const SUIT_MAP = new Map(SUIT_COLORS.map((c) => [c.id, c.primary]));
@@ -352,6 +353,7 @@ export const GameHud = memo(function GameHud({
   onSpawnBossBattle,
   onTriggerCounterRaid,
   onSetPerfMode,
+  onTransferCredits,
 }: GameHudProps) {
   const [panel, setPanel] = useState<'none' | 'crew' | 'chat'>('none');
   const [dismissedReportId, setDismissedReportId] = useState<string | null>(null);
@@ -1844,25 +1846,67 @@ export const GameHud = memo(function GameHud({
                       )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1">
-                      <span className="font-mono-num text-[10px] text-slate-400">
-                        {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
-                      </span>
-                      {p.isBot && !p.isDead && onSetSquadRole && (() => {
-                        const curRole = p.squadRole ?? (p.boardingRole === 'stay_behind' ? 'caretaker' : 'assault');
-                        const meta = SQUAD_ROLE_META[curRole];
-                        const nextRole = cycleSquadRole(curRole);
-                        return (
-                          <button
-                            type="button"
-                            onClick={() => onSetSquadRole(p.id, nextRole)}
-                            title={`Chế độ: ${meta.label} — bấm đổi sang ${SQUAD_ROLE_META[nextRole].label}`}
-                            className="rounded px-1.5 py-0.5 text-[9px] font-bold text-slate-950 transition hover:brightness-110 active:scale-95"
-                            style={{ backgroundColor: meta.color }}
-                          >
-                            {meta.badge} {meta.shortLabel}
-                          </button>
-                        );
-                      })()}
+                      <div className="flex items-center gap-1">
+                        {!p.isDead && (() => {
+                          const pCred = p.credits ?? INITIAL_CREDITS;
+                          const isBroke = pCred < 22;
+                          return (
+                            <span
+                              className={`font-mono-num rounded px-1 py-0.5 text-[9px] font-bold ${
+                                isBroke
+                                  ? 'border border-rose-400/60 bg-rose-950/80 text-rose-200 animate-pulse'
+                                  : 'bg-amber-500/15 text-amber-200'
+                              }`}
+                              title={isBroke ? 'Sắp hết tiền — có thể chuyển khoản hỗ trợ' : 'Số dư tiền lương'}
+                            >
+                              {pCred}🪙
+                            </span>
+                          );
+                        })()}
+                        <span className="font-mono-num text-[10px] text-slate-400">
+                          {p.id === selfId ? 'Máy' : p.isBot ? 'AI' : p.linkMode === 'p2p' ? 'P2P' : 'Relay'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {p.id !== selfId && !p.isDead && !selfIsDead && onTransferCredits && selfCredits >= 20 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onTransferCredits(p.id, 20)}
+                              title={`Chuyển 20🪙 cho ${p.name}`}
+                              className="rounded border border-amber-400/60 bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold text-amber-200 hover:bg-amber-500/35 active:scale-95"
+                            >
+                              +20
+                            </button>
+                            {selfCredits >= 50 && (
+                              <button
+                                type="button"
+                                onClick={() => onTransferCredits(p.id, 50)}
+                                title={`Chuyển 50🪙 cho ${p.name}`}
+                                className="rounded border border-amber-400/60 bg-amber-500/25 px-1 py-0.5 text-[9px] font-bold text-amber-100 hover:bg-amber-500/40 active:scale-95"
+                              >
+                                +50
+                              </button>
+                            )}
+                          </>
+                        )}
+                        {p.isBot && !p.isDead && onSetSquadRole && (() => {
+                          const curRole = p.squadRole ?? (p.boardingRole === 'stay_behind' ? 'caretaker' : 'assault');
+                          const meta = SQUAD_ROLE_META[curRole];
+                          const nextRole = cycleSquadRole(curRole);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => onSetSquadRole(p.id, nextRole)}
+                              title={`Chế độ: ${meta.label} — bấm đổi sang ${SQUAD_ROLE_META[nextRole].label}`}
+                              className="rounded px-1.5 py-0.5 text-[9px] font-bold text-slate-950 transition hover:brightness-110 active:scale-95"
+                              style={{ backgroundColor: meta.color }}
+                            >
+                              {meta.badge} {meta.shortLabel}
+                            </button>
+                          );
+                        })()}
+                      </div>
                     </div>
                   </li>
                 );

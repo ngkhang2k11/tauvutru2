@@ -1296,6 +1296,7 @@ export type ClientToServerMessage =
   | { type: 'helm_sos_rescued'; shipName?: string }
   | { type: 'trigger_counter_raid' }
   | { type: 'set_perf_mode'; perfMode: 'normal' | 'eco' }
+  | { type: 'transfer_credits'; targetId: string; amount: number }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =

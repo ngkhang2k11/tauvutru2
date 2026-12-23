@@ -1218,3 +1218,105 @@ export function canBuyCanteenItem(
   }
   return { ok: true, item };
 }
+
+export const MIN_TRANSFER_AMOUNT = 5;
+export const MAX_TRANSFER_AMOUNT = 500;
+export const AI_TRANSFER_NEEDY_CREDITS = 22;
+export const AI_TRANSFER_HUNGRY_CREDITS = 35;
+export const AI_TRANSFER_SENDER_MIN_CREDITS = 85;
+export const AI_TRANSFER_AMOUNT = 30;
+export const AI_TRANSFER_COOLDOWN_MS = 22_000;
+
+export interface AiCreditTransfer {
+  fromId: string;
+  toId: string;
+  amount: number;
+  reason: 'hungry_human' | 'broke_human' | 'hungry_ai' | 'broke_ai';
+}
+
+/**
+ * Picks up to `maxTransfers` mutual-aid credit transfers from wealthier living AI bots
+ * to broke or hungry crewmates (prioritizing humans so players never starve without money).
+ */
+export function computeAiCreditTransfers(
+  players: Iterable<{
+    id: string;
+    isBot?: boolean;
+    isDead?: boolean;
+    credits?: number;
+    vitals?: { hunger?: number };
+  }>,
+  lastTransferAt: Map<string, number>,
+  now: number,
+  maxTransfers = 2
+): AiCreditTransfer[] {
+  const list = Array.from(players).filter((p) => !p.isDead);
+  const donors = list
+    .filter((p) => {
+      if (!p.isBot) return false;
+      const credits = p.credits ?? INITIAL_CREDITS;
+      if (credits < 55) return false;
+      const lastAt = lastTransferAt.get(p.id) ?? 0;
+      return now - lastAt >= AI_TRANSFER_COOLDOWN_MS;
+    })
+    .sort((a, b) => (b.credits ?? INITIAL_CREDITS) - (a.credits ?? INITIAL_CREDITS));
+
+  if (donors.length === 0) return [];
+
+  const recipients = list
+    .map((p) => {
+      const credits = p.credits ?? INITIAL_CREDITS;
+      const hunger = p.vitals?.hunger ?? 100;
+      const isHungry = hunger < 60;
+      const needsHelp =
+        credits < AI_TRANSFER_NEEDY_CREDITS || (isHungry && credits < AI_TRANSFER_HUNGRY_CREDITS);
+      if (!needsHelp) return null;
+      const priority =
+        !p.isBot && isHungry
+          ? 0
+          : !p.isBot
+          ? 1
+          : isHungry
+          ? 2
+          : 3;
+      const reason: AiCreditTransfer['reason'] =
+        !p.isBot && isHungry
+          ? 'hungry_human'
+          : !p.isBot
+          ? 'broke_human'
+          : isHungry
+          ? 'hungry_ai'
+          : 'broke_ai';
+      return { p, credits, hunger, priority, reason };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null)
+    .sort((a, b) => a.priority - b.priority || a.credits - b.credits || a.hunger - b.hunger);
+
+  const transfers: AiCreditTransfer[] = [];
+  const usedDonors = new Set<string>();
+  const usedRecipients = new Set<string>();
+
+  for (const rec of recipients) {
+    if (transfers.length >= maxTransfers) break;
+    if (usedRecipients.has(rec.p.id)) continue;
+    const minNeeded = rec.priority <= 1 ? 55 : AI_TRANSFER_SENDER_MIN_CREDITS;
+    const donor = donors.find(
+      (d) => d.id !== rec.p.id && !usedDonors.has(d.id) && (d.credits ?? INITIAL_CREDITS) >= minNeeded
+    );
+    if (!donor) continue;
+    const donorCredits = donor.credits ?? INITIAL_CREDITS;
+    const amount = donorCredits >= AI_TRANSFER_SENDER_MIN_CREDITS ? AI_TRANSFER_AMOUNT : 20;
+    if (donorCredits - amount < 25) continue;
+    usedDonors.add(donor.id);
+    usedRecipients.add(rec.p.id);
+    transfers.push({
+      fromId: donor.id,
+      toId: rec.p.id,
+      amount,
+      reason: rec.reason,
+    });
+  }
+
+  return transfers;
+}
+

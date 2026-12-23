@@ -1618,6 +1618,11 @@ export default function App() {
               sound.playClick();
               netRef.current?.sendSetSquadRole(botId, role);
             }}
+            onTransferCredits={(targetId, amount) => {
+              sound.unlock();
+              sound.playShieldCharge();
+              netRef.current?.sendTransferCredits(targetId, amount);
+            }}
             onDeployTactical={(kind) => {
               sound.unlock();
               sound.playClick();

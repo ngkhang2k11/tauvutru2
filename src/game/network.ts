@@ -997,6 +997,10 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'set_squad_role', botId, role });
   }
 
+  sendTransferCredits(targetId: string, amount: number): void {
+    this.sendCommand({ type: 'transfer_credits', targetId, amount });
+  }
+
   sendDeployTactical(kind: TacticalDeployableKind): void {
     this.sendCommand({ type: 'deploy_tactical', kind });
   }

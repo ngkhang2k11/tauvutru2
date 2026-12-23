@@ -185,10 +185,13 @@ import {
   DOCTOR_REVIVE_PAY,
   INITIAL_CREDITS,
   NON_DOCTOR_REVIVE_PAY,
+  MAX_TRANSFER_AMOUNT,
+  MIN_TRANSFER_AMOUNT,
   canBuyCanteenItem,
   canJobDoMission,
   canJobRepair,
   canJobWeldBreach,
+  computeAiCreditTransfers,
   computeDynamicBotJobReassignments,
   computeWorkSalary,
   getBrainSpecialtyForJob,
@@ -346,6 +349,7 @@ interface RoomRecord {
   blackoutCooldowns: Map<string, number>;
   damageCooldowns: Map<string, number>;
   lastJobSwitchAt: Map<string, number>;
+  lastAiTransferAt: Map<string, number>;
   nextJobRebalanceAt: number;
   nextSurpriseAmbushAt: number;
   lastVentAt: Map<string, number>;
@@ -1078,6 +1082,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         blackoutCooldowns: new Map(),
         damageCooldowns: new Map(),
         lastJobSwitchAt: new Map(),
+        lastAiTransferAt: new Map(),
         nextJobRebalanceAt: now + 8000,
         nextSurpriseAmbushAt: now + getNextSurpriseAmbushDelayMs(0, true),
         lastVentAt: new Map(),
@@ -4240,6 +4245,55 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       });
       break;
     }
+
+    case 'transfer_credits': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const sender = room.players.get(client.id);
+      const target = room.players.get(msg.targetId);
+      if (!sender || !target || sender.state.id === target.state.id) {
+        send(client.ws, { type: 'error', message: 'Không tìm thấy người nhận hợp lệ.' });
+        return;
+      }
+      if (sender.state.isDead || target.state.isDead) {
+        send(client.ws, { type: 'error', message: 'Chỉ có thể chuyển khoản cho thành viên còn sống.' });
+        return;
+      }
+      const amount = Math.floor(Number(msg.amount));
+      if (!Number.isFinite(amount) || amount < MIN_TRANSFER_AMOUNT || amount > MAX_TRANSFER_AMOUNT) {
+        send(client.ws, { type: 'error', message: `Số tiền chuyển phải từ ${MIN_TRANSFER_AMOUNT} đến ${MAX_TRANSFER_AMOUNT}🪙.` });
+        return;
+      }
+      const senderCredits = sender.state.credits ?? INITIAL_CREDITS;
+      if (senderCredits < amount) {
+        send(client.ws, { type: 'error', message: `Không đủ tiền để chuyển (hiện có ${senderCredits}🪙).` });
+        return;
+      }
+      sender.state.credits = senderCredits - amount;
+      target.state.credits = (target.state.credits ?? INITIAL_CREDITS) + amount;
+      broadcast(room, {
+        type: 'player_rescue_state',
+        playerId: sender.state.id,
+        credits: sender.state.credits,
+      });
+      broadcast(room, {
+        type: 'player_rescue_state',
+        playerId: target.state.id,
+        credits: target.state.credits,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'morale_boosted',
+          message: `💸 ${sender.state.name} đã chuyển ${amount}🪙 cho ${target.state.name}!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
   }
 }
 
@@ -5929,6 +5983,39 @@ async function startServer(): Promise<void> {
               type: 'player_rescue_state',
               playerId: botEntry.state.id,
               job: ch.newJob,
+            });
+          }
+
+          // AI mutual-aid credit transfers to broke/hungry humans & fellow AI teammates!
+          const aiTransfers = computeAiCreditTransfers(playerStates, room.lastAiTransferAt, now, 2);
+          for (const tr of aiTransfers) {
+            const fromEntry = room.players.get(tr.fromId);
+            const toEntry = room.players.get(tr.toId);
+            if (!fromEntry || !toEntry) continue;
+            const fromCredits = fromEntry.state.credits ?? INITIAL_CREDITS;
+            if (fromCredits < tr.amount) continue;
+            fromEntry.state.credits = fromCredits - tr.amount;
+            toEntry.state.credits = (toEntry.state.credits ?? INITIAL_CREDITS) + tr.amount;
+            room.lastAiTransferAt.set(tr.fromId, now);
+            broadcast(room, {
+              type: 'player_rescue_state',
+              playerId: fromEntry.state.id,
+              credits: fromEntry.state.credits,
+            });
+            broadcast(room, {
+              type: 'player_rescue_state',
+              playerId: toEntry.state.id,
+              credits: toEntry.state.credits,
+            });
+            broadcast(room, {
+              type: 'hazard_state',
+              hazards: room.hazards,
+              event: {
+                id: crypto.randomUUID(),
+                kind: 'morale_boosted',
+                message: `🤝 AI ${fromEntry.state.name} đã chuyển ${tr.amount}🪙 hỗ trợ ${toEntry.state.name}${tr.reason.startsWith('hungry') ? ' mua đồ ăn' : ''}!`,
+                timestamp: now,
+              },
             });
           }
         }
