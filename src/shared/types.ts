@@ -1032,6 +1032,10 @@ export interface BoardingState {
   battleStats?: Record<string, BoardingBattleEntry>;
   /** Summary of the most recently finished boarding battle */
   lastBattleReport?: BoardingBattleReport | null;
+  /** Cooldown timestamps for AI tactical smoke bombs and laser mines */
+  aiNextEnemySmokeAt?: number;
+  aiNextEnemyMineAt?: number;
+  aiNextAllySmokeAt?: number;
 }
 
 export type VoyageEventKind = 'magnetic_storm' | 'sos_ship' | 'merchant_ship';

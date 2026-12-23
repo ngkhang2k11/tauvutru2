@@ -23,6 +23,7 @@ import {
   MINE_TRIGGER_RADIUS,
   addPrisonerToBrig,
   canEnemyShipSurrender,
+  createDeployable,
   findBestCoverSpot,
   getWeaponStatsFromUpgrades,
   initializeBossFeatures,
@@ -888,8 +889,11 @@ export function tickBoardingSimulation(
 
   const allAllies = Array.from(players.values()).filter((p) => !p.isDead);
 
-  // 1. Tick ENEMY SHIP AI crew (tactical squad defenders, engineers, medics who carry downed teammates in pairs to Medbay, regrouping counter-boarders!)
-  const enemySquadAnchor = enemyShip.crew.find((c) => !c.isDowned && c.shipId === 'enemy' && (c.role === 'defender' || c.role === 'counter_boarder'));
+  // 1. Tick ENEMY SHIP AI crew (focus-fire, captain aura, smoke/mines, flanking, active objective defense, medbay rescue!)
+  const enemyCaptain = enemyShip.crew.find((c) => c.isCommander && !c.isDowned && !c.inBrig);
+  const enemySquadAnchor =
+    enemyCaptain ??
+    enemyShip.crew.find((c) => !c.isDowned && c.shipId === 'enemy' && (c.role === 'defender' || c.role === 'counter_boarder'));
   const hasLivingEnemyEngineer = enemyShip.crew.some((c) => !c.isDowned && c.shipId === 'enemy' && c.role === 'engineer');
   const fallbackEnemyRepairerId =
     !hasLivingEnemyEngineer && enemyShip.sabotagedRooms.length > 0
@@ -897,6 +901,10 @@ export function tickBoardingSimulation(
           .filter((c) => !c.isDowned && c.shipId === 'enemy' && c.role === 'defender')
           .sort((a, b) => b.hp5 - a.hp5)[0]?.id ?? null
       : null;
+  const enemyFocusTargetIds = new Set<string>();
+  const allyFocusTargetIds = new Set<string>();
+  if (!boarding.deployables) boarding.deployables = [];
+
   for (let ei = 0; ei < enemyShip.crew.length; ei++) {
     const en = enemyShip.crew[ei];
     if (en.isDowned) {
@@ -907,18 +915,30 @@ export function tickBoardingSimulation(
     }
     en.fireCd = Math.max(0, en.fireCd - dtSec);
 
-    // Tactical target selection: prioritize CLOSEST + LOWEST-HP living ally WITH clear wall-free & smoke-free line of sight!
+    // Tactical target selection: prioritize objective capturers, medics, low-HP targets, and squad focus-fire!
     let bestAlly: PlayerState | null = null;
     let bestAllyDist = Infinity;
     let bestAllyScore = Infinity;
     let bestVisibleAlly: PlayerState | null = null;
     let bestVisibleDist = Infinity;
     let bestVisibleScore = Infinity;
+    const obj = boarding.objectives;
     for (const al of allAllies) {
       if (al.isDowned || (al.shipId ?? 'k8') !== en.shipId) continue;
       const d = Math.hypot(al.x - en.x, al.y - en.y);
       const hpWeight = getUnitHp5(al) * 24;
-      const score = d + hpWeight;
+      let roleBonus = 0;
+      if (al.squadRole === 'medic') roleBonus -= 95;
+      if (al.carryingEnemyId) roleBonus -= 85; // Stop prisoner escorts!
+      if (al.shipId === 'enemy' && al.roomId === 'helm') roleBonus -= 120; // Stop bridge capture!
+      if (obj && !obj.coreSabotage.completed && Math.hypot(al.x - obj.coreSabotage.x, al.y - obj.coreSabotage.y) <= 155) {
+        roleBonus -= 120;
+      }
+      if (obj && !obj.hostageRescue.rescued && Math.hypot(al.x - obj.hostageRescue.x, al.y - obj.hostageRescue.y) <= 155) {
+        roleBonus -= 90;
+      }
+      if (enemyFocusTargetIds.has(al.id)) roleBonus -= 65; // Coordinated focus fire!
+      const score = d + hpWeight + roleBonus;
       if (score < bestAllyScore) {
         bestAllyScore = score;
         bestAlly = al;
@@ -936,12 +956,22 @@ export function tickBoardingSimulation(
       }
     }
 
+    if (bestVisibleAlly) {
+      enemyFocusTargetIds.add(bestVisibleAlly.id);
+    }
+
+    const nearCaptainAura =
+      Boolean(enemyCaptain) &&
+      enemyCaptain!.shipId === en.shipId &&
+      Math.hypot(enemyCaptain!.x - en.x, enemyCaptain!.y - en.y) <= 260;
+
     if (bestVisibleAlly && en.fireCd <= 0 && !enemyShip.surrendered) {
-      // Predictive lead shot aiming slightly ahead of moving targets
-      const leadT = Math.min(0.32, bestVisibleDist / 480);
-      const tx = bestVisibleAlly.x + bestVisibleAlly.vx * leadT * 0.45;
-      const ty = bestVisibleAlly.y + bestVisibleAlly.vy * leadT * 0.45;
-      const a = Math.atan2(ty - en.y, tx - en.x) + (Math.random() - 0.5) * 0.09;
+      // Predictive lead shot aiming ahead of moving targets (tighter under Captain aura!)
+      const leadT = Math.min(0.36, bestVisibleDist / 490);
+      const tx = bestVisibleAlly.x + bestVisibleAlly.vx * leadT * 0.62;
+      const ty = bestVisibleAlly.y + bestVisibleAlly.vy * leadT * 0.62;
+      const spread = nearCaptainAura ? 0.05 : 0.09;
+      const a = Math.atan2(ty - en.y, tx - en.x) + (Math.random() - 0.5) * spread;
       en.facing = a;
       boarding.projectiles.push({
         id: idGen(),
@@ -950,14 +980,47 @@ export function tickBoardingSimulation(
         ownerId: en.id,
         x: en.x + Math.cos(a) * 22,
         y: en.y + Math.sin(a) * 22,
-        vx: Math.cos(a) * 490,
-        vy: Math.sin(a) * 490,
+        vx: Math.cos(a) * 500,
+        vy: Math.sin(a) * 500,
         color: en.isCommander ? '#fb7185' : '#f87171',
         dmg: en.isCommander ? 2 : 1,
         life: 0.98,
       });
-      en.fireCd = (en.isCommander ? 0.65 : 0.8) + Math.random() * 0.35;
+      const baseCd = (en.isCommander ? 0.65 : 0.8) + Math.random() * 0.35;
+      en.fireCd = nearCaptainAura ? baseCd * 0.82 : baseCd;
       boarding.phase = 'engaged';
+    }
+
+    // Enemy tactical smoke bomb when critically low HP under fire or shielding a downed ally
+    const activeEnemySmoke = boarding.deployables.filter((d) => d.team === 'enemy' && d.kind === 'smoke_bomb' && now < d.expiresAt).length;
+    if (
+      !enemyShip.surrendered &&
+      activeEnemySmoke < 2 &&
+      now >= (boarding.aiNextEnemySmokeAt ?? 0) &&
+      bestVisibleAlly &&
+      (en.hp5 <= 4 || Boolean(en.carryingTargetId))
+    ) {
+      boarding.deployables.push(createDeployable('smoke_bomb', en.shipId, 'enemy', en.id, en.x, en.y, now, idGen));
+      boarding.aiNextEnemySmokeAt = now + 22_000;
+      result.events.push(`💨 Lính địch ${en.name} ném bom khói che chắn chiến thuật!`);
+    }
+
+    // Enemy defenders plant tactical laser mines at key chokepoints (Bridge / Reactor Core / Airlock)
+    const activeEnemyMines = boarding.deployables.filter((d) => d.team === 'enemy' && d.kind === 'laser_mine').length;
+    if (
+      !enemyShip.surrendered &&
+      en.role === 'defender' &&
+      en.shipId === 'enemy' &&
+      activeEnemyMines < 2 &&
+      now >= (boarding.aiNextEnemyMineAt ?? 0) &&
+      (en.roomId === 'helm' || en.roomId === 'main_engine' || Math.hypot(en.x - SHIP_AIRLOCK.portalX, en.y - SHIP_AIRLOCK.portalY) < 280) &&
+      bestAlly &&
+      bestAllyDist > 120 &&
+      bestAllyDist < 420
+    ) {
+      boarding.deployables.push(createDeployable('laser_mine', 'enemy', 'enemy', en.id, en.x, en.y, now, idGen));
+      boarding.aiNextEnemyMineAt = now + 30_000;
+      result.events.push(`⚠ Địch vừa gài mìn laser phòng thủ tại khoang tàu địch!`);
     }
 
     // Rescue duty: ANY healthy medic or nearby defender immediately rescues downed RED-named teammates in pairs!
@@ -1181,31 +1244,49 @@ export function tickBoardingSimulation(
         continue;
       }
       const sep = computeSquadSeparation(enemyShip.crew, en.id, en.shipId, en.x, en.y);
-      const ideal = 215;
+      const ideal = en.role === 'medic' ? 270 : 215;
       const toAllyAngle = Math.atan2(target.y - en.y, target.x - en.x);
-      const strafeDir = (ei % 2 === 0 ? 1 : -1) * (Math.floor(now / 1800) % 2 === 0 ? 1 : -1);
+      // Coordinated pincer flank: even/odd units split left & right to create crossfire!
+      const pincerSign = ei % 2 === 0 ? 1 : -1;
+      const strafeDir = pincerSign * (Math.floor(now / 1800) % 2 === 0 ? 1 : -1);
       if (targetDist > ideal + 45) {
-        const flankAngle = toAllyAngle + strafeDir * 0.28;
-        const gx = en.x + Math.cos(flankAngle) * 130 + sep.dx;
-        const gy = en.y + Math.sin(flankAngle) * 130 + sep.dy;
-        stepUnitToward(en, gx, gy, enemySpeed * 0.94, dtSec, now);
+        const flankAngle = toAllyAngle + pincerSign * 0.48;
+        const gx = en.x + Math.cos(flankAngle) * 140 + sep.dx;
+        const gy = en.y + Math.sin(flankAngle) * 140 + sep.dy;
+        stepUnitToward(en, gx, gy, enemySpeed * 0.98, dtSec, now);
       } else if (targetDist < ideal - 65) {
-        const backX = en.x - Math.cos(toAllyAngle) * 125 + Math.cos(toAllyAngle + Math.PI / 2) * 75 * strafeDir + sep.dx;
-        const backY = en.y - Math.sin(toAllyAngle) * 125 + Math.sin(toAllyAngle + Math.PI / 2) * 75 * strafeDir + sep.dy;
-        stepUnitToward(en, backX, backY, enemySpeed * 0.96, dtSec, now);
+        const backX = en.x - Math.cos(toAllyAngle) * 125 + Math.cos(toAllyAngle + Math.PI / 2) * 80 * strafeDir + sep.dx;
+        const backY = en.y - Math.sin(toAllyAngle) * 125 + Math.sin(toAllyAngle + Math.PI / 2) * 80 * strafeDir + sep.dy;
+        stepUnitToward(en, backX, backY, enemySpeed * 0.98, dtSec, now);
       } else {
-        const sx = en.x + Math.cos(toAllyAngle + Math.PI / 2) * 110 * strafeDir + sep.dx;
-        const sy = en.y + Math.sin(toAllyAngle + Math.PI / 2) * 110 * strafeDir + sep.dy;
-        stepUnitToward(en, sx, sy, enemySpeed * 0.86, dtSec, now);
+        const sx = en.x + Math.cos(toAllyAngle + Math.PI / 2) * 115 * strafeDir + sep.dx;
+        const sy = en.y + Math.sin(toAllyAngle + Math.PI / 2) * 115 * strafeDir + sep.dy;
+        stepUnitToward(en, sx, sy, enemySpeed * 0.88, dtSec, now);
       }
       continue;
     }
 
-    // Defenders rally carefully toward sabotaged rooms to protect ship repairs!
-    if (en.role === 'defender' && enemyShip.sabotagedRooms.length > 0 && en.shipId === 'enemy') {
-      const sRoom = getRoomById(enemyShip.sabotagedRooms[0]);
-      if (sRoom && Math.hypot(sRoom.waypointX - en.x, sRoom.waypointY - en.y) > 95) {
-        stepUnitToward(en, sRoom.waypointX, sRoom.waypointY, enemySpeed * 0.92, dtSec, now);
+    // Active objective defense: intercept Bridge capture, Reactor Core sabotage, Hostage rescue, or sabotaged rooms!
+    if ((en.role === 'defender' || en.isCommander) && en.shipId === 'enemy') {
+      let defendX: number | null = null;
+      let defendY: number | null = null;
+      if ((boarding.bridgeCaptureProgress ?? 0) > 0.2) {
+        const helm = getRoomById('helm');
+        defendX = helm?.waypointX ?? null;
+        defendY = helm?.waypointY ?? null;
+      } else if (boarding.objectives && !boarding.objectives.coreSabotage.completed && boarding.objectives.coreSabotage.progressSec > 0.2) {
+        defendX = boarding.objectives.coreSabotage.x;
+        defendY = boarding.objectives.coreSabotage.y;
+      } else if (boarding.objectives && !boarding.objectives.hostageRescue.rescued && boarding.objectives.hostageRescue.progressSec > 0.2) {
+        defendX = boarding.objectives.hostageRescue.x;
+        defendY = boarding.objectives.hostageRescue.y;
+      } else if (enemyShip.sabotagedRooms.length > 0) {
+        const sRoom = getRoomById(enemyShip.sabotagedRooms[0]);
+        defendX = sRoom?.waypointX ?? null;
+        defendY = sRoom?.waypointY ?? null;
+      }
+      if (defendX !== null && defendY !== null && Math.hypot(defendX - en.x, defendY - en.y) > 90) {
+        stepUnitToward(en, defendX, defendY, enemySpeed * 1.04, dtSec, now);
         continue;
       }
     }
@@ -1333,7 +1414,7 @@ export function tickBoardingSimulation(
     const myIdx = boarderIdx++;
     const shipId: ShipSide = bot.shipId ?? 'k8';
 
-    // Tactical target selection: prioritize CLOSEST + LOWEST-HP living enemy WITH clear wall-free line of sight!
+    // Smart target selection: prioritize enemy medics, engineers, K-8 raiders, captain, low-HP, and squad focus-fire!
     let nearestEn: EnemyCrewUnit | null = null;
     let bestD = Infinity;
     let bestScore = Infinity;
@@ -1343,7 +1424,13 @@ export function tickBoardingSimulation(
     for (const en of enemyShip.crew) {
       if (en.isDowned || en.inBrig || en.shipId !== shipId) continue;
       const d = Math.hypot(en.x - bot.x, en.y - bot.y);
-      const score = d + en.hp5 * 24;
+      let roleBonus = 0;
+      if (en.role === 'medic') roleBonus -= 110; // Cut off enemy healing/revives first!
+      if (en.role === 'engineer') roleBonus -= 85;
+      if (en.shipId === 'k8') roleBonus -= 120; // Protect K-8 immediately!
+      if (en.isCommander && getUnitHp5(bot) >= 6) roleBonus -= 60;
+      if (allyFocusTargetIds.has(en.id)) roleBonus -= 65; // Coordinated focus fire!
+      const score = d + en.hp5 * 24 + roleBonus;
       if (score < bestScore) {
         bestScore = score;
         bestD = d;
@@ -1361,13 +1448,17 @@ export function tickBoardingSimulation(
       }
     }
 
+    if (visibleEn) {
+      allyFocusTargetIds.add(visibleEn.id);
+    }
+
     if (visibleEn && !enemyShip.surrendered) {
-      const fireChance = dtSec * (bot.squadRole === 'assault' ? 2.5 : 2.0);
+      const fireChance = dtSec * (bot.squadRole === 'assault' ? 2.7 : 2.1);
       if (Math.random() < fireChance) {
-        const leadT = Math.min(0.28, visibleD / 540);
-        const tx = visibleEn.x + visibleEn.vx * leadT * 0.45;
-        const ty = visibleEn.y + visibleEn.vy * leadT * 0.45;
-        const a = Math.atan2(ty - bot.y, tx - bot.x) + (Math.random() - 0.5) * 0.09;
+        const leadT = Math.min(0.32, visibleD / 540);
+        const tx = visibleEn.x + visibleEn.vx * leadT * 0.6;
+        const ty = visibleEn.y + visibleEn.vy * leadT * 0.6;
+        const a = Math.atan2(ty - bot.y, tx - bot.x) + (Math.random() - 0.5) * 0.06;
         bot.facing = a;
         boarding.projectiles.push({
           id: idGen(),
@@ -1376,13 +1467,27 @@ export function tickBoardingSimulation(
           ownerId: bot.id,
           x: bot.x + Math.cos(a) * 22,
           y: bot.y + Math.sin(a) * 22,
-          vx: Math.cos(a) * 540,
-          vy: Math.sin(a) * 540,
+          vx: Math.cos(a) * 555,
+          vy: Math.sin(a) * 555,
           color: '#38bdf8',
           dmg: 1,
           life: 0.92,
         });
       }
+    }
+
+    // Friendly tactical smoke bomb when rescuing a downed ally on enemy ship or retreating critically low HP!
+    const activeAllySmoke = boarding.deployables.filter((d) => d.team === 'ally' && d.kind === 'smoke_bomb' && now < d.expiresAt).length;
+    if (
+      !enemyShip.surrendered &&
+      activeAllySmoke < 2 &&
+      now >= (boarding.aiNextAllySmokeAt ?? 0) &&
+      shipId === 'enemy' &&
+      (getUnitHp5(bot) <= 3 || Boolean(friendlyRescueClaim.has(bot.id) && visibleEn))
+    ) {
+      boarding.deployables.push(createDeployable('smoke_bomb', shipId, 'ally', bot.id, bot.x, bot.y, now, idGen));
+      boarding.aiNextAllySmokeAt = now + 24_000;
+      result.events.push(`💨 AI ${bot.name} ném bom khói yểm trợ rút lui/cứu đồng đội!`);
     }
 
     // Never let boarding AI hijack a bot on K-8 that is carrying or assigned to rescue a downed teammate to Medbay!
@@ -1658,14 +1763,20 @@ export function tickBoardingSimulation(
       const hpNow = getUnitHp5(bot);
       const squadRole = bot.squadRole ?? 'assault';
 
-      // GUARD role holds defensive sandbags near the airlock bridge on K-8 unless an enemy pushes inside!
-      if (squadRole === 'guard' && shipId === 'k8') {
-        const enemyOnK8 = enemyShip.crew.find((e) => !e.isDowned && !e.inBrig && e.shipId === 'k8');
-        const guardGoalX = enemyOnK8 ? enemyOnK8.x : SHIP_AIRLOCK.portalX + ((myIdx % 2 === 0 ? -1 : 1) * 58);
-        const guardGoalY = enemyOnK8 ? enemyOnK8.y : S(455);
+      // GUARD role (and nearby healthy assault during surprise ambush) intercepts raiders on K-8 or guards the airlock!
+      const enemyOnK8 = enemyShip.crew.find((e) => !e.isDowned && !e.inBrig && e.shipId === 'k8');
+      if (shipId === 'k8' && (squadRole === 'guard' || (boarding.isCounterRaid && enemyOnK8 && hpNow >= 5))) {
+        let guardGoalX = enemyOnK8 ? enemyOnK8.x : SHIP_AIRLOCK.portalX + ((myIdx % 2 === 0 ? -1 : 1) * 58);
+        let guardGoalY = enemyOnK8 ? enemyOnK8.y : S(455);
+        if (!enemyOnK8 && boarding.isCounterRaid && boarding.objectives?.k8RaidTarget) {
+          const rt = boarding.objectives.k8RaidTarget;
+          const rRoom = rt === 'brig' ? null : getRoomById(rt);
+          guardGoalX = rt === 'brig' ? K8_BRIG_ZONE.centerX : (rRoom?.waypointX ?? guardGoalX);
+          guardGoalY = rt === 'brig' ? K8_BRIG_ZONE.centerY : (rRoom?.waypointY ?? guardGoalY);
+        }
         if (Math.hypot(guardGoalX - bot.x, guardGoalY - bot.y) > 40) {
           const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-          stepUnitToward(fake, guardGoalX, guardGoalY, 184, dtSec, now);
+          stepUnitToward(fake, guardGoalX, guardGoalY, 188, dtSec, now);
           bot.x = fake.x;
           bot.y = fake.y;
           bot.vx = fake.vx;
@@ -1816,17 +1927,25 @@ export function tickBoardingSimulation(
             } else {
               const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
               const toEn = Math.atan2(target.y - bot.y, target.x - bot.x);
-              const strafeDir = (myIdx % 2 === 0 ? 1 : -1) * (Math.floor(now / 1700) % 2 === 0 ? 1 : -1);
+              const pincerSign = myIdx % 2 === 0 ? 1 : -1;
+              const strafeDir = pincerSign * (Math.floor(now / 1700) % 2 === 0 ? 1 : -1);
+              const idealMin = squadRole === 'medic' ? 240 : 160;
+              const idealMax = squadRole === 'medic' ? 340 : 270;
               gx = target.x + sep.dx;
               gy = target.y + sep.dy;
-              if (tDist < 160) {
-                gx = bot.x - Math.cos(toEn) * 115 + Math.cos(toEn + Math.PI / 2) * 70 * strafeDir + sep.dx;
-                gy = bot.y - Math.sin(toEn) * 115 + Math.sin(toEn + Math.PI / 2) * 70 * strafeDir + sep.dy;
-                spd = 178;
-              } else if (tDist <= 270) {
-                gx = bot.x + Math.cos(toEn + Math.PI / 2) * 105 * strafeDir + sep.dx;
-                gy = bot.y + Math.sin(toEn + Math.PI / 2) * 105 * strafeDir + sep.dy;
-                spd = 164;
+              if (tDist < idealMin) {
+                gx = bot.x - Math.cos(toEn) * 120 + Math.cos(toEn + Math.PI / 2) * 75 * strafeDir + sep.dx;
+                gy = bot.y - Math.sin(toEn) * 120 + Math.sin(toEn + Math.PI / 2) * 75 * strafeDir + sep.dy;
+                spd = 180;
+              } else if (tDist > idealMax) {
+                const flankAngle = toEn + pincerSign * 0.44;
+                gx = bot.x + Math.cos(flankAngle) * 140 + sep.dx;
+                gy = bot.y + Math.sin(flankAngle) * 140 + sep.dy;
+                spd = 176;
+              } else {
+                gx = bot.x + Math.cos(toEn + Math.PI / 2) * 110 * strafeDir + sep.dx;
+                gy = bot.y + Math.sin(toEn + Math.PI / 2) * 110 * strafeDir + sep.dy;
+                spd = 166;
               }
             }
             const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
@@ -1839,6 +1958,31 @@ export function tickBoardingSimulation(
             bot.isMoving = fake.isMoving;
             bot.roomId = fake.roomId;
             result.movedPlayers.push(bot);
+          } else if (squadRole === 'assault' && !enemyShip.surrendered && boarding.objectives) {
+            // Smart objective push when area is clear: split between Core Sabotage, Hostage Rescue, and Bridge capture!
+            const obj = boarding.objectives;
+            const helm = getRoomById('helm');
+            let ox = helm?.waypointX ?? S(4100);
+            let oy = helm?.waypointY ?? S(1420);
+            if (!obj.coreSabotage.completed && myIdx % 3 === 0) {
+              ox = obj.coreSabotage.x;
+              oy = obj.coreSabotage.y;
+            } else if (!obj.hostageRescue.rescued && myIdx % 3 === 1) {
+              ox = obj.hostageRescue.x;
+              oy = obj.hostageRescue.y;
+            }
+            if (Math.hypot(ox - bot.x, oy - bot.y) > 58) {
+              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+              stepUnitToward(fake, ox, oy, 180, dtSec, now);
+              bot.x = fake.x;
+              bot.y = fake.y;
+              bot.vx = fake.vx;
+              bot.vy = fake.vy;
+              bot.facing = fake.facing;
+              bot.isMoving = fake.isMoving;
+              bot.roomId = fake.roomId;
+              result.movedPlayers.push(bot);
+            }
           } else if (humanLeader && (humanLeader.shipId ?? 'k8') === 'enemy') {
             const ang = myIdx * 1.45 + 0.5;
             const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
@@ -1923,39 +2067,70 @@ export function tickBoardingSimulation(
         continue;
       }
       if (dep.kind === 'laser_mine' && dep.armed) {
-        const triggeredBy = enemyShip.crew.find(
-          (en) =>
-            !en.isDowned &&
-            !en.inBrig &&
-            en.shipId === dep.shipId &&
-            Math.hypot(en.x - dep.x, en.y - dep.y) <= MINE_TRIGGER_RADIUS
-        );
-        if (triggeredBy) {
-          dep.armed = false;
-          boarding.deployables.splice(i, 1);
-          const owner = players.get(dep.ownerId);
-          let hits = 0;
-          let kills = 0;
-          for (const en of enemyShip.crew) {
-            if (en.isDowned || en.inBrig || en.shipId !== dep.shipId) continue;
-            if (Math.hypot(en.x - dep.x, en.y - dep.y) <= MINE_BLAST_RADIUS) {
-              hits++;
-              en.hp5 = Math.max(0, en.hp5 - MINE_DAMAGE_HP);
-              if (en.hp5 <= 0) {
-                en.isDowned = true;
-                en.vx = 0;
-                en.vy = 0;
-                en.isMoving = false;
-                en.carrierIds = [];
-                boarding.enemiesDownedCount += 1;
-                kills++;
+        if (dep.team === 'enemy') {
+          const triggeredByAlly = allAllies.find(
+            (al) => !al.isDowned && (al.shipId ?? 'k8') === dep.shipId && Math.hypot(al.x - dep.x, al.y - dep.y) <= MINE_TRIGGER_RADIUS
+          );
+          if (triggeredByAlly) {
+            dep.armed = false;
+            boarding.deployables.splice(i, 1);
+            let hits = 0;
+            for (const al of allAllies) {
+              if (al.isDowned || (al.shipId ?? 'k8') !== dep.shipId) continue;
+              if (Math.hypot(al.x - dep.x, al.y - dep.y) <= MINE_BLAST_RADIUS) {
+                hits++;
+                const nextHp5 = Math.max(0, getUnitHp5(al) - 2);
+                syncVitalsFromHp5(al, nextHp5);
+                result.damagedPlayers.push(al);
+                if (nextHp5 <= 0) {
+                  al.isDowned = true;
+                  al.downedAt = now;
+                  al.carrierIds = [];
+                  al.treatmentProgress = 0;
+                  al.vx = 0;
+                  al.vy = 0;
+                  al.isMoving = false;
+                  result.downedPlayers.push(al);
+                }
               }
             }
+            result.events.push(`💥 Mìn địch phát nổ! Trúng ${hits} thành viên K-8 (-2 HP)!`);
           }
-          if (hits > 0 && owner) {
-            recordBattleContribution(boarding, owner.id, owner.name, Boolean(owner.isBot), hits * MINE_DAMAGE_HP, kills, 1);
+        } else {
+          const triggeredBy = enemyShip.crew.find(
+            (en) =>
+              !en.isDowned &&
+              !en.inBrig &&
+              en.shipId === dep.shipId &&
+              Math.hypot(en.x - dep.x, en.y - dep.y) <= MINE_TRIGGER_RADIUS
+          );
+          if (triggeredBy) {
+            dep.armed = false;
+            boarding.deployables.splice(i, 1);
+            const owner = players.get(dep.ownerId);
+            let hits = 0;
+            let kills = 0;
+            for (const en of enemyShip.crew) {
+              if (en.isDowned || en.inBrig || en.shipId !== dep.shipId) continue;
+              if (Math.hypot(en.x - dep.x, en.y - dep.y) <= MINE_BLAST_RADIUS) {
+                hits++;
+                en.hp5 = Math.max(0, en.hp5 - MINE_DAMAGE_HP);
+                if (en.hp5 <= 0) {
+                  en.isDowned = true;
+                  en.vx = 0;
+                  en.vy = 0;
+                  en.isMoving = false;
+                  en.carrierIds = [];
+                  boarding.enemiesDownedCount += 1;
+                  kills++;
+                }
+              }
+            }
+            if (hits > 0 && owner) {
+              recordBattleContribution(boarding, owner.id, owner.name, Boolean(owner.isBot), hits * MINE_DAMAGE_HP, kills, 1);
+            }
+            result.events.push(`💥 Mìn laser phát nổ! Trúng ${hits} lính địch (-${MINE_DAMAGE_HP} HP)!`);
           }
-          result.events.push(`💥 Mìn laser phát nổ! Trúng ${hits} lính địch (-${MINE_DAMAGE_HP} HP)!`);
         }
       }
     }
