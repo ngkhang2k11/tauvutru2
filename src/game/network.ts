@@ -1234,6 +1234,10 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
 
+  getConnectionMode(): TransportMode {
+    return this.mode;
+  }
+
   getPeerMode(peerId: string): 'p2p' | 'relay' {
     if (this.mode === 'p2p-host' || this.mode === 'p2p-guest') return 'p2p';
     return this.wsPeers.get(peerId)?.connected ? 'p2p' : 'relay';

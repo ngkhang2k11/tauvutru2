@@ -1,10 +1,10 @@
 export const SHARED_GALAXY_CODE = '000';
-export const GALAXY_SIZE = 1000;
-export const GALAXY_RADAR_RANGE = 260;
-export const GALAXY_IDENTIFY_RANGE = 125;
+export const GALAXY_SIZE = 2400;
+export const GALAXY_RADAR_RANGE = 340;
+export const GALAXY_IDENTIFY_RANGE = 185;
 export const GALAXY_SCAN_DURATION_MS = 12_000;
-export const GALAXY_DOCK_RANGE = 85;
-export const GALAXY_SHIP_SPEED = 110; // coordinate units per second
+export const GALAXY_DOCK_RANGE = 95;
+export const GALAXY_SHIP_SPEED = 155; // coordinate units per second
 export const GALAXY_ENEMY_RESPAWN_MS = 45_000;
 
 export interface GalaxyEnemyNode {
@@ -72,9 +72,10 @@ export function clampGalaxyCoord(value: number): number {
 }
 
 export function pickGalaxySpawnCoords(): { x: number; y: number } {
+  const center = GALAXY_SIZE / 2;
   return {
-    x: clampGalaxyCoord(120 + Math.random() * (GALAXY_SIZE - 240)),
-    y: clampGalaxyCoord(120 + Math.random() * (GALAXY_SIZE - 240)),
+    x: clampGalaxyCoord(center + (Math.random() - 0.5) * 420),
+    y: clampGalaxyCoord(center + (Math.random() - 0.5) * 420),
   };
 }
 
@@ -92,7 +93,7 @@ export function createInitialGalaxyEnemies(now: number): GalaxyEnemyNode[] {
   for (let i = 0; i < GALAXY_ENEMY_TEMPLATES.length; i++) {
     const tpl = GALAXY_ENEMY_TEMPLATES[i];
     const angle = (i / GALAXY_ENEMY_TEMPLATES.length) * Math.PI * 2 + 0.35;
-    const radius = tpl.isBoss ? 340 : 180 + (i % 3) * 105;
+    const radius = tpl.isBoss ? 760 : 280 + (i % 3) * 195;
     nodes.push({
       id: `en_${i}_${now % 10000}`,
       name: tpl.name,
@@ -154,13 +155,11 @@ export function buildGalaxySnapshot(params: {
   for (const s of params.allShips) {
     const isSelf = s.shipCode === params.selfShipCode;
     const dist = Math.round(Math.hypot(s.x - params.selfX, s.y - params.selfY));
-    const inRadar = isSelf || scanActive || dist <= GALAXY_RADAR_RANGE;
-    // Players discover each other organically when flying/scanning near their coordinates
-    if (!inRadar && dist > GALAXY_RADAR_RANGE * 1.75) continue;
     const identified = isSelf || scanActive || dist <= GALAXY_IDENTIFY_RANGE;
+    // Always include every online player ship so devices in Shared Galaxy 000 can ALWAYS spot & fly to each other
     ships.push({
       shipCode: s.shipCode,
-      shipName: identified ? s.shipName : 'Tín hiệu tàu lạ',
+      shipName: identified ? s.shipName : 'Tàu người chơi',
       captainName: identified ? s.captainName : '???',
       captainColorId: identified ? s.captainColorId : 'slate',
       x: Math.round(s.x),

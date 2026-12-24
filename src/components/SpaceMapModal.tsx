@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Compass, Crosshair, Navigation, Radar, Shield, Swords, Users, X } from 'lucide-react';
+import {
+  Compass,
+  Crosshair,
+  LocateFixed,
+  Navigation,
+  Radar,
+  Shield,
+  Swords,
+  Users,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import {
   GALAXY_DOCK_RANGE,
   GALAXY_IDENTIFY_RANGE,
@@ -21,6 +33,7 @@ interface SpaceMapModalProps {
   roomCode: string;
   hazards: ShipHazardState | null;
   nowMs: number;
+  isSharedServer?: boolean;
   onMoveTo: (x: number, y: number) => void;
   onScanRadar: () => void;
   onAttackTarget: (targetKind: 'enemy' | 'player_ship', targetId: string) => void;
@@ -33,6 +46,11 @@ type SelectedTarget =
   | { kind: 'player_ship'; item: GalaxyShipSummary }
   | null;
 
+const CANVAS_W = 920;
+const CANVAS_H = 520;
+const ZOOM_MIN = 0.45;
+const ZOOM_MAX = 1.65;
+
 export function SpaceMapModal({
   open,
   onClose,
@@ -40,6 +58,7 @@ export function SpaceMapModal({
   roomCode,
   hazards,
   nowMs,
+  isSharedServer = false,
   onMoveTo,
   onScanRadar,
   onAttackTarget,
@@ -47,8 +66,20 @@ export function SpaceMapModal({
   onRenameShip,
 }: SpaceMapModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [inputX, setInputX] = useState('500');
-  const [inputY, setInputY] = useState('500');
+  const camRef = useRef<{ x: number; y: number }>({ x: GALAXY_SIZE / 2, y: GALAXY_SIZE / 2 });
+  const dragRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; camStartX: number; camStartY: number }>({
+    active: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    camStartX: GALAXY_SIZE / 2,
+    camStartY: GALAXY_SIZE / 2,
+  });
+
+  const [inputX, setInputX] = useState(String(GALAXY_SIZE / 2));
+  const [inputY, setInputY] = useState(String(GALAXY_SIZE / 2));
+  const [zoom, setZoom] = useState(0.95);
+  const [followShip, setFollowShip] = useState(true);
   const [shipNameDraft, setShipNameDraft] = useState('');
   const [editingShipName, setEditingShipName] = useState(false);
   const [selected, setSelected] = useState<SelectedTarget>(null);
@@ -58,6 +89,20 @@ export function SpaceMapModal({
     () => galaxy?.ships.find((s) => s.isSelf) ?? null,
     [galaxy]
   );
+  const otherPlayerShips = useMemo(
+    () => (galaxy ? galaxy.ships.filter((s) => !s.isSelf) : []),
+    [galaxy]
+  );
+
+  // Snap camera onto player ship when opening the map
+  useEffect(() => {
+    if (open && galaxy) {
+      camRef.current = { x: galaxy.selfX, y: galaxy.selfY };
+      setFollowShip(true);
+      setInputX(String(galaxy.selfTargetX));
+      setInputY(String(galaxy.selfTargetY));
+    }
+  }, [open]);
 
   useEffect(() => {
     if (open && galaxy) {
@@ -90,7 +135,18 @@ export function SpaceMapModal({
     return found ? { kind: 'player_ship', item: found } : null;
   }, [selected, galaxy]);
 
-  // Draw crisp open-space coordinate map on canvas
+  // Helper to convert between world & canvas coordinates using current camera
+  const worldToScreen = (wx: number, wy: number) => ({
+    sx: CANVAS_W / 2 + (wx - camRef.current.x) * zoom,
+    sy: CANVAS_H / 2 + (wy - camRef.current.y) * zoom,
+  });
+
+  const screenToWorld = (sx: number, sy: number) => ({
+    wx: camRef.current.x + (sx - CANVAS_W / 2) / zoom,
+    wy: camRef.current.y + (sy - CANVAS_H / 2) / zoom,
+  });
+
+  // Draw true open-space camera-follow map with scrolling grid, parallax stars & off-screen contact arrows
   useEffect(() => {
     if (!open) return;
     const canvas = canvasRef.current;
@@ -98,56 +154,90 @@ export function SpaceMapModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const W = canvas.width;
-    const H = canvas.height;
-    const toPxX = (gx: number) => (gx / GALAXY_SIZE) * W;
-    const toPxY = (gy: number) => (gy / GALAXY_SIZE) * H;
+    if (galaxy && followShip) {
+      camRef.current.x += (galaxy.selfX - camRef.current.x) * 0.24;
+      camRef.current.y += (galaxy.selfY - camRef.current.y) * 0.24;
+    }
 
-    // Deep space background with subtle radial nebula tint
-    const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, W * 0.72);
-    bg.addColorStop(0, '#0a1628');
+    const camX = camRef.current.x;
+    const camY = camRef.current.y;
+    const W = CANVAS_W;
+    const H = CANVAS_H;
+    const toPxX = (wx: number) => W / 2 + (wx - camX) * zoom;
+    const toPxY = (wy: number) => H / 2 + (wy - camY) * zoom;
+
+    // Deep space background
+    const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 30, W * 0.5, H * 0.5, W * 0.72);
+    bg.addColorStop(0, '#0b182c');
     bg.addColorStop(0.55, '#050b16');
-    bg.addColorStop(1, '#02050c');
+    bg.addColorStop(1, '#02050b');
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Deterministic background stars
-    ctx.fillStyle = 'rgba(226,232,240,0.45)';
-    for (let i = 0; i < 120; i++) {
-      const sx = ((i * 197 + 53) % 997) / 997 * W;
-      const sy = ((i * 389 + 127) % 991) / 991 * H;
-      const sz = i % 7 === 0 ? 1.8 : 1;
-      ctx.globalAlpha = 0.25 + (i % 5) * 0.14;
-      ctx.fillRect(sx, sy, sz, sz);
+    // Parallax scrolling starfield keyed to camera position
+    ctx.fillStyle = 'rgba(226,232,240,0.65)';
+    for (let i = 0; i < 150; i++) {
+      const depth = i % 3 === 0 ? 0.22 : i % 3 === 1 ? 0.4 : 0.6;
+      const rawX = (((i * 257 + 53) * 1.3 - camX * depth) % W + W) % W;
+      const rawY = (((i * 431 + 127) * 1.1 - camY * depth) % H + H) % H;
+      const sz = i % 9 === 0 ? 2 : 1.15;
+      ctx.globalAlpha = 0.2 + (i % 5) * 0.14;
+      ctx.fillRect(rawX, rawY, sz, sz);
     }
     ctx.globalAlpha = 1;
 
-    // Coordinate gridlines (every 100 units)
+    // Visible world bounds for dynamic scrolling coordinate grid
+    const minWX = Math.floor((camX - W / (2 * zoom)) / 100) * 100;
+    const maxWX = Math.ceil((camX + W / (2 * zoom)) / 100) * 100;
+    const minWY = Math.floor((camY - H / (2 * zoom)) / 100) * 100;
+    const maxWY = Math.ceil((camY + H / (2 * zoom)) / 100) * 100;
+
     ctx.lineWidth = 1;
     ctx.font = '600 10px ui-monospace, SFMono-Regular, monospace';
-    for (let g = 100; g < GALAXY_SIZE; g += 100) {
-      const px = toPxX(g);
-      const py = toPxY(g);
-      ctx.strokeStyle = g === 500 ? 'rgba(56,189,248,0.22)' : 'rgba(56,189,248,0.09)';
+    for (let gx = Math.max(0, minWX); gx <= Math.min(GALAXY_SIZE, maxWX); gx += 100) {
+      const px = toPxX(gx);
+      ctx.strokeStyle =
+        gx === 0 || gx === GALAXY_SIZE
+          ? 'rgba(251,191,36,0.4)'
+          : gx === GALAXY_SIZE / 2
+            ? 'rgba(56,189,248,0.24)'
+            : 'rgba(56,189,248,0.09)';
       ctx.beginPath();
-      ctx.moveTo(px, 0);
-      ctx.lineTo(px, H);
+      ctx.moveTo(px, Math.max(0, toPxY(0)));
+      ctx.lineTo(px, Math.min(H, toPxY(GALAXY_SIZE)));
       ctx.stroke();
-
+      if (px > 26 && px < W - 26 && gx % (zoom < 0.65 ? 200 : 100) === 0) {
+        ctx.fillStyle = 'rgba(148,163,184,0.72)';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(gx), px, 14);
+      }
+    }
+    for (let gy = Math.max(0, minWY); gy <= Math.min(GALAXY_SIZE, maxWY); gy += 100) {
+      const py = toPxY(gy);
+      ctx.strokeStyle =
+        gy === 0 || gy === GALAXY_SIZE
+          ? 'rgba(251,191,36,0.4)'
+          : gy === GALAXY_SIZE / 2
+            ? 'rgba(56,189,248,0.24)'
+            : 'rgba(56,189,248,0.09)';
       ctx.beginPath();
-      ctx.moveTo(0, py);
-      ctx.lineTo(W, py);
+      ctx.moveTo(Math.max(0, toPxX(0)), py);
+      ctx.lineTo(Math.min(W, toPxX(GALAXY_SIZE)), py);
       ctx.stroke();
-
-      ctx.fillStyle = 'rgba(148,163,184,0.65)';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(g), px, 13);
-      ctx.textAlign = 'left';
-      ctx.fillText(String(g), 6, py - 3);
+      if (py > 24 && py < H - 14 && gy % (zoom < 0.65 ? 200 : 100) === 0) {
+        ctx.fillStyle = 'rgba(148,163,184,0.72)';
+        ctx.textAlign = 'left';
+        ctx.fillText(String(gy), 6, py - 3);
+      }
     }
 
+    // Outer world border frame
+    ctx.strokeStyle = 'rgba(251,191,36,0.38)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(toPxX(0), toPxY(0), GALAXY_SIZE * zoom, GALAXY_SIZE * zoom);
+
     if (!galaxy) {
-      ctx.fillStyle = 'rgba(226,232,240,0.8)';
+      ctx.fillStyle = 'rgba(226,232,240,0.85)';
       ctx.font = 'bold 14px "Be Vietnam Pro", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('Đang đồng bộ tọa độ Vũ trụ 000...', W / 2, H / 2);
@@ -159,31 +249,33 @@ export function SpaceMapModal({
     const targetPxX = toPxX(galaxy.selfTargetX);
     const targetPxY = toPxY(galaxy.selfTargetY);
 
-    // Radar sweep circle around player ship
-    const radarR = (GALAXY_RADAR_RANGE / GALAXY_SIZE) * W;
-    const idR = (GALAXY_IDENTIFY_RANGE / GALAXY_SIZE) * W;
+    // Radar sweep rings around player ship
+    const radarR = GALAXY_RADAR_RANGE * zoom;
+    const idR = GALAXY_IDENTIFY_RANGE * zoom;
     ctx.save();
     ctx.beginPath();
     ctx.arc(selfPxX, selfPxY, radarR, 0, Math.PI * 2);
     ctx.fillStyle = scanActive ? 'rgba(34,211,238,0.06)' : 'rgba(56,189,248,0.035)';
     ctx.fill();
-    ctx.strokeStyle = scanActive ? 'rgba(34,211,238,0.55)' : 'rgba(56,189,248,0.28)';
+    ctx.strokeStyle = scanActive ? 'rgba(34,211,238,0.58)' : 'rgba(56,189,248,0.28)';
     ctx.setLineDash([6, 6]);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Identify inner ring
     ctx.beginPath();
     ctx.arc(selfPxX, selfPxY, idR, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(56,189,248,0.16)';
+    ctx.strokeStyle = 'rgba(56,189,248,0.18)';
     ctx.stroke();
 
     // Animated radar sweep line
     const sweepAngle = (nowMs / 1600) % (Math.PI * 2);
     ctx.beginPath();
     ctx.moveTo(selfPxX, selfPxY);
-    ctx.lineTo(selfPxX + Math.cos(sweepAngle) * (scanActive ? W : radarR), selfPxY + Math.sin(sweepAngle) * (scanActive ? W : radarR));
-    ctx.strokeStyle = scanActive ? 'rgba(34,211,238,0.35)' : 'rgba(56,189,248,0.18)';
+    ctx.lineTo(
+      selfPxX + Math.cos(sweepAngle) * (scanActive ? Math.max(W, H) : radarR),
+      selfPxY + Math.sin(sweepAngle) * (scanActive ? Math.max(W, H) : radarR)
+    );
+    ctx.strokeStyle = scanActive ? 'rgba(34,211,238,0.34)' : 'rgba(56,189,248,0.18)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
@@ -192,8 +284,8 @@ export function SpaceMapModal({
     if (Math.hypot(targetPxX - selfPxX, targetPxY - selfPxY) > 4) {
       ctx.save();
       ctx.strokeStyle = 'rgba(56,189,248,0.75)';
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 6]);
       ctx.beginPath();
       ctx.moveTo(selfPxX, selfPxY);
       ctx.lineTo(targetPxX, targetPxY);
@@ -206,16 +298,61 @@ export function SpaceMapModal({
       ctx.restore();
     }
 
+    // Helper: draw directional arrow along viewport edge for off-screen targets
+    const drawEdgeArrow = (
+      wx: number,
+      wy: number,
+      color: string,
+      label: string
+    ) => {
+      const px = toPxX(wx);
+      const py = toPxY(wy);
+      if (px >= 20 && px <= W - 20 && py >= 20 && py <= H - 20) return false;
+      const dx = px - W / 2;
+      const dy = py - H / 2;
+      const pad = 28;
+      const scale = Math.min(
+        Math.abs((W / 2 - pad) / (dx || 0.001)),
+        Math.abs((H / 2 - pad) / (dy || 0.001))
+      );
+      const ex = W / 2 + dx * scale;
+      const ey = H / 2 + dy * scale;
+      const ang = Math.atan2(dy, dx);
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(ang);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(-7, -6);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-7, 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = color;
+      ctx.font = 'bold 9.5px "Be Vietnam Pro", sans-serif';
+      ctx.textAlign = ex > W / 2 ? 'right' : 'left';
+      ctx.fillText(label, ex + (ex > W / 2 ? -12 : 12), Math.max(24, Math.min(H - 12, ey + 3)));
+      return true;
+    };
+
     // AI Enemy ships
     for (const en of galaxy.enemies) {
       const ex = toPxX(en.x);
       const ey = toPxY(en.y);
       const isSel = resolvedSelected?.kind === 'enemy' && resolvedSelected.item.id === en.id;
 
+      if (en.isBoss && (ex < 20 || ex > W - 20 || ey < 20 || ey > H - 20)) {
+        drawEdgeArrow(en.x, en.y, '#fcd34d', `★ BOSS (${en.distFromSelf})`);
+        continue;
+      }
+      if (ex < -30 || ex > W + 30 || ey < -30 || ey > H + 30) continue;
+
       ctx.save();
       if (!en.visible) {
-        // Faint unknown signal
-        ctx.fillStyle = 'rgba(251,113,133,0.28)';
+        ctx.fillStyle = 'rgba(251,113,133,0.32)';
         ctx.beginPath();
         ctx.arc(ex, ey, 4, 0, Math.PI * 2);
         ctx.fill();
@@ -226,11 +363,11 @@ export function SpaceMapModal({
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(ex, ey, en.isBoss ? 17 : 13, 0, Math.PI * 2);
+        ctx.arc(ex, ey, en.isBoss ? 18 : 14, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.translate(ex, ey);
-      const sz = en.isBoss ? 10 : 7;
+      const sz = en.isBoss ? 11 : 8;
       ctx.fillStyle = en.isBoss ? '#991b1b' : '#e11d48';
       ctx.strokeStyle = en.isBoss ? '#fcd34d' : '#fda4af';
       ctx.lineWidth = 1.6;
@@ -245,19 +382,23 @@ export function SpaceMapModal({
       ctx.restore();
 
       ctx.fillStyle = en.isBoss ? '#fde68a' : '#fda4af';
-      ctx.font = en.isBoss ? 'bold 10px "Be Vietnam Pro", sans-serif' : '600 9.5px "Be Vietnam Pro", sans-serif';
+      ctx.font = en.isBoss ? 'bold 10.5px "Be Vietnam Pro", sans-serif' : '600 9.5px "Be Vietnam Pro", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(en.isBoss ? `★ ${en.name}` : en.name, ex, ey - 13);
+      ctx.fillText(en.isBoss ? `★ ${en.name}` : en.name, ex, ey - 14);
       ctx.fillStyle = 'rgba(148,163,184,0.85)';
       ctx.font = '600 8.5px ui-monospace, monospace';
-      ctx.fillText(`[${en.x}, ${en.y}]`, ex, ey + (en.isBoss ? 20 : 16));
+      ctx.fillText(`[${en.x}, ${en.y}]`, ex, ey + (en.isBoss ? 21 : 17));
     }
 
-    // Other real player ships in Shared Galaxy 000
-    for (const s of galaxy.ships) {
-      if (s.isSelf) continue;
+    // ALL other real player ships in Shared Galaxy 000 (with off-screen edge arrows!)
+    for (const s of otherPlayerShips) {
       const px = toPxX(s.x);
       const py = toPxY(s.y);
+      const label = s.identified ? `👤 ${s.shipName}` : '👤 Tàu người chơi';
+      if (drawEdgeArrow(s.x, s.y, '#c084fc', `${label} (${s.distFromSelf})`)) {
+        continue;
+      }
+
       const isSel = resolvedSelected?.kind === 'player_ship' && resolvedSelected.item.shipCode === s.shipCode;
       const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.006);
 
@@ -266,80 +407,121 @@ export function SpaceMapModal({
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(px, py, 16, 0, Math.PI * 2);
+        ctx.arc(px, py, 17, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.strokeStyle = s.inBattle
-        ? `rgba(244,63,94,${0.45 + pulse * 0.5})`
-        : `rgba(192,132,252,${0.45 + pulse * 0.45})`;
-      ctx.lineWidth = 2;
+        ? `rgba(244,63,94,${0.48 + pulse * 0.5})`
+        : `rgba(192,132,252,${0.48 + pulse * 0.45})`;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(px, py, 10 + pulse * 3, 0, Math.PI * 2);
+      ctx.arc(px, py, 11 + pulse * 3.5, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.fillStyle = s.identified ? '#a855f7' : '#f59e0b';
       ctx.strokeStyle = '#fef08a';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(px, py, 6, 0, Math.PI * 2);
+      ctx.arc(px, py, 6.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
 
-      ctx.fillStyle = s.identified ? '#e9d5ff' : '#fde68a';
-      ctx.font = 'bold 10px "Be Vietnam Pro", sans-serif';
+      ctx.fillStyle = s.identified ? '#f3e8ff' : '#fde68a';
+      ctx.font = 'bold 10.5px "Be Vietnam Pro", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(s.identified ? `👤 ${s.shipName}` : '📡 Tàu lạ', px, py - 15);
-      ctx.fillStyle = 'rgba(203,213,225,0.9)';
+      ctx.fillText(label, px, py - 16);
+      ctx.fillStyle = 'rgba(203,213,225,0.92)';
       ctx.font = '600 8.5px ui-monospace, monospace';
-      ctx.fillText(`[${s.x}, ${s.y}]`, px, py + 19);
+      ctx.fillText(`[${s.x}, ${s.y}]`, px, py + 20);
     }
 
-    // Self ship marker (Tàu K-8)
+    // Self ship marker
     ctx.save();
     ctx.translate(selfPxX, selfPxY);
     const angle = Math.atan2(targetPxY - selfPxY, targetPxX - selfPxX);
     ctx.rotate(Math.hypot(targetPxX - selfPxX, targetPxY - selfPxY) > 4 ? angle : -Math.PI / 2);
     ctx.fillStyle = '#e0f2fe';
     ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(11, 0);
-    ctx.lineTo(-8, -7);
-    ctx.lineTo(-5, 0);
-    ctx.lineTo(-8, 7);
+    ctx.moveTo(12, 0);
+    ctx.lineTo(-9, -7.5);
+    ctx.lineTo(-5.5, 0);
+    ctx.lineTo(-9, 7.5);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
 
     ctx.fillStyle = '#7dd3fc';
-    ctx.font = 'bold 10.5px "Be Vietnam Pro", sans-serif';
+    ctx.font = 'bold 11px "Be Vietnam Pro", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${selfShip?.shipName ?? 'Tàu của bạn'} [${galaxy.selfX}, ${galaxy.selfY}]`, selfPxX, selfPxY - 16);
-  }, [open, galaxy, nowMs, scanActive, resolvedSelected, selfShip?.shipName]);
+    ctx.fillText(`${selfShip?.shipName ?? 'Tàu của bạn'} [${galaxy.selfX}, ${galaxy.selfY}]`, selfPxX, selfPxY - 17);
+  }, [open, galaxy, nowMs, scanActive, resolvedSelected, selfShip?.shipName, otherPlayerShips, zoom, followShip]);
 
   if (!open) return null;
 
-  const getMapCoordsFromEvent = (e: React.MouseEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const rx = ((e.clientX - rect.left) / rect.width) * GALAXY_SIZE;
-    const ry = ((e.clientY - rect.top) / rect.height) * GALAXY_SIZE;
-    return { x: clampGalaxyCoord(rx), y: clampGalaxyCoord(ry) };
+    const sx = ((e.clientX - rect.left) / rect.width) * CANVAS_W;
+    const sy = ((e.clientY - rect.top) / rect.height) * CANVAS_H;
+    return { sx, sy };
   };
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const pt = getMapCoordsFromEvent(e);
-    if (!pt || !galaxy) return;
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = getCanvasPoint(e);
+    if (!pt) return;
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: pt.sx,
+      startY: pt.sy,
+      camStartX: camRef.current.x,
+      camStartY: camRef.current.y,
+    };
+  };
 
-    // 1. Check if clicking near another player ship first
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const pt = getCanvasPoint(e);
+    if (!pt) return;
+    const { wx, wy } = screenToWorld(pt.sx, pt.sy);
+    setHoverCoord({ x: clampGalaxyCoord(wx), y: clampGalaxyCoord(wy) });
+
+    if (dragRef.current.active) {
+      const dx = pt.sx - dragRef.current.startX;
+      const dy = pt.sy - dragRef.current.startY;
+      if (Math.hypot(dx, dy) > 8) {
+        dragRef.current.moved = true;
+        setFollowShip(false);
+        camRef.current = {
+          x: clampGalaxyCoord(dragRef.current.camStartX - dx / zoom),
+          y: clampGalaxyCoord(dragRef.current.camStartY - dy / zoom),
+        };
+      }
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const wasDrag = dragRef.current.moved;
+    dragRef.current.active = false;
+    dragRef.current.moved = false;
+    if (wasDrag || !galaxy) return;
+
+    const pt = getCanvasPoint(e);
+    if (!pt) return;
+    const { wx, wy } = screenToWorld(pt.sx, pt.sy);
+    const clickX = clampGalaxyCoord(wx);
+    const clickY = clampGalaxyCoord(wy);
+    const pickRadius = 32 / zoom;
+
+    // 1. Check nearby player ships first
     let pickedShip: GalaxyShipSummary | null = null;
-    let bestShipD = 42;
-    for (const s of galaxy.ships) {
-      if (s.isSelf) continue;
-      const d = Math.hypot(s.x - pt.x, s.y - pt.y);
+    let bestShipD = pickRadius;
+    for (const s of otherPlayerShips) {
+      const d = Math.hypot(s.x - wx, s.y - wy);
       if (d < bestShipD) {
         bestShipD = d;
         pickedShip = s;
@@ -352,12 +534,12 @@ export function SpaceMapModal({
       return;
     }
 
-    // 2. Check if clicking near an enemy AI ship
+    // 2. Check nearby enemy AI ships
     let pickedEnemy: GalaxyEnemySummary | null = null;
-    let bestEnD = 42;
+    let bestEnD = pickRadius;
     for (const en of galaxy.enemies) {
       if (!en.visible) continue;
-      const d = Math.hypot(en.x - pt.x, en.y - pt.y);
+      const d = Math.hypot(en.x - wx, en.y - wy);
       if (d < bestEnD) {
         bestEnD = d;
         pickedEnemy = en;
@@ -370,11 +552,12 @@ export function SpaceMapModal({
       return;
     }
 
-    // 3. Otherwise fly straight to clicked open-space coordinates!
+    // 3. Fly to clicked open-space coordinates & follow ship!
     setSelected(null);
-    setInputX(String(pt.x));
-    setInputY(String(pt.y));
-    onMoveTo(pt.x, pt.y);
+    setFollowShip(true);
+    setInputX(String(clickX));
+    setInputY(String(clickY));
+    onMoveTo(clickX, clickY);
   };
 
   const handleCoordSubmit = (e: React.FormEvent) => {
@@ -384,12 +567,19 @@ export function SpaceMapModal({
     setInputX(String(x));
     setInputY(String(y));
     setSelected(null);
+    setFollowShip(true);
     onMoveTo(x, y);
   };
 
-  const selectedDist = resolvedSelected
-    ? resolvedSelected.item.distFromSelf
-    : Infinity;
+  const focusPlayerShip = (ship: GalaxyShipSummary) => {
+    setSelected({ kind: 'player_ship', item: ship });
+    setFollowShip(false);
+    camRef.current = { x: ship.x, y: ship.y };
+    setInputX(String(ship.x));
+    setInputY(String(ship.y));
+  };
+
+  const selectedDist = resolvedSelected ? resolvedSelected.item.distFromSelf : Infinity;
   const selectedName = resolvedSelected
     ? resolvedSelected.kind === 'enemy'
       ? resolvedSelected.item.name
@@ -416,11 +606,20 @@ export function SpaceMapModal({
                 BẢN ĐỒ VŨ TRỤ MỞ · PHÒNG CHUNG {SHARED_GALAXY_CODE}
               </h2>
               <p className="text-[11px] text-slate-300">
-                Nhấp lên bản đồ hoặc nhập tọa độ (X, Y) để di chuyển · Gặp tàu người chơi khác khi tình cờ đến gần &amp; đổ bộ!
+                Camera tự bám tàu · Kéo để soi xung quanh · Nhấn tọa độ để bay
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                isSharedServer
+                  ? 'border-emerald-400/60 bg-emerald-950/70 text-emerald-200'
+                  : 'border-amber-400/60 bg-amber-950/70 text-amber-200'
+              }`}
+            >
+              {isSharedServer ? '● Online 000' : '○ Cục bộ / P2P'}
+            </span>
             {onRenameShip && (
               editingShipName ? (
                 <form
@@ -438,7 +637,7 @@ export function SpaceMapModal({
                     onChange={(e) => setShipNameDraft(e.target.value)}
                     placeholder="Tên tàu mới..."
                     autoFocus
-                    className="w-36 rounded-md border border-sky-400/70 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none"
+                    className="w-32 rounded-md border border-sky-400/70 bg-slate-900 px-2 py-1 text-[11px] text-white outline-none"
                   />
                   <button
                     type="submit"
@@ -469,7 +668,7 @@ export function SpaceMapModal({
             )}
             <span className="flex items-center gap-1 rounded-lg border border-violet-400/50 bg-violet-950/70 px-2 py-1 text-[10px] font-bold text-violet-100">
               <Users className="h-3.5 w-3.5" />
-              {galaxy?.onlineShipsCount ?? 1} tàu · Mã tàu: <span className="font-mono text-amber-200">{roomCode}</span>
+              {galaxy?.onlineShipsCount ?? 1} tàu · Mã: <span className="font-mono text-amber-200">{roomCode}</span>
             </span>
             <button
               type="button"
@@ -482,34 +681,97 @@ export function SpaceMapModal({
           </div>
         </div>
 
-        {/* Main Interactive Coordinate Map */}
+        {/* Main Interactive Camera-Follow Map */}
         <div className="relative min-h-0 flex-1 bg-[#030712] p-2 sm:p-3">
           <canvas
             ref={canvasRef}
-            width={920}
-            height={520}
-            onClick={handleCanvasClick}
-            onMouseMove={(e) => setHoverCoord(getMapCoordsFromEvent(e))}
-            onMouseLeave={() => setHoverCoord(null)}
-            className="h-full max-h-[56vh] w-full cursor-crosshair rounded-xl border border-sky-500/30 object-contain sm:max-h-[60vh]"
+            width={CANVAS_W}
+            height={CANVAS_H}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={() => {
+              dragRef.current.active = false;
+              setHoverCoord(null);
+            }}
+            onWheel={(e) => {
+              e.preventDefault();
+              setZoom((z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number((z + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2)))));
+            }}
+            className="h-full max-h-[54vh] w-full cursor-crosshair touch-none rounded-xl border border-sky-500/30 object-contain sm:max-h-[58vh]"
           />
 
-          {/* Compact Corner Legend */}
-          <div className="pointer-events-none absolute left-4 top-4 flex flex-wrap items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-950/78 px-2.5 py-1 text-[10px] font-semibold text-slate-200 backdrop-blur-sm">
-            <span className="text-sky-300">▲ Tàu bạn [{galaxy?.selfX ?? 500}, {galaxy?.selfY ?? 500}]</span>
-            <span className="text-rose-300">▲ Tàu địch AI</span>
-            <span className="text-violet-300">● Tàu người chơi khác</span>
-            {hoverCoord && (
-              <span className="font-mono text-slate-400">
-                Con trỏ: [{hoverCoord.x}, {hoverCoord.y}]
-              </span>
-            )}
-            {isFlying && (
-              <span className="text-emerald-300 animate-pulse">
-                → Đang bay tới [{galaxy?.selfTargetX}, {galaxy?.selfTargetY}]
-              </span>
-            )}
+          {/* Corner Status + Online Players Chips */}
+          <div className="pointer-events-none absolute left-4 top-4 right-4 flex flex-wrap items-start justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-950/78 px-2.5 py-1 text-[10px] font-semibold text-slate-200 backdrop-blur-sm">
+              <span className="text-sky-300">▲ [{galaxy?.selfX ?? 1200}, {galaxy?.selfY ?? 1200}]</span>
+              <span className="text-rose-300">▲ Địch AI</span>
+              <span className="text-violet-300">● Người chơi ({otherPlayerShips.length})</span>
+              {hoverCoord && (
+                <span className="font-mono text-slate-400">
+                  [{hoverCoord.x}, {hoverCoord.y}]
+                </span>
+              )}
+              {isFlying && (
+                <span className="text-emerald-300 animate-pulse">
+                  → [{galaxy?.selfTargetX}, {galaxy?.selfTargetY}]
+                </span>
+              )}
+            </div>
+
+            {/* Camera Zoom & Follow Controls */}
+            <div className="pointer-events-auto flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/82 p-1 backdrop-blur-sm">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(ZOOM_MIN, Number((z - 0.18).toFixed(2))))}
+                className="rounded p-1 text-slate-200 hover:bg-slate-800 hover:text-white"
+                title="Thu nhỏ"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-9 text-center font-mono text-[10px] text-sky-200">{Math.round(zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(ZOOM_MAX, Number((z + 0.18).toFixed(2))))}
+                className="rounded p-1 text-slate-200 hover:bg-slate-800 hover:text-white"
+                title="Phóng to"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowShip(true);
+                  if (galaxy) camRef.current = { x: galaxy.selfX, y: galaxy.selfY };
+                }}
+                className={`flex items-center gap-1 rounded px-2 py-1 text-[10px] font-bold ${
+                  followShip ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+                title="Khóa camera bám tàu của bạn"
+              >
+                <LocateFixed className="h-3.5 w-3.5" />
+                {followShip ? 'Bám tàu' : 'Về tàu'}
+              </button>
+            </div>
           </div>
+
+          {/* Quick Jump List for Other Online Player Ships */}
+          {otherPlayerShips.length > 0 && (
+            <div className="absolute bottom-4 left-4 flex max-w-[60vw] flex-wrap items-center gap-1.5 rounded-xl border border-violet-500/50 bg-slate-950/88 p-2 backdrop-blur-md">
+              <span className="text-[10px] font-bold text-violet-200">Tàu người chơi:</span>
+              {otherPlayerShips.map((s) => (
+                <button
+                  key={s.shipCode}
+                  type="button"
+                  onClick={() => focusPlayerShip(s)}
+                  className="flex items-center gap-1 rounded-md border border-violet-400/50 bg-violet-950/75 px-2 py-0.5 text-[10px] font-bold text-violet-100 hover:border-amber-300 hover:text-white"
+                >
+                  <span>{s.identified ? s.shipName : 'Tàu lạ'}</span>
+                  <span className="font-mono text-amber-200">({s.distFromSelf})</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Selected Target Action Popover */}
           {resolvedSelected && (
@@ -547,7 +809,10 @@ export function SpaceMapModal({
                 {!inDockRange && (
                   <button
                     type="button"
-                    onClick={() => onMoveTo(resolvedSelected.item.x, resolvedSelected.item.y)}
+                    onClick={() => {
+                      setFollowShip(true);
+                      onMoveTo(resolvedSelected.item.x, resolvedSelected.item.y);
+                    }}
                     className="flex flex-1 items-center justify-center gap-1 rounded-lg border border-sky-400/70 bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-bold text-sky-100 hover:bg-sky-500/35"
                   >
                     <Navigation className="h-3.5 w-3.5" />
@@ -582,7 +847,7 @@ export function SpaceMapModal({
               <input
                 type="number"
                 min={40}
-                max={960}
+                max={GALAXY_SIZE - 40}
                 value={inputX}
                 onChange={(e) => setInputX(e.target.value)}
                 className="w-16 rounded-lg border border-slate-600 bg-slate-900 px-2 py-1 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
@@ -593,7 +858,7 @@ export function SpaceMapModal({
               <input
                 type="number"
                 min={40}
-                max={960}
+                max={GALAXY_SIZE - 40}
                 value={inputY}
                 onChange={(e) => setInputY(e.target.value)}
                 className="w-16 rounded-lg border border-slate-600 bg-slate-900 px-2 py-1 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"

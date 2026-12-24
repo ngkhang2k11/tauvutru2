@@ -17,6 +17,7 @@ import {
   GALAXY_DOCK_RANGE,
   GALAXY_ENEMY_RESPAWN_MS,
   GALAXY_SCAN_DURATION_MS,
+  GALAXY_SIZE,
   buildGalaxySnapshot,
   clampGalaxyCoord,
   createInitialGalaxyEnemies,
@@ -399,10 +400,10 @@ export class P2PHostRoom {
   private nextJobRebalanceAt = 0;
   private nextSurpriseAmbushAt = 0;
   private lastFlashlightDrainAt = 0;
-  private galaxyX = 500;
-  private galaxyY = 500;
-  private galaxyTargetX = 500;
-  private galaxyTargetY = 500;
+  private galaxyX = GALAXY_SIZE / 2;
+  private galaxyY = GALAXY_SIZE / 2;
+  private galaxyTargetX = GALAXY_SIZE / 2;
+  private galaxyTargetY = GALAXY_SIZE / 2;
   private galaxyScanUntil = 0;
   private customShipName = '';
   private galaxyEnemies: GalaxyEnemyNode[] = createInitialGalaxyEnemies(Date.now());

@@ -1691,6 +1691,7 @@ export default function App() {
                 roomCode={roomCode}
                 hazards={hazards}
                 nowMs={nowMs}
+                isSharedServer={netRef.current?.getConnectionMode() === 'ws'}
                 onMoveTo={(x, y) => {
                   sound.unlock();
                   sound.playClick();
