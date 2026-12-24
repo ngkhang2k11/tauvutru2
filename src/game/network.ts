@@ -1230,6 +1230,42 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'set_ship_name', shipName });
   }
 
+  sendGalaxyChat(text: string): void {
+    this.sendCommand({ type: 'galaxy_chat', text });
+  }
+
+  sendGalaxyAllianceAction(
+    action: 'create' | 'invite' | 'accept' | 'decline' | 'leave',
+    opts?: { name?: string; targetShipCode?: string }
+  ): void {
+    this.sendCommand({
+      type: 'galaxy_alliance_action',
+      action,
+      name: opts?.name,
+      targetShipCode: opts?.targetShipCode,
+    });
+  }
+
+  sendGalaxyTrade(targetShipCode: string, resourceKey: import('../shared/openSpace').GalaxyTradeResourceKey): void {
+    this.sendCommand({ type: 'galaxy_trade', targetShipCode, resourceKey });
+  }
+
+  sendGalaxyUpgradeShip(upgradeKind: import('../shared/openSpace').GalaxyShipUpgradeKind): void {
+    this.sendCommand({ type: 'galaxy_upgrade_ship', upgradeKind });
+  }
+
+  sendGalaxySetCosmetic(cosmetic: { icon?: import('../shared/openSpace').ShipCosmeticIcon; colorHex?: string }): void {
+    this.sendCommand({ type: 'galaxy_set_cosmetic', ...cosmetic });
+  }
+
+  sendGalaxyAssistAlly(targetShipCode: string): void {
+    this.sendCommand({ type: 'galaxy_assist_ally', targetShipCode });
+  }
+
+  sendGalaxySpawnWorldBoss(): void {
+    this.sendCommand({ type: 'galaxy_spawn_world_boss' });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }

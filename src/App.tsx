@@ -70,7 +70,7 @@ function readInitialUrlParams() {
   const params = new URLSearchParams(window.location.search);
   return {
     autostart: params.get('autostart') === '1',
-    roomCode: normalizeRoomCode(params.get('room') ?? ''),
+    roomCode: normalizeRoomCode(params.get('join') ?? params.get('room') ?? ''),
   };
 }
 
@@ -1692,6 +1692,7 @@ export default function App() {
                 hazards={hazards}
                 nowMs={nowMs}
                 isSharedServer={netRef.current?.getConnectionMode() === 'ws'}
+                credits={hud.players.find((p) => p.id === selfId)?.credits ?? 0}
                 onMoveTo={(x, y) => {
                   sound.unlock();
                   sound.playClick();
@@ -1718,6 +1719,41 @@ export default function App() {
                   sound.playClick();
                   localStorage.setItem('k8_ship_name', nextShipName);
                   netRef.current?.sendSetShipName(nextShipName);
+                }}
+                onSendGalaxyChat={(text) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendGalaxyChat(text);
+                }}
+                onAllianceAction={(action, opts) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendGalaxyAllianceAction(action, opts);
+                }}
+                onTrade={(targetShipCode, resourceKey) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendGalaxyTrade(targetShipCode, resourceKey);
+                }}
+                onUpgradeShip={(upgradeKind) => {
+                  sound.unlock();
+                  sound.playShieldCharge();
+                  netRef.current?.sendGalaxyUpgradeShip(upgradeKind);
+                }}
+                onSetCosmetic={(cosmetic) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendGalaxySetCosmetic(cosmetic);
+                }}
+                onAssistAlly={(targetShipCode) => {
+                  sound.unlock();
+                  sound.playOutbreakAlert();
+                  netRef.current?.sendGalaxyAssistAlly(targetShipCode);
+                }}
+                onSpawnWorldBoss={() => {
+                  sound.unlock();
+                  sound.playOutbreakAlert();
+                  netRef.current?.sendGalaxySpawnWorldBoss();
                 }}
               />
             )}

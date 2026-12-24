@@ -1302,6 +1302,29 @@ export type ClientToServerMessage =
   | { type: 'galaxy_scan' }
   | { type: 'galaxy_attack'; targetKind: 'enemy' | 'player_ship'; targetId: string }
   | { type: 'set_ship_name'; shipName: string }
+  | { type: 'galaxy_chat'; text: string }
+  | {
+      type: 'galaxy_alliance_action';
+      action: 'create' | 'invite' | 'accept' | 'decline' | 'leave';
+      name?: string;
+      targetShipCode?: string;
+    }
+  | {
+      type: 'galaxy_trade';
+      targetShipCode: string;
+      resourceKey: import('./openSpace').GalaxyTradeResourceKey;
+    }
+  | {
+      type: 'galaxy_upgrade_ship';
+      upgradeKind: import('./openSpace').GalaxyShipUpgradeKind;
+    }
+  | {
+      type: 'galaxy_set_cosmetic';
+      icon?: import('./openSpace').ShipCosmeticIcon;
+      colorHex?: string;
+    }
+  | { type: 'galaxy_assist_ally'; targetShipCode: string }
+  | { type: 'galaxy_spawn_world_boss' }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =

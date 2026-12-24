@@ -14,16 +14,26 @@ import {
   type BotBrainState,
 } from '../shared/crewAi';
 import {
+  GALAXY_CHAT_MAX_MESSAGES,
   GALAXY_DOCK_RANGE,
   GALAXY_ENEMY_RESPAWN_MS,
   GALAXY_SCAN_DURATION_MS,
   GALAXY_SIZE,
+  SHIP_COLOR_PRESETS,
+  SHIP_COSMETIC_ICONS,
   buildGalaxySnapshot,
   clampGalaxyCoord,
+  createDefaultGalaxyUpgrades,
   createInitialGalaxyEnemies,
+  getGalaxyUpgradeCost,
+  sanitizeAllianceName,
+  sanitizeGalaxyChatText,
   sanitizeShipName,
   stepGalaxyShipPosition,
+  type GalaxyChatMessage,
   type GalaxyEnemyNode,
+  type GalaxyShipUpgrades,
+  type ShipCosmeticIcon,
 } from '../shared/openSpace';
 import { getMissionById } from '../shared/missions';
 import {
@@ -406,6 +416,18 @@ export class P2PHostRoom {
   private galaxyTargetY = GALAXY_SIZE / 2;
   private galaxyScanUntil = 0;
   private customShipName = '';
+  private galaxyAllianceName: string | null = null;
+  private galaxyShipIcon: ShipCosmeticIcon = 'rocket';
+  private galaxyShipColorHex = '#22d3ee';
+  private galaxyUpgrades: GalaxyShipUpgrades = createDefaultGalaxyUpgrades();
+  private galaxyWins = 0;
+  private galaxyKills = 0;
+  private galaxyChatLog: GalaxyChatMessage[] = [];
+  private aiWeatherReactAt = 0;
+  private aiStormReactAt = 0;
+  private aiSosReactAt = 0;
+  private aiNextMoraleBoostAt = 0;
+  private aiNextBossStrikeAt = 0;
   private galaxyEnemies: GalaxyEnemyNode[] = createInitialGalaxyEnemies(Date.now());
   private lastGalaxyTickAt = 0;
 
@@ -444,6 +466,11 @@ export class P2PHostRoom {
       selfTargetX: this.galaxyTargetX,
       selfTargetY: this.galaxyTargetY,
       scanActiveUntil: this.galaxyScanUntil,
+      selfAllianceName: this.galaxyAllianceName,
+      selfIcon: this.galaxyShipIcon,
+      selfColorHex: this.galaxyShipColorHex,
+      selfUpgrades: this.galaxyUpgrades,
+      chatMessages: this.galaxyChatLog,
       now,
       allShips: [
         {
@@ -451,6 +478,12 @@ export class P2PHostRoom {
           shipName,
           captainName: hostPlayer?.name ?? 'Thuyền trưởng',
           captainColorId: hostPlayer?.colorId ?? 'sky',
+          shipIcon: this.galaxyShipIcon,
+          shipColorHex: this.galaxyShipColorHex,
+          allianceName: this.galaxyAllianceName,
+          upgrades: this.galaxyUpgrades,
+          wins: this.galaxyWins,
+          kills: this.galaxyKills,
           x: this.galaxyX,
           y: this.galaxyY,
           targetX: this.galaxyTargetX,
@@ -4282,6 +4315,99 @@ export class P2PHostRoom {
         break;
       }
 
+      case 'galaxy_chat': {
+        const player = this.players.get(senderId);
+        const text = sanitizeGalaxyChatText(msg.text);
+        if (!player || !text) break;
+        this.galaxyChatLog.push({
+          id: makeId(),
+          shipCode: this.code,
+          shipName: sanitizeShipName(this.customShipName, player.name),
+          senderName: player.name,
+          colorHex: this.galaxyShipColorHex,
+          allianceName: this.galaxyAllianceName,
+          text,
+          timestamp: now,
+        });
+        if (this.galaxyChatLog.length > GALAXY_CHAT_MAX_MESSAGES) {
+          this.galaxyChatLog.splice(0, this.galaxyChatLog.length - GALAXY_CHAT_MAX_MESSAGES);
+        }
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'galaxy_alliance_action': {
+        if (msg.action === 'create') {
+          this.galaxyAllianceName = sanitizeAllianceName(msg.name) || `HM-${this.code.slice(0, 3)}`;
+          this.broadcastGalaxyState(now);
+        } else if (msg.action === 'leave') {
+          this.galaxyAllianceName = null;
+          this.broadcastGalaxyState(now);
+        } else {
+          this.transport.sendTo(senderId, {
+            type: 'error',
+            message: 'Kết nối Vũ trụ chung (000) để lập liên minh với tàu người chơi khác!',
+          });
+        }
+        break;
+      }
+
+      case 'galaxy_upgrade_ship': {
+        const player = this.players.get(senderId);
+        if (!player) break;
+        const key = msg.upgradeKind === 'hull' ? 'hullLevel' : msg.upgradeKind === 'turret' ? 'turretLevel' : 'radarLevel';
+        const curLevel = this.galaxyUpgrades[key] ?? 1;
+        if (curLevel >= 5) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Đã đạt cấp tối đa (Lv.5)!' });
+          break;
+        }
+        const cost = getGalaxyUpgradeCost(curLevel);
+        const curCredits = player.credits ?? INITIAL_CREDITS;
+        if (
+          curCredits < cost.credits ||
+          this.hazards.resources.crystals < cost.crystals ||
+          (this.hazards.resources.spareParts ?? 0) < cost.spareParts
+        ) {
+          this.transport.sendTo(senderId, {
+            type: 'error',
+            message: `Cần ${cost.credits}🪙, ${cost.spareParts} Linh kiện${cost.crystals > 0 ? `, ${cost.crystals} Tinh thể` : ''}!`,
+          });
+          break;
+        }
+        player.credits = curCredits - cost.credits;
+        this.hazards.resources.crystals = Math.max(0, this.hazards.resources.crystals - cost.crystals);
+        this.hazards.resources.spareParts = Math.max(0, (this.hazards.resources.spareParts ?? 0) - cost.spareParts);
+        this.galaxyUpgrades[key] = curLevel + 1;
+        if (msg.upgradeKind === 'hull') {
+          this.hazards.shieldHitsLeft = Math.min(8, this.hazards.shieldHitsLeft + 2);
+        }
+        this.transport.sendTo(senderId, { type: 'player_rescue_state', playerId: player.id, credits: player.credits });
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards },
+          event: { id: makeId(), kind: 'voyage_event', message: `🔧 Đã nâng cấp tàu lên Lv.${curLevel + 1}!`, timestamp: now },
+        });
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'galaxy_set_cosmetic': {
+        if (msg.icon && SHIP_COSMETIC_ICONS.some((i) => i.id === msg.icon)) this.galaxyShipIcon = msg.icon;
+        if (msg.colorHex && SHIP_COLOR_PRESETS.some((c) => c.hex === msg.colorHex)) this.galaxyShipColorHex = msg.colorHex;
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'galaxy_trade':
+      case 'galaxy_assist_ally':
+      case 'galaxy_spawn_world_boss': {
+        this.transport.sendTo(senderId, {
+          type: 'error',
+          message: 'Tính năng này cần kết nối máy chủ Vũ trụ chung (000)!',
+        });
+        break;
+      }
+
       case 'galaxy_attack': {
         if (this.hazards.boarding?.active) {
           this.transport.sendTo(senderId, { type: 'error', message: 'Tàu đang trong trận đổ bộ!' });
@@ -5245,6 +5371,142 @@ export class P2PHostRoom {
           timestamp: now,
         },
       });
+    }
+
+    // Smart player-like AI reactions: stabilize solar flare / meteor shower / storms, rescue SOS, boost morale & strike boss!
+    if (!this.meeting?.active && !this.matchEnd) {
+      const livingBots = Array.from(this.players.values()).filter((p) => p.isBot && !p.isDead && !p.isDowned);
+      const pickReactorBot = () =>
+        livingBots.find((b) => b.boardingRole === 'stay_behind' || b.job === 'comms_officer') ?? livingBots[0] ?? null;
+
+      if (this.hazards.boarding?.active && this.hazards.boarding.weather) {
+        if (this.aiWeatherReactAt === 0) {
+          this.aiWeatherReactAt = now + 3500 + Math.floor(Math.random() * 2000);
+        } else if (now >= this.aiWeatherReactAt) {
+          const actor = pickReactorBot();
+          if (actor) {
+            const wTitle = this.hazards.boarding.weather.title;
+            this.hazards.boarding.weather = null;
+            this.hazards.boarding.nextWeatherAt = now + 30000;
+            this.aiWeatherReactAt = 0;
+            this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 35, boarding: { ...this.hazards.boarding } };
+            this.transport.broadcast({
+              type: 'hazard_state',
+              hazards: this.hazards,
+              event: {
+                id: makeId(),
+                kind: 'weather_incident',
+                message: `✅ [AI] ${actor.name} đã bấm ổn định sự cố ${wTitle}!`,
+                timestamp: now,
+              },
+            });
+          }
+        }
+      } else if (this.aiWeatherReactAt !== 0) {
+        this.aiWeatherReactAt = 0;
+      }
+
+      const voyage = this.hazards.voyage;
+      if (voyage?.activeEvent && !voyage.activeEvent.resolved) {
+        if (voyage.activeEvent.kind === 'magnetic_storm') {
+          if (this.aiStormReactAt === 0) {
+            this.aiStormReactAt = now + 4000 + Math.floor(Math.random() * 2000);
+          } else if (now >= this.aiStormReactAt) {
+            const actor = pickReactorBot();
+            if (actor) {
+              voyage.activeEvent = { ...voyage.activeEvent, resolved: true, outcomeText: `${actor.name} đã ổn định sóng liên lạc!` };
+              this.aiStormReactAt = 0;
+              this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 45, voyage: { ...voyage } };
+              this.transport.broadcast({
+                type: 'hazard_state',
+                hazards: this.hazards,
+                event: {
+                  id: makeId(),
+                  kind: 'voyage_event',
+                  message: `✅ [AI] ${actor.name} đã ổn định lại Bão từ tại Phòng Liên lạc!`,
+                  timestamp: now,
+                },
+              });
+            }
+          }
+        } else if (voyage.activeEvent.kind === 'sos_ship') {
+          if (this.aiSosReactAt === 0) {
+            this.aiSosReactAt = now + 6500 + Math.floor(Math.random() * 2500);
+          } else if (now >= this.aiSosReactAt) {
+            const actor = pickReactorBot();
+            if (actor) {
+              const wanted = Math.max(1, Math.min(3, voyage.activeEvent.survivorCount ?? 1));
+              const openSlots = canRescuedCrewJoin(this.players.size, MAX_PLAYERS_PER_ROOM);
+              const actualRescued = Math.min(wanted, openSlots);
+              for (let i = 0; i < actualRescued; i++) {
+                this.spawnBot(now, true, true);
+              }
+              voyage.rescuedCount += actualRescued;
+              this.hazards.resources.rawOre = Math.min(99, this.hazards.resources.rawOre + 3);
+              this.hazards.resources.crystals = Math.min(99, this.hazards.resources.crystals + 2);
+              this.hazards.resources.supplyCrates = Math.min(99, this.hazards.resources.supplyCrates + 2);
+              voyage.activeEvent = {
+                ...voyage.activeEvent,
+                resolved: true,
+                outcomeText: `${actor.name} đã giải cứu ${actualRescued}/${wanted} người sống sót!`,
+              };
+              this.aiSosReactAt = 0;
+              this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 50, voyage: { ...voyage } };
+              this.transport.broadcast({
+                type: 'hazard_state',
+                hazards: this.hazards,
+                event: {
+                  id: makeId(),
+                  kind: 'voyage_event',
+                  message: `🆘 [AI] ${actor.name} đã ấn giải cứu tàu SOS (+${actualRescued} người, +3 Quặng, +2 TT)!`,
+                  timestamp: now,
+                },
+              });
+            }
+          }
+        }
+      } else {
+        this.aiStormReactAt = 0;
+        this.aiSosReactAt = 0;
+      }
+
+      if (livingBots.length > 0 && now >= this.aiNextMoraleBoostAt) {
+        const avgMorale = livingBots.reduce((acc, b) => acc + (b.vitals?.morale ?? 80), 0) / livingBots.length;
+        if (avgMorale < 45) {
+          const actor = pickReactorBot();
+          if (actor) {
+            this.aiNextMoraleBoostAt = now + 28000;
+            for (const p of this.players.values()) {
+              if (p.isDead || !p.vitals) continue;
+              p.vitals.morale = Math.min(100, (p.vitals.morale ?? 80) + 18);
+              this.transport.broadcast({ type: 'player_vitals', playerId: p.id, vitals: p.vitals });
+            }
+            this.emitSystemChat(`🎵 [AI] ${actor.name} đã phát nhạc động viên tinh thần cả tàu (+18 Tinh thần)!`, now);
+          }
+        }
+      }
+
+      if (voyage?.campaign.bossActive && livingBots.length > 0 && now >= this.aiNextBossStrikeAt) {
+        const actor = livingBots.find((b) => b.boardingRole === 'boarder') ?? livingBots[0];
+        if (actor) {
+          this.aiNextBossStrikeAt = now + 9000;
+          const targetName = voyage.campaign.bossName ?? 'Trùm Khu Vực';
+          const dmgRes = damageCampaignBoss(voyage, 18 + (this.galaxyUpgrades.turretLevel - 1) * 5);
+          this.hazards = { ...this.hazards, voyage: { ...voyage } };
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: this.hazards,
+            event: {
+              id: makeId(),
+              kind: 'voyage_event',
+              message: dmgRes.defeated
+                ? `🏆 [AI] ${actor.name} đã tung đòn kết liễu ${targetName}!`
+                : `🔫 [AI] ${actor.name} nã pháo vào ${targetName}!`,
+              timestamp: now,
+            },
+          });
+        }
+      }
     }
 
     if (batchedMoves.length === 1) {

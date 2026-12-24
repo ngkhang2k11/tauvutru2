@@ -21,17 +21,33 @@ import {
   type BotBrainState,
 } from './src/shared/crewAi';
 import {
+  GALAXY_CHAT_MAX_MESSAGES,
   GALAXY_DOCK_RANGE,
   GALAXY_ENEMY_RESPAWN_MS,
   GALAXY_SCAN_DURATION_MS,
+  GALAXY_SIZE,
+  GALAXY_TRADE_OFFERS,
+  GALAXY_TRADE_RANGE,
+  GALAXY_WORLD_BOSS_INTERVAL_MS,
   SHARED_GALAXY_CODE,
+  SHIP_COLOR_PRESETS,
+  SHIP_COSMETIC_ICONS,
   buildGalaxySnapshot,
   clampGalaxyCoord,
+  createDefaultGalaxyUpgrades,
   createInitialGalaxyEnemies,
+  getGalaxyUpgradeCost,
   pickGalaxySpawnCoords,
+  sanitizeAllianceName,
+  sanitizeGalaxyChatText,
   sanitizeShipName,
   stepGalaxyShipPosition,
+  type GalaxyAllianceInvite,
+  type GalaxyChatMessage,
   type GalaxyEnemyNode,
+  type GalaxyShipUpgrades,
+  type GalaxyWorldEventState,
+  type ShipCosmeticIcon,
 } from './src/shared/openSpace';
 import {
   BOARDING_BRIDGE,
@@ -390,6 +406,18 @@ interface RoomRecord {
   galaxyTargetY: number;
   galaxyShipName: string;
   galaxyScanUntil: number;
+  galaxyAllianceName: string | null;
+  galaxyAllianceInvites: GalaxyAllianceInvite[];
+  galaxyShipIcon: ShipCosmeticIcon;
+  galaxyShipColorHex: string;
+  galaxyUpgrades: GalaxyShipUpgrades;
+  galaxyWins: number;
+  galaxyKills: number;
+  aiWeatherReactAt: number;
+  aiStormReactAt: number;
+  aiSosReactAt: number;
+  aiNextMoraleBoostAt: number;
+  aiNextBossStrikeAt: number;
   linkedBattleRoomCode: string | null;
 }
 
@@ -406,6 +434,62 @@ function removeDeadBotInRoom(room: RoomRecord, playerId: string): void {
 
 const rooms = new Map<string, RoomRecord>();
 const galaxyEnemies: GalaxyEnemyNode[] = createInitialGalaxyEnemies(Date.now());
+const galaxyChatLog: GalaxyChatMessage[] = [];
+let galaxyWorldEvent: GalaxyWorldEventState = {
+  kind: 'none',
+  title: '',
+  description: '',
+  startedAt: 0,
+  endsAt: 0,
+  nextEventAt: Date.now() + GALAXY_WORLD_BOSS_INTERVAL_MS,
+  bossNodeId: null,
+};
+
+function pushGalaxyChat(msg: Omit<GalaxyChatMessage, 'id'>): void {
+  galaxyChatLog.push({ ...msg, id: crypto.randomUUID() });
+  if (galaxyChatLog.length > GALAXY_CHAT_MAX_MESSAGES) {
+    galaxyChatLog.splice(0, galaxyChatLog.length - GALAXY_CHAT_MAX_MESSAGES);
+  }
+}
+
+function spawnGalaxyWorldBoss(now: number): GalaxyEnemyNode {
+  const existingIdx = galaxyEnemies.findIndex((e) => e.isWorldBoss);
+  const bossNode: GalaxyEnemyNode = {
+    id: `world_boss_${now}`,
+    name: 'SIÊU CHIẾN HẠM VŨ TRỤ (SERVER BOSS)',
+    x: clampGalaxyCoord(GALAXY_SIZE / 2 + (Math.random() - 0.5) * 180),
+    y: clampGalaxyCoord(GALAXY_SIZE / 2 + (Math.random() - 0.5) * 180),
+    maxHullHp: 240,
+    threat: 3,
+    isBoss: true,
+    isWorldBoss: true,
+  };
+  if (existingIdx >= 0) {
+    galaxyEnemies[existingIdx] = bossNode;
+  } else {
+    galaxyEnemies.push(bossNode);
+  }
+  galaxyWorldEvent = {
+    kind: 'world_boss',
+    title: 'SIÊU CHIẾN HẠM VŨ TRỤ ĐÃ XUẤT HIỆN!',
+    description: 'Tập trung tại trung tâm bản đồ Vũ trụ 000 để săn Boss — rơi 200🪙 + Tinh thể hiếm!',
+    startedAt: now,
+    endsAt: now + 150_000,
+    nextEventAt: now + GALAXY_WORLD_BOSS_INTERVAL_MS,
+    bossNodeId: bossNode.id,
+  };
+  pushGalaxyChat({
+    shipCode: 'SYS',
+    shipName: 'HỆ THỐNG 000',
+    senderName: 'RADAR',
+    colorHex: '#fbbf24',
+    allianceName: null,
+    text: `👑 ${galaxyWorldEvent.title} ${galaxyWorldEvent.description}`,
+    timestamp: now,
+    isSystem: true,
+  });
+  return bossNode;
+}
 
 function buildGalaxyStateForRoom(room: RoomRecord, now: number) {
   const allShips = Array.from(rooms.values())
@@ -417,6 +501,12 @@ function buildGalaxyStateForRoom(room: RoomRecord, now: number) {
         shipName: r.galaxyShipName,
         captainName: captain?.name ?? 'Thuyền trưởng',
         captainColorId: captain?.colorId ?? 'sky',
+        shipIcon: r.galaxyShipIcon,
+        shipColorHex: r.galaxyShipColorHex,
+        allianceName: r.galaxyAllianceName,
+        upgrades: r.galaxyUpgrades,
+        wins: r.galaxyWins,
+        kills: r.galaxyKills,
         x: r.galaxyX,
         y: r.galaxyY,
         targetX: r.galaxyTargetX,
@@ -432,6 +522,13 @@ function buildGalaxyStateForRoom(room: RoomRecord, now: number) {
     selfTargetX: room.galaxyTargetX,
     selfTargetY: room.galaxyTargetY,
     scanActiveUntil: room.galaxyScanUntil,
+    selfAllianceName: room.galaxyAllianceName,
+    selfIcon: room.galaxyShipIcon,
+    selfColorHex: room.galaxyShipColorHex,
+    selfUpgrades: room.galaxyUpgrades,
+    pendingAllianceInvites: room.galaxyAllianceInvites.filter((inv) => now - inv.createdAt < 120_000),
+    chatMessages: galaxyChatLog,
+    worldEvent: galaxyWorldEvent.kind !== 'none' ? galaxyWorldEvent : null,
     now,
     allShips,
     enemies: galaxyEnemies,
@@ -601,6 +698,18 @@ function createRoomRecord(
     galaxyTargetY: spawnCoords.y,
     galaxyShipName,
     galaxyScanUntil: 0,
+    galaxyAllianceName: null,
+    galaxyAllianceInvites: [],
+    galaxyShipIcon: 'rocket',
+    galaxyShipColorHex: '#22d3ee',
+    galaxyUpgrades: createDefaultGalaxyUpgrades(),
+    galaxyWins: 0,
+    galaxyKills: 0,
+    aiWeatherReactAt: 0,
+    aiStormReactAt: 0,
+    aiSosReactAt: 0,
+    aiNextMoraleBoostAt: 0,
+    aiNextBossStrikeAt: 0,
     linkedBattleRoomCode: null,
   };
   rooms.set(code, room);
@@ -4366,6 +4475,297 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       break;
     }
 
+    case 'galaxy_chat': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      const text = sanitizeGalaxyChatText(msg.text);
+      if (!text) return;
+      pushGalaxyChat({
+        shipCode: room.code,
+        shipName: room.galaxyShipName,
+        senderName: entry.state.name,
+        colorHex: room.galaxyShipColorHex,
+        allianceName: room.galaxyAllianceName,
+        text,
+        timestamp: now,
+      });
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_alliance_action': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+
+      if (msg.action === 'create') {
+        const clean = sanitizeAllianceName(msg.name) || `HM-${room.code.slice(0, 3)}`;
+        room.galaxyAllianceName = clean;
+        pushGalaxyChat({
+          shipCode: 'SYS',
+          shipName: 'HỆ THỐNG 000',
+          senderName: 'LIÊN MINH',
+          colorHex: '#34d399',
+          allianceName: clean,
+          text: `🛡 Tàu ${room.galaxyShipName} đã thành lập Hạm đội [${clean}]!`,
+          timestamp: now,
+          isSystem: true,
+        });
+        broadcastGalaxyStates(now);
+      } else if (msg.action === 'invite') {
+        if (!msg.targetShipCode) return;
+        const targetRoom = rooms.get(msg.targetShipCode);
+        if (!targetRoom || targetRoom.code === room.code || getRoomCounts(targetRoom).humans === 0) {
+          send(client.ws, { type: 'error', message: 'Không tìm thấy tàu mục tiêu trực tuyến.' });
+          return;
+        }
+        if (!room.galaxyAllianceName) {
+          room.galaxyAllianceName = `HM-${room.code.slice(0, 3)}`;
+        }
+        const allianceName = room.galaxyAllianceName;
+        targetRoom.galaxyAllianceInvites = targetRoom.galaxyAllianceInvites.filter(
+          (i) => i.fromShipCode !== room.code && now - i.createdAt < 120_000
+        );
+        targetRoom.galaxyAllianceInvites.push({
+          id: crypto.randomUUID(),
+          fromShipCode: room.code,
+          fromShipName: room.galaxyShipName,
+          allianceName,
+          createdAt: now,
+        });
+        emitSystemChatInRoom(targetRoom, `🤝 Tàu ${room.galaxyShipName} mời bạn gia nhập Liên minh [${allianceName}]! Mở Bản đồ vũ trụ [P] để chấp nhận.`, now);
+        send(client.ws, { type: 'error', message: `Đã gửi lời mời liên minh [${allianceName}] tới ${targetRoom.galaxyShipName}!` });
+        broadcastGalaxyStates(now);
+      } else if (msg.action === 'accept') {
+        const invite = room.galaxyAllianceInvites.find((i) => i.fromShipCode === msg.targetShipCode);
+        if (!invite) return;
+        room.galaxyAllianceName = invite.allianceName;
+        room.galaxyAllianceInvites = room.galaxyAllianceInvites.filter((i) => i.fromShipCode !== invite.fromShipCode);
+        pushGalaxyChat({
+          shipCode: 'SYS',
+          shipName: 'HỆ THỐNG 000',
+          senderName: 'LIÊN MINH',
+          colorHex: '#34d399',
+          allianceName: invite.allianceName,
+          text: `🤝 ${room.galaxyShipName} đã gia nhập Liên minh [${invite.allianceName}]!`,
+          timestamp: now,
+          isSystem: true,
+        });
+        broadcastGalaxyStates(now);
+      } else if (msg.action === 'decline') {
+        room.galaxyAllianceInvites = room.galaxyAllianceInvites.filter((i) => i.fromShipCode !== msg.targetShipCode);
+        sendGalaxyStateToRoom(room, now);
+      } else if (msg.action === 'leave') {
+        const old = room.galaxyAllianceName;
+        room.galaxyAllianceName = null;
+        if (old) {
+          emitSystemChatInRoom(room, `Bạn đã rời khỏi Liên minh [${old}].`, now);
+        }
+        broadcastGalaxyStates(now);
+      }
+      break;
+    }
+
+    case 'galaxy_trade': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      const targetRoom = rooms.get(msg.targetShipCode);
+      if (!targetRoom || targetRoom.code === room.code || getRoomCounts(targetRoom).humans === 0) {
+        send(client.ws, { type: 'error', message: 'Tàu kia không còn trực tuyến.' });
+        return;
+      }
+      const dist = Math.hypot(targetRoom.galaxyX - room.galaxyX, targetRoom.galaxyY - room.galaxyY);
+      if (dist > GALAXY_TRADE_RANGE) {
+        send(client.ws, { type: 'error', message: `Cần bay lại gần hơn (≤${GALAXY_TRADE_RANGE}) để giao thương!` });
+        return;
+      }
+      const offer = GALAXY_TRADE_OFFERS.find((o) => o.id === msg.resourceKey);
+      if (!offer) return;
+      const curAmt = room.hazards.resources[offer.id] ?? 0;
+      if (curAmt < offer.amount) {
+        send(client.ws, { type: 'error', message: `Không đủ ${offer.label} (cần ${offer.amount}).` });
+        return;
+      }
+      room.hazards.resources[offer.id] = Math.max(0, curAmt - offer.amount);
+      targetRoom.hazards.resources[offer.id] = Math.min(99, (targetRoom.hazards.resources[offer.id] ?? 0) + offer.amount);
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + offer.rewardCredits;
+      send(client.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: { ...room.hazards, crewScore: room.hazards.crewScore + 20 },
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'voyage_event',
+          message: `📦 Đã tiếp tế ${offer.amount} ${offer.label} cho ${targetRoom.galaxyShipName} (+${offer.rewardCredits}🪙)!`,
+          timestamp: now,
+        },
+      });
+      broadcast(targetRoom, {
+        type: 'hazard_state',
+        hazards: { ...targetRoom.hazards },
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'voyage_event',
+          message: `🎁 Nhận được ${offer.amount} ${offer.label} từ tàu ${room.galaxyShipName}!`,
+          timestamp: now,
+        },
+      });
+      pushGalaxyChat({
+        shipCode: 'SYS',
+        shipName: 'GIAO THƯƠNG',
+        senderName: 'RADAR',
+        colorHex: '#38bdf8',
+        allianceName: null,
+        text: `📦 ${room.galaxyShipName} vừa gửi ${offer.amount} ${offer.label} cho ${targetRoom.galaxyShipName}!`,
+        timestamp: now,
+        isSystem: true,
+      });
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_upgrade_ship': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      const key =
+        msg.upgradeKind === 'hull'
+          ? 'hullLevel'
+          : msg.upgradeKind === 'turret'
+            ? 'turretLevel'
+            : 'radarLevel';
+      const curLevel = room.galaxyUpgrades[key] ?? 1;
+      if (curLevel >= 5) {
+        send(client.ws, { type: 'error', message: 'Hạng mục này đã đạt cấp tối đa (Lv.5)!' });
+        return;
+      }
+      const cost = getGalaxyUpgradeCost(curLevel);
+      const curCredits = entry.state.credits ?? INITIAL_CREDITS;
+      if (
+        curCredits < cost.credits ||
+        room.hazards.resources.crystals < cost.crystals ||
+        (room.hazards.resources.spareParts ?? 0) < cost.spareParts
+      ) {
+        send(client.ws, {
+          type: 'error',
+          message: `Cần ${cost.credits}🪙, ${cost.spareParts} Linh kiện${cost.crystals > 0 ? `, ${cost.crystals} Tinh thể` : ''}!`,
+        });
+        return;
+      }
+      entry.state.credits = curCredits - cost.credits;
+      room.hazards.resources.crystals = Math.max(0, room.hazards.resources.crystals - cost.crystals);
+      room.hazards.resources.spareParts = Math.max(0, (room.hazards.resources.spareParts ?? 0) - cost.spareParts);
+      room.galaxyUpgrades[key] = curLevel + 1;
+      if (msg.upgradeKind === 'hull') {
+        room.hazards.shieldHitsLeft = Math.min(8, room.hazards.shieldHitsLeft + 2);
+        room.hazards.oxygenLevel = Math.min(100, room.hazards.oxygenLevel + 15);
+      }
+      send(client.ws, {
+        type: 'player_rescue_state',
+        playerId: entry.state.id,
+        credits: entry.state.credits,
+      });
+      const label = msg.upgradeKind === 'hull' ? 'Vỏ tàu' : msg.upgradeKind === 'turret' ? 'Pháo phòng thủ' : 'Radar';
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: { ...room.hazards, crewScore: room.hazards.crewScore + 40 },
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'voyage_event',
+          message: `🔧 Đã nâng cấp ${label} của tàu lên Lv.${curLevel + 1}!`,
+          timestamp: now,
+        },
+      });
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_set_cosmetic': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      if (msg.icon && SHIP_COSMETIC_ICONS.some((i) => i.id === msg.icon)) {
+        room.galaxyShipIcon = msg.icon;
+      }
+      if (msg.colorHex && SHIP_COLOR_PRESETS.some((c) => c.hex === msg.colorHex)) {
+        room.galaxyShipColorHex = msg.colorHex;
+      }
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_assist_ally': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const targetRoom = rooms.get(msg.targetShipCode);
+      if (!targetRoom || targetRoom.code === room.code || getRoomCounts(targetRoom).humans === 0) return;
+      const isAlly = Boolean(
+        room.galaxyAllianceName &&
+        targetRoom.galaxyAllianceName &&
+        room.galaxyAllianceName === targetRoom.galaxyAllianceName
+      );
+      if (!isAlly) {
+        send(client.ws, { type: 'error', message: 'Chỉ có thể tiếp viện cho tàu cùng Liên minh!' });
+        return;
+      }
+      if (!targetRoom.hazards.boarding?.active || !targetRoom.hazards.boarding.enemyShip) {
+        send(client.ws, { type: 'error', message: 'Tàu đồng minh hiện không trong trận chiến.' });
+        return;
+      }
+      const strikeDmg = 18 + (room.galaxyUpgrades.turretLevel - 1) * 6;
+      targetRoom.hazards.boarding.enemyShip.hullHp = Math.max(0, targetRoom.hazards.boarding.enemyShip.hullHp - strikeDmg);
+      targetRoom.hazards.shieldHitsLeft = Math.min(8, targetRoom.hazards.shieldHitsLeft + 1);
+      broadcast(targetRoom, {
+        type: 'hazard_state',
+        hazards: { ...targetRoom.hazards, boarding: { ...targetRoom.hazards.boarding } },
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'voyage_event',
+          message: `🚀 Đồng minh ${room.galaxyShipName} bắn tiếp viện! (-${strikeDmg} Vỏ địch, +1 Khiên!)`,
+          timestamp: now,
+        },
+      });
+      pushGalaxyChat({
+        shipCode: 'SYS',
+        shipName: 'LIÊN MINH',
+        senderName: 'TIẾP VIỆN',
+        colorHex: '#34d399',
+        allianceName: room.galaxyAllianceName,
+        text: `⚡ ${room.galaxyShipName} vừa bắn tiếp viện cứu ${targetRoom.galaxyShipName} (-${strikeDmg} HP địch)!`,
+        timestamp: now,
+        isSystem: true,
+      });
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_spawn_world_boss': {
+      if (!client.roomCode) return;
+      const existing = galaxyEnemies.find((e) => e.isWorldBoss && (e.respawnAt ?? 0) <= now);
+      if (existing) {
+        send(client.ws, { type: 'error', message: 'Siêu Chiến Hạm Vũ Trụ đang có mặt trên bản đồ!' });
+        return;
+      }
+      spawnGalaxyWorldBoss(now);
+      broadcastGalaxyStates(now);
+      break;
+    }
+
     case 'galaxy_attack': {
       if (!client.roomCode) return;
       const room = rooms.get(client.roomCode);
@@ -4430,6 +4830,10 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         const targetRoom = rooms.get(msg.targetId);
         if (!targetRoom || targetRoom.code === room.code || getRoomCounts(targetRoom).humans === 0) {
           send(client.ws, { type: 'error', message: 'Tàu người chơi không còn trực tuyến.' });
+          return;
+        }
+        if (room.galaxyAllianceName && targetRoom.galaxyAllianceName === room.galaxyAllianceName) {
+          send(client.ws, { type: 'error', message: 'Không thể tấn công tàu cùng Liên minh! Hãy dùng nút Tiếp viện hoặc Giao thương.' });
           return;
         }
         if (targetRoom.hazards.boarding?.active) {
@@ -5832,9 +6236,47 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     }
     if (bTick.retreatCompleted) {
       const ret = bTick.retreatCompleted;
+      const wasBoss = Boolean(room.hazards.boarding.isBossBattle);
+      const wasWorldBoss = Boolean(room.hazards.boarding.enemyShip?.name.includes('SIÊU CHIẾN HẠM VŨ TRỤ'));
+      room.galaxyKills += room.hazards.boarding.enemiesDownedCount ?? 0;
+      if (ret.victory) {
+        room.galaxyWins += 1;
+        room.hazards.resources.crystals = Math.min(99, room.hazards.resources.crystals + (wasWorldBoss ? 4 : wasBoss ? 2 : 1));
+        room.hazards.resources.engineOil = Math.min(99, room.hazards.resources.engineOil + (wasWorldBoss ? 4 : 1));
+        room.hazards.resources.spareParts = Math.min(99, (room.hazards.resources.spareParts ?? 0) + (wasWorldBoss ? 3 : 1));
+        const bonusCred = wasWorldBoss ? 200 : wasBoss ? 90 : 35;
+        for (const e of room.players.values()) {
+          if (!e.state.isBot) {
+            e.state.credits = (e.state.credits ?? INITIAL_CREDITS) + bonusCred;
+            send(e.client?.ws, { type: 'player_rescue_state', playerId: e.state.id, credits: e.state.credits });
+          }
+        }
+        if (wasWorldBoss) {
+          galaxyWorldEvent = {
+            kind: 'none',
+            title: '',
+            description: '',
+            startedAt: 0,
+            endsAt: 0,
+            nextEventAt: now + GALAXY_WORLD_BOSS_INTERVAL_MS,
+            bossNodeId: null,
+          };
+          pushGalaxyChat({
+            shipCode: 'SYS',
+            shipName: 'HỆ THỐNG 000',
+            senderName: 'VINH DANH',
+            colorHex: '#fbbf24',
+            allianceName: room.galaxyAllianceName,
+            text: `🏆 Tàu ${room.galaxyShipName} đã HẠ GỤC Siêu Chiến Hạm Vũ Trụ! (+200🪙, +4 Tinh thể, +4 Dầu máy!)`,
+            timestamp: now,
+            isSystem: true,
+          });
+        }
+        broadcastGalaxyStates(now);
+      }
       room.hazards = {
         ...room.hazards,
-        crewScore: room.hazards.crewScore + (ret.victory ? 120 : 25),
+        crewScore: room.hazards.crewScore + (ret.victory ? (wasWorldBoss ? 250 : 120) : 25),
         boardingWins: (room.hazards.boardingWins ?? 0) + (ret.victory ? 1 : 0),
         boarding: { ...room.hazards.boarding },
       };
@@ -5935,6 +6377,148 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         timestamp: now,
       },
     });
+  }
+
+  // Smart player-like AI reactions: stabilize solar flare / meteor shower / storms, rescue SOS, boost morale & strike campaign bosses!
+  if (!room.meeting?.active && !room.matchEnd) {
+    const livingBots = Array.from(room.players.values())
+      .map((e) => e.state)
+      .filter((p) => p.isBot && !p.isDead && !p.isDowned);
+    const pickReactorBot = () =>
+      livingBots.find((b) => b.boardingRole === 'stay_behind' || b.job === 'comms_officer') ?? livingBots[0] ?? null;
+
+    // 1) Boarding weather (solar_flare / meteor_shower / magnetic_interference)
+    if (room.hazards.boarding?.active && room.hazards.boarding.weather) {
+      if (room.aiWeatherReactAt === 0) {
+        room.aiWeatherReactAt = now + 3500 + Math.floor(Math.random() * 2000);
+      } else if (now >= room.aiWeatherReactAt) {
+        const actor = pickReactorBot();
+        if (actor) {
+          const wTitle = room.hazards.boarding.weather.title;
+          room.hazards.boarding.weather = null;
+          room.hazards.boarding.nextWeatherAt = now + 30000;
+          room.aiWeatherReactAt = 0;
+          room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 35, boarding: { ...room.hazards.boarding } };
+          broadcast(room, {
+            type: 'hazard_state',
+            hazards: room.hazards,
+            event: {
+              id: crypto.randomUUID(),
+              kind: 'weather_incident',
+              message: `✅ [AI] ${actor.name} đã bấm ổn định sự cố ${wTitle}!`,
+              timestamp: now,
+            },
+          });
+        }
+      }
+    } else if (room.aiWeatherReactAt !== 0) {
+      room.aiWeatherReactAt = 0;
+    }
+
+    // 2) Voyage events: magnetic_storm & sos_ship
+    const voyage = room.hazards.voyage;
+    if (voyage?.activeEvent && !voyage.activeEvent.resolved) {
+      if (voyage.activeEvent.kind === 'magnetic_storm') {
+        if (room.aiStormReactAt === 0) {
+          room.aiStormReactAt = now + 4000 + Math.floor(Math.random() * 2000);
+        } else if (now >= room.aiStormReactAt) {
+          const actor = pickReactorBot();
+          if (actor) {
+            voyage.activeEvent = { ...voyage.activeEvent, resolved: true, outcomeText: `${actor.name} đã ổn định sóng liên lạc!` };
+            room.aiStormReactAt = 0;
+            room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 45, voyage: { ...voyage } };
+            broadcast(room, {
+              type: 'hazard_state',
+              hazards: room.hazards,
+              event: {
+                id: crypto.randomUUID(),
+                kind: 'voyage_event',
+                message: `✅ [AI] ${actor.name} đã ổn định lại Bão từ tại Phòng Liên lạc!`,
+                timestamp: now,
+              },
+            });
+          }
+        }
+      } else if (voyage.activeEvent.kind === 'sos_ship') {
+        if (room.aiSosReactAt === 0) {
+          room.aiSosReactAt = now + 6500 + Math.floor(Math.random() * 2500);
+        } else if (now >= room.aiSosReactAt) {
+          const actor = pickReactorBot();
+          if (actor) {
+            const wanted = Math.max(1, Math.min(3, voyage.activeEvent.survivorCount ?? 1));
+            const openSlots = canRescuedCrewJoin(room.players.size, MAX_PLAYERS_PER_ROOM);
+            const actualRescued = Math.min(wanted, openSlots);
+            for (let i = 0; i < actualRescued; i++) {
+              spawnBotInRoom(room, now, true, true);
+            }
+            voyage.rescuedCount += actualRescued;
+            room.hazards.resources.rawOre = Math.min(99, room.hazards.resources.rawOre + 3);
+            room.hazards.resources.crystals = Math.min(99, room.hazards.resources.crystals + 2);
+            room.hazards.resources.supplyCrates = Math.min(99, room.hazards.resources.supplyCrates + 2);
+            voyage.activeEvent = {
+              ...voyage.activeEvent,
+              resolved: true,
+              outcomeText: `${actor.name} đã giải cứu ${actualRescued}/${wanted} người sống sót!`,
+            };
+            room.aiSosReactAt = 0;
+            room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 50, voyage: { ...voyage } };
+            broadcast(room, {
+              type: 'hazard_state',
+              hazards: room.hazards,
+              event: {
+                id: crypto.randomUUID(),
+                kind: 'voyage_event',
+                message: `🆘 [AI] ${actor.name} đã ấn giải cứu tàu SOS (+${actualRescued} người, +3 Quặng, +2 TT)!`,
+                timestamp: now,
+              },
+            });
+          }
+        }
+      }
+    } else {
+      room.aiStormReactAt = 0;
+      room.aiSosReactAt = 0;
+    }
+
+    // 3) Low crew morale boost (like a thoughtful player hitting boost_morale)
+    if (livingBots.length > 0 && now >= room.aiNextMoraleBoostAt) {
+      const avgMorale = livingBots.reduce((acc, b) => acc + (b.vitals?.morale ?? 80), 0) / livingBots.length;
+      if (avgMorale < 45) {
+        const actor = pickReactorBot();
+        if (actor) {
+          room.aiNextMoraleBoostAt = now + 28000;
+          for (const e of room.players.values()) {
+            if (e.state.isDead || !e.state.vitals) continue;
+            e.state.vitals.morale = Math.min(100, (e.state.vitals.morale ?? 80) + 18);
+            broadcast(room, { type: 'player_vitals', playerId: e.state.id, vitals: e.state.vitals });
+          }
+          emitSystemChatInRoom(room, `🎵 [AI] ${actor.name} đã phát nhạc động viên tinh thần cả tàu (+18 Tinh thần)!`, now);
+        }
+      }
+    }
+
+    // 4) Campaign Boss auto-strike support
+    if (voyage?.campaign.bossActive && livingBots.length > 0 && now >= room.aiNextBossStrikeAt) {
+      const actor = livingBots.find((b) => b.boardingRole === 'boarder') ?? livingBots[0];
+      if (actor) {
+        room.aiNextBossStrikeAt = now + 9000;
+        const targetName = voyage.campaign.bossName ?? 'Trùm Khu Vực';
+        const dmgRes = damageCampaignBoss(voyage, 18 + (room.galaxyUpgrades.turretLevel - 1) * 5);
+        room.hazards = { ...room.hazards, voyage: { ...voyage } };
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'voyage_event',
+            message: dmgRes.defeated
+              ? `🏆 [AI] ${actor.name} đã tung đòn kết liễu ${targetName}!`
+              : `🔫 [AI] ${actor.name} nã pháo vào ${targetName}!`,
+            timestamp: now,
+          },
+        });
+      }
+    }
   }
 
   if (batchedMoves.length === 1) {
@@ -6679,6 +7263,23 @@ async function startServer(): Promise<void> {
       if (!room.hazards.boarding?.active && room.linkedBattleRoomCode) {
         room.linkedBattleRoomCode = null;
       }
+    }
+    if (galaxyWorldEvent.kind === 'none' && now >= galaxyWorldEvent.nextEventAt) {
+      spawnGalaxyWorldBoss(now);
+      anyMoved = true;
+    } else if (galaxyWorldEvent.kind === 'world_boss' && now >= galaxyWorldEvent.endsAt) {
+      const idx = galaxyEnemies.findIndex((e) => e.isWorldBoss);
+      if (idx >= 0) galaxyEnemies.splice(idx, 1);
+      galaxyWorldEvent = {
+        kind: 'none',
+        title: '',
+        description: '',
+        startedAt: 0,
+        endsAt: 0,
+        nextEventAt: now + GALAXY_WORLD_BOSS_INTERVAL_MS,
+        bossNodeId: null,
+      };
+      anyMoved = true;
     }
     if (anyMoved || now - lastGalaxyBroadcastAt >= 2000) {
       lastGalaxyBroadcastAt = now;
