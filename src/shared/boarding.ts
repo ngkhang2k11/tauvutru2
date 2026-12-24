@@ -246,10 +246,12 @@ export function assignFriendlyBoardingSquad(players: Iterable<PlayerState>): {
   const stayBehindCount =
     livingBots.length <= 2
       ? Math.min(1, livingBots.length)
-      : Math.min(
-          Math.max(1, livingBots.length - 2),
-          Math.max(2, Math.ceil(livingBots.length * 0.35))
-        );
+      : livingBots.length <= 6
+        ? Math.min(2, Math.max(1, livingBots.length - 3))
+        : Math.min(
+            Math.max(1, livingBots.length - 2),
+            Math.max(2, Math.ceil(livingBots.length * 0.35))
+          );
   // Prioritize keeping 1 doctor + technical crew on Tàu K-8!
   const sorted = [...livingBots].sort((a, b) => {
     const score = (bot: PlayerState) => {
@@ -272,15 +274,13 @@ export function assignFriendlyBoardingSquad(players: Iterable<PlayerState>): {
       stayBehindIds.push(bot.id);
     } else {
       bot.boardingRole = 'boarder';
-      // Always form a visible assault squad first (2+ Assault, then Medic, Guard, rest Assault)
+      // Guarantee Assault + Combat Medic even on smaller squads (0: assault, 1: medic, 2-3: assault, 4: medic, 5: guard, 6+: assault)
       bot.squadRole =
-        boarderSeq === 0 || boarderSeq === 1
-          ? 'assault'
-          : boarderSeq === 2
-            ? 'medic'
-            : boarderSeq === 3
-              ? 'guard'
-              : 'assault';
+        boarderSeq === 1 || boarderSeq === 4
+          ? 'medic'
+          : boarderSeq === 5
+            ? 'guard'
+            : 'assault';
       boarderSeq++;
       boarderIds.push(bot.id);
     }
@@ -915,6 +915,68 @@ function stepUnitToward(
   u.roomId = getRoomAtPoint(clamped.x, clamped.y);
 }
 
+interface FriendlyBotPathEntry {
+  repathAt: number;
+  waypoints?: { x: number; y: number }[];
+  goalX: number;
+  goalY: number;
+  lastX: number;
+  lastY: number;
+}
+const friendlyBotPaths = new Map<string, FriendlyBotPathEntry>();
+const friendlyMedicCooldowns = new Map<string, number>();
+
+function stepFriendlyBot(
+  bot: PlayerState,
+  goalX: number,
+  goalY: number,
+  speed: number,
+  dtSec: number,
+  now: number,
+  allowBridge = false
+): void {
+  let entry = friendlyBotPaths.get(bot.id);
+  const invalidated =
+    !entry ||
+    now < entry.repathAt - 3000 ||
+    Math.hypot(entry.goalX - goalX, entry.goalY - goalY) > 95 ||
+    Math.hypot(entry.lastX - bot.x, entry.lastY - bot.y) > 120;
+  if (invalidated) {
+    entry = { repathAt: 0, waypoints: undefined, goalX, goalY, lastX: bot.x, lastY: bot.y };
+    friendlyBotPaths.set(bot.id, entry);
+  }
+  const prevX = bot.x;
+  const prevY = bot.y;
+  const proxy = {
+    x: bot.x,
+    y: bot.y,
+    vx: bot.vx,
+    vy: bot.vy,
+    facing: bot.facing,
+    isMoving: bot.isMoving,
+    roomId: bot.roomId,
+    repathAt: entry!.repathAt,
+    waypoints: entry!.waypoints,
+  };
+  stepUnitToward(proxy, goalX, goalY, speed, dtSec, now, allowBridge);
+  const moved = Math.hypot(proxy.x - prevX, proxy.y - prevY);
+  const distToGoal = Math.hypot(goalX - prevX, goalY - prevY);
+  // If stuck on a corner, force a fresh BFS path next tick
+  entry!.repathAt = moved < 0.8 && distToGoal > 24 ? 0 : proxy.repathAt;
+  entry!.waypoints = proxy.waypoints;
+  entry!.goalX = goalX;
+  entry!.goalY = goalY;
+  entry!.lastX = proxy.x;
+  entry!.lastY = proxy.y;
+  bot.x = proxy.x;
+  bot.y = proxy.y;
+  bot.vx = proxy.vx;
+  bot.vy = proxy.vy;
+  bot.facing = proxy.facing;
+  bot.isMoving = proxy.isMoving;
+  bot.roomId = proxy.roomId;
+}
+
 export interface BoardingTickEvents {
   movedPlayers: PlayerState[];
   downedPlayers: PlayerState[];
@@ -1409,7 +1471,9 @@ export function tickBoardingSimulation(
   }
   const humanLeader = allAllies.find((a) => !a.isBot && !a.isDowned) ?? allAllies.find((a) => !a.isBot);
   const allyAnyOnEnemy = allAllies.some((a) => !a.isBot && a.shipId === 'enemy');
-  const downedOnEnemy = allAllies.filter((a) => a.isDowned && a.shipId === 'enemy');
+  const downedOnEnemy = allAllies
+    .filter((a) => a.isDowned && a.shipId === 'enemy')
+    .sort((a, b) => (a.isBot ? 1 : 0) - (b.isBot ? 1 : 0));
   const carryingAllyOnK8Ids = new Set<string>();
   for (const down of allAllies) {
     if (down.isDowned && !down.isDead && (down.shipId ?? 'k8') === 'k8') {
@@ -1420,13 +1484,13 @@ export function tickBoardingSimulation(
   }
   const friendlyRescueClaim = new Map<string, string>(); // botId -> downedId
   // Assign up to 2 nearest living friendly bots to IMMEDIATELY rescue every downed teammate on 'enemy'!
-  // During physical retreat, also dispatch healthy bots from K-8 if not enough rescuers remain on 'enemy'.
+  // Prefer bots already on 'enemy', and dispatch healthy bots from K-8 across the airlock even during active battle (not only retreat).
   for (const down of downedOnEnemy) {
     const rescuers = allAllies
       .filter((b) => {
         if (!b.isBot || b.isDowned || b.carryingEnemyId || friendlyRescueClaim.has(b.id)) return false;
         if (carryingAllyOnK8Ids.has(b.id) || busyRescueBotIds?.has(b.id)) return false;
-        return isRetreating ? (b.shipId === 'enemy' || getUnitHp5(b) >= 4) : b.shipId === 'enemy';
+        return b.shipId === 'enemy' || getUnitHp5(b) >= 4;
       })
       .sort((a, b) => {
         const aOnEnemy = a.shipId === 'enemy' ? 0 : 1;
@@ -1615,7 +1679,7 @@ export function tickBoardingSimulation(
 
     // HIGHEST PRIORITY: If assigned to rescue a downed teammate on the enemy ship, sprint to carry them home to K-8 Medbay!
     const rescueTargetId = friendlyRescueClaim.get(bot.id);
-    if (rescueTargetId && isRetreating && shipId === 'k8') {
+    if (rescueTargetId && shipId === 'k8') {
       const downed = players.get(rescueTargetId);
       if (downed && downed.isDowned && downed.shipId === 'enemy') {
         boarding.airlockOpen = true;
@@ -1624,28 +1688,21 @@ export function tickBoardingSimulation(
           bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
           bot.y = BOARDING_BRIDGE.landingY;
           bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          friendlyBotPaths.delete(bot.id);
           result.movedPlayers.push(bot);
-          result.events.push(`🚑 AI ${bot.name} quay lại tàu địch để khiêng ${downed.name} về Tàu K-8!`);
+          result.events.push(`🚑 AI ${bot.name} qua cầu sang tàu địch để khiêng ${downed.name} về Tàu K-8!`);
         } else {
           const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
           const onBridgeApproach = dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0);
-          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-          stepUnitToward(
-            fake,
+          stepFriendlyBot(
+            bot,
             onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
             onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
-            198,
+            204,
             dtSec,
             now,
             onBridgeApproach
           );
-          bot.x = fake.x;
-          bot.y = fake.y;
-          bot.vx = fake.vx;
-          bot.vy = fake.vy;
-          bot.facing = fake.facing;
-          bot.isMoving = fake.isMoving;
-          bot.roomId = fake.roomId;
           result.movedPlayers.push(bot);
         }
         continue;
@@ -1664,18 +1721,11 @@ export function tickBoardingSimulation(
         if (!isCarrying) {
           if (dist <= ENEMY_CARRY_RANGE && curCarriers.length < 2) {
             downed.carrierIds = [...curCarriers, bot.id];
+            friendlyBotPaths.delete(bot.id);
             result.damagedPlayers.push(downed);
             result.events.push(`🚑 AI ${bot.name} đã xốc ${downed.name} (${downed.carrierIds.length}/2) — đang khiêng về Tàu K-8!`);
           } else {
-            const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-            stepUnitToward(fake, downed.x, downed.y, 198, dtSec, now);
-            bot.x = fake.x;
-            bot.y = fake.y;
-            bot.vx = fake.vx;
-            bot.vy = fake.vy;
-            bot.facing = fake.facing;
-            bot.isMoving = fake.isMoving;
-            bot.roomId = fake.roomId;
+            stepFriendlyBot(bot, downed.x, downed.y, 204, dtSec, now);
             result.movedPlayers.push(bot);
             continue;
           }
@@ -1720,17 +1770,9 @@ export function tickBoardingSimulation(
           continue;
         }
         const carrySpd = (downed.carrierIds?.length ?? 1) >= 2 ? 176 : 132;
-        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
         const goalX = onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX;
         const goalY = onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY;
-        stepUnitToward(fake, goalX, goalY, carrySpd, dtSec, now, onBridgeApproach);
-        bot.x = fake.x;
-        bot.y = fake.y;
-        bot.vx = fake.vx;
-        bot.vy = fake.vy;
-        bot.facing = fake.facing;
-        bot.isMoving = fake.isMoving;
-        bot.roomId = fake.roomId;
+        stepFriendlyBot(bot, goalX, goalY, carrySpd, dtSec, now, onBridgeApproach);
         const drag = clampToWalkable(
           bot.x - Math.cos(bot.facing) * 18,
           bot.y - Math.sin(bot.facing) * 18,
@@ -1962,9 +2004,13 @@ export function tickBoardingSimulation(
       const hpNow = getUnitHp5(bot);
       const squadRole = bot.squadRole ?? 'assault';
 
-      // GUARD role (and nearby healthy assault during surprise ambush) intercepts raiders on K-8 or guards the airlock!
+      // GUARD role intercepts raiders on K-8; when K-8 is clear and the human pushes enemy ship, join the assault!
       const enemyOnK8 = enemyShip.crew.find((e) => !e.isDowned && !e.inBrig && e.shipId === 'k8');
-      if (shipId === 'k8' && (squadRole === 'guard' || (boarding.isCounterRaid && enemyOnK8 && hpNow >= 5))) {
+      const guardShouldStayOnK8 =
+        shipId === 'k8' &&
+        (Boolean(enemyOnK8 && (squadRole === 'guard' || (boarding.isCounterRaid && hpNow >= 5))) ||
+          (squadRole === 'guard' && !enemyOnK8 && (!allyAnyOnEnemy || hpNow < 6)));
+      if (guardShouldStayOnK8) {
         let guardGoalX = enemyOnK8 ? enemyOnK8.x : SHIP_AIRLOCK.portalX + ((myIdx % 2 === 0 ? -1 : 1) * 58);
         let guardGoalY = enemyOnK8 ? enemyOnK8.y : S(455);
         if (!enemyOnK8 && boarding.isCounterRaid && boarding.objectives?.k8RaidTarget) {
@@ -1974,57 +2020,52 @@ export function tickBoardingSimulation(
           guardGoalY = rt === 'brig' ? K8_BRIG_ZONE.centerY : (rRoom?.waypointY ?? guardGoalY);
         }
         if (Math.hypot(guardGoalX - bot.x, guardGoalY - bot.y) > 40) {
-          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-          stepUnitToward(fake, guardGoalX, guardGoalY, 188, dtSec, now);
-          bot.x = fake.x;
-          bot.y = fake.y;
-          bot.vx = fake.vx;
-          bot.vy = fake.vy;
-          bot.facing = fake.facing;
-          bot.isMoving = fake.isMoving;
-          bot.roomId = fake.roomId;
+          stepFriendlyBot(bot, guardGoalX, guardGoalY, 190, dtSec, now);
           result.movedPlayers.push(bot);
         }
         continue;
       }
 
-      // MEDIC role heals injured friendly boarders — or sticks tight behind the assault squad!
-      if (squadRole === 'medic' && shipId === 'enemy') {
+      // MEDIC role heals injured friendly teammates on BOTH K-8 and enemy ship, prioritizing humans!
+      if (squadRole === 'medic') {
         const hurtAlly = allAllies
-          .filter((a) => !a.isDowned && a.id !== bot.id && (a.shipId ?? 'k8') === 'enemy' && getUnitHp5(a) < MAX_BOARDING_HP)
-          .sort((a, b) => getUnitHp5(a) - getUnitHp5(b))[0];
+          .filter((a) => !a.isDowned && a.id !== bot.id && (a.shipId ?? 'k8') === shipId && getUnitHp5(a) < MAX_BOARDING_HP)
+          .sort((a, b) => {
+            const ah = a.isBot ? 1 : 0;
+            const bh = b.isBot ? 1 : 0;
+            if (ah !== bh) return ah - bh;
+            return getUnitHp5(a) - getUnitHp5(b);
+          })[0];
         if (hurtAlly) {
           const dHurt = Math.hypot(hurtAlly.x - bot.x, hurtAlly.y - bot.y);
-          if (dHurt <= 115) {
-            if (Math.random() < dtSec * 0.65) {
-              syncVitalsFromHp5(hurtAlly, Math.min(MAX_BOARDING_HP, getUnitHp5(hurtAlly) + 1));
+          if (dHurt <= 145) {
+            const lastHeal = friendlyMedicCooldowns.get(bot.id) ?? 0;
+            if (now < lastHeal - 10_000 || now - lastHeal >= 1150) {
+              friendlyMedicCooldowns.set(bot.id, now);
+              const gain = getUnitHp5(hurtAlly) <= 3 ? 2 : 1;
+              syncVitalsFromHp5(hurtAlly, Math.min(MAX_BOARDING_HP, getUnitHp5(hurtAlly) + gain));
               result.damagedPlayers.push(hurtAlly);
-              result.events.push(`✚ Quân y ${bot.name} hồi +1 HP cho ${hurtAlly.name} (${getUnitHp5(hurtAlly)}/${MAX_BOARDING_HP})!`);
+              result.events.push(`✚ Quân y ${bot.name} hồi +${gain} HP cho ${hurtAlly.name} (${getUnitHp5(hurtAlly)}/${MAX_BOARDING_HP})!`);
             }
             continue;
           }
-          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-          stepUnitToward(fake, hurtAlly.x, hurtAlly.y, 186, dtSec, now);
-          bot.x = fake.x;
-          bot.y = fake.y;
-          bot.vx = fake.vx;
-          bot.vy = fake.vy;
-          bot.facing = fake.facing;
-          bot.isMoving = fake.isMoving;
-          bot.roomId = fake.roomId;
-          result.movedPlayers.push(bot);
-          continue;
+          // When on K-8 and no hurt teammate is close by, prioritize pushing with squad unless hurt ally is close on K-8
+          if (shipId === 'enemy' || dHurt <= 340 || !allyAnyOnEnemy) {
+            stepFriendlyBot(bot, hurtAlly.x, hurtAlly.y, 192, dtSec, now);
+            result.movedPlayers.push(bot);
+            continue;
+          }
         }
       }
 
       const proactiveAssaultPush =
-        !boarding.isCounterRaid &&
         !isRetreating &&
-        (squadRole === 'assault' || squadRole === 'medic') &&
-        hpNow >= 5;
+        !enemyOnK8 &&
+        ((squadRole === 'assault' || squadRole === 'medic') && hpNow >= 4 ||
+          (squadRole === 'guard' && allyAnyOnEnemy && hpNow >= 6));
       if (
         shipId === 'k8' &&
-        (proactiveAssaultPush || (boarding.airlockOpen && hpNow >= 8 && (allyAnyOnEnemy || boarding.phase === 'engaged')))
+        (proactiveAssaultPush || (!enemyOnK8 && boarding.airlockOpen && hpNow >= 4 && (allyAnyOnEnemy || boarding.phase === 'engaged')))
       ) {
         const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
         if (proactiveAssaultPush && dAir <= 135 && !boarding.airlockOpen) {
@@ -2037,39 +2078,24 @@ export function tickBoardingSimulation(
           bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
           bot.y = BOARDING_BRIDGE.landingY;
           bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          friendlyBotPaths.delete(bot.id);
           boarding.phase = 'engaged';
           result.movedPlayers.push(bot);
         } else {
           const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
-          const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-          stepUnitToward(
-            fake,
+          stepFriendlyBot(
+            bot,
             onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
             onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
-            squadRole === 'assault' ? 198 : 188,
+            squadRole === 'assault' ? 202 : 192,
             dtSec,
             now,
             onBridgeApproach
           );
-          bot.x = fake.x;
-          bot.y = fake.y;
-          bot.vx = fake.vx;
-          bot.vy = fake.vy;
-          bot.facing = fake.facing;
-          bot.isMoving = fake.isMoving;
-          bot.roomId = fake.roomId;
           result.movedPlayers.push(bot);
         }
       } else if (shipId === 'k8' && hpNow <= 3 && bot.roomId !== 'medbay') {
-        const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-        stepUnitToward(fake, enemyMedX, enemyMedY, 186, dtSec, now);
-        bot.x = fake.x;
-        bot.y = fake.y;
-        bot.vx = fake.vx;
-        bot.vy = fake.vy;
-        bot.facing = fake.facing;
-        bot.isMoving = fake.isMoving;
-        bot.roomId = fake.roomId;
+        stepFriendlyBot(bot, enemyMedX, enemyMedY, 188, dtSec, now);
         result.movedPlayers.push(bot);
       } else if (shipId === 'enemy') {
         if (hpNow <= 3) {
@@ -2156,15 +2182,7 @@ export function tickBoardingSimulation(
                   gy = assaultAnchor.y + Math.sin(myIdx * 1.35) * 46 + sep.dy * 0.5;
                 }
               }
-              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-              stepUnitToward(fake, gx, gy, 192, dtSec, now);
-              bot.x = fake.x;
-              bot.y = fake.y;
-              bot.vx = fake.vx;
-              bot.vy = fake.vy;
-              bot.facing = fake.facing;
-              bot.isMoving = fake.isMoving;
-              bot.roomId = fake.roomId;
+              stepFriendlyBot(bot, gx, gy, 194, dtSec, now);
               result.movedPlayers.push(bot);
             }
           } else if (squadRole === 'medic' && assaultAnchor) {
@@ -2173,15 +2191,7 @@ export function tickBoardingSimulation(
             const fx = assaultAnchor.x - Math.cos(assaultAnchor.facing) * 68 + sep.dx * 0.6;
             const fy = assaultAnchor.y - Math.sin(assaultAnchor.facing) * 68 + sep.dy * 0.6;
             if (Math.hypot(fx - bot.x, fy - bot.y) > 48) {
-              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-              stepUnitToward(fake, fx, fy, 188, dtSec, now);
-              bot.x = fake.x;
-              bot.y = fake.y;
-              bot.vx = fake.vx;
-              bot.vy = fake.vy;
-              bot.facing = fake.facing;
-              bot.isMoving = fake.isMoving;
-              bot.roomId = fake.roomId;
+              stepFriendlyBot(bot, fx, fy, 190, dtSec, now);
               result.movedPlayers.push(bot);
             }
           } else if ((visibleEn ?? nearestEn) && (visibleEn ? visibleD : bestD) < 520) {

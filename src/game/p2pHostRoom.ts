@@ -4717,9 +4717,9 @@ export class P2PHostRoom {
       roomId: RoomId | null;
     }[] = [];
     if (!this.meeting?.active && !this.matchEnd) {
-      const downedPlayers = Array.from(this.players.values()).filter(
-        (p) => !p.isDead && p.isDowned && (p.shipId ?? 'k8') === 'k8'
-      );
+      const downedPlayers = Array.from(this.players.values())
+        .filter((p) => !p.isDead && p.isDowned && (p.shipId ?? 'k8') === 'k8')
+        .sort((a, b) => (a.isBot ? 1 : 0) - (b.isBot ? 1 : 0));
       const activeDownedIds = new Set(downedPlayers.map((p) => p.id));
       for (const bid of this.rescuePaths.keys()) {
         const b = this.players.get(bid);
@@ -4727,7 +4727,8 @@ export class P2PHostRoom {
       }
 
       const moveRescueBot = (bot: PlayerState, goalX: number, goalY: number, speed: number) => {
-        if (stepRescueBotMove(this.rescuePaths, bot, goalX, goalY, speed, dtSec, now)) {
+        const allowBridge = Boolean(this.hazards.boarding?.airlockOpen);
+        if (stepRescueBotMove(this.rescuePaths, bot, goalX, goalY, speed, dtSec, now, allowBridge)) {
           batchedMoves.push({
             playerId: bot.id,
             x: bot.x,
@@ -4807,12 +4808,10 @@ export class P2PHostRoom {
               .sort((a, b) => {
                 const aScore =
                   Math.hypot(a.x - target.x, a.y - target.y) +
-                  (a.job === 'doctor' ? 420 : 0) +
-                  (a.boardingRole === 'boarder' ? 180 : 0);
+                  (a.job === 'doctor' ? 90 : 0);
                 const bScore =
                   Math.hypot(b.x - target.x, b.y - target.y) +
-                  (b.job === 'doctor' ? 420 : 0) +
-                  (b.boardingRole === 'boarder' ? 180 : 0);
+                  (b.job === 'doctor' ? 90 : 0);
                 return aScore - bScore;
               })
               .slice(0, needCount);
@@ -5020,7 +5019,7 @@ export class P2PHostRoom {
             .filter((s): s is PlayerState => Boolean(s && !s.isDead && !s.isDowned));
           const pos = computeCarriedPosition(carriers);
           if (pos) {
-            const cPos = clampToWalkable(pos.x, pos.y, target.x, target.y);
+            const cPos = clampToWalkable(pos.x, pos.y, target.x, target.y, Boolean(this.hazards.boarding?.airlockOpen));
             target.x = cPos.x;
             target.y = cPos.y;
             target.roomId = getRoomAtPoint(cPos.x, cPos.y);
@@ -5089,6 +5088,10 @@ export class P2PHostRoom {
     const allyOnEnemyNow =
       boardingActiveNow &&
       Array.from(this.players.values()).some((p) => !p.isBot && !p.isDead && p.shipId === 'enemy');
+    const enemyOnK8Now =
+      boardingActiveNow &&
+      Boolean(boardingRef?.enemyShip?.crew.some((en) => !en.isDowned && !en.inBrig && en.shipId === 'k8'));
+    const boardingRetreatingNow = boardingRef?.phase === 'retreating';
     const boardingBusyBots = new Set<string>();
     if (boardingActiveNow) {
       for (const p of this.players.values()) {
@@ -5098,12 +5101,19 @@ export class P2PHostRoom {
           p.shipId === 'enemy' ||
           (p.boardingRole === 'boarder' &&
             p.squadRole !== 'caretaker' &&
-            ((!boardingRef?.isCounterRaid &&
+            ((!boardingRetreatingNow &&
+              !enemyOnK8Now &&
               (p.squadRole === 'assault' || p.squadRole === 'medic') &&
-              getUnitHp5(p) >= 5) ||
+              getUnitHp5(p) >= 4) ||
+              (enemyOnK8Now && boardingRef?.isCounterRaid && getUnitHp5(p) >= 5) ||
+              (!boardingRetreatingNow &&
+                p.squadRole === 'guard' &&
+                !enemyOnK8Now &&
+                allyOnEnemyNow &&
+                getUnitHp5(p) >= 6) ||
               (boardingRef?.airlockOpen &&
                 (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
-                (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))))
+                (getUnitHp5(p) >= 4 || getUnitHp5(p) <= 3))))
         ) {
           boardingBusyBots.add(p.id);
         }

@@ -5185,7 +5185,8 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     roomId: RoomId | null;
   }[] = [];
   const moveRescueBot = (bot: PlayerState, goalX: number, goalY: number, speed: number) => {
-    if (stepRescueBotMove(room.rescuePaths, bot, goalX, goalY, speed, dtSec, now)) {
+    const allowBridge = Boolean(room.hazards.boarding?.airlockOpen);
+    if (stepRescueBotMove(room.rescuePaths, bot, goalX, goalY, speed, dtSec, now, allowBridge)) {
       batchedMoves.push({
         playerId: bot.id,
         x: bot.x,
@@ -5200,9 +5201,9 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
   };
 
   if (!room.meeting?.active && !room.matchEnd) {
-    const downedEntries = Array.from(room.players.values()).filter(
-      (e) => !e.state.isDead && e.state.isDowned && (e.state.shipId ?? 'k8') === 'k8'
-    );
+    const downedEntries = Array.from(room.players.values())
+      .filter((e) => !e.state.isDead && e.state.isDowned && (e.state.shipId ?? 'k8') === 'k8')
+      .sort((a, b) => (a.state.isBot ? 1 : 0) - (b.state.isBot ? 1 : 0));
     for (const targetEntry of downedEntries) {
       const target = targetEntry.state;
       // Prune dead/downed/missing carriers
@@ -5269,12 +5270,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
                 room.roles.get(e.state.id) !== 'impostor'
             )
             .sort((a, b) => {
-              const aDoc = a.state.job === 'doctor' ? 420 : 0;
-              const bDoc = b.state.job === 'doctor' ? 420 : 0;
-              const aBoarder = a.state.boardingRole === 'boarder' ? 180 : 0;
-              const bBoarder = b.state.boardingRole === 'boarder' ? 180 : 0;
-              const distA = Math.hypot(a.state.x - target.x, a.state.y - target.y) + aDoc + aBoarder;
-              const distB = Math.hypot(b.state.x - target.x, b.state.y - target.y) + bDoc + bBoarder;
+              const aDoc = a.state.job === 'doctor' ? 90 : 0;
+              const bDoc = b.state.job === 'doctor' ? 90 : 0;
+              const distA = Math.hypot(a.state.x - target.x, a.state.y - target.y) + aDoc;
+              const distB = Math.hypot(b.state.x - target.x, b.state.y - target.y) + bDoc;
               return distA - distB;
             })
             .slice(0, needCount);
@@ -5384,7 +5383,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
               },
             });
           } else {
-            moveRescueBot(bot, target.x, target.y, 206);
+            moveRescueBot(bot, target.x, target.y, 215);
           }
           continue;
         }
@@ -5490,7 +5489,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           .filter((s): s is PlayerState => Boolean(s && !s.isDead && !s.isDowned));
         const pos = computeCarriedPosition(carriers);
         if (pos) {
-          const cPos = clampToWalkable(pos.x, pos.y, target.x, target.y);
+          const cPos = clampToWalkable(pos.x, pos.y, target.x, target.y, Boolean(room.hazards.boarding?.airlockOpen));
           target.x = cPos.x;
           target.y = cPos.y;
           target.roomId = getRoomAtPoint(cPos.x, cPos.y);
@@ -5562,6 +5561,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
   const allyOnEnemyNow =
     boardingActiveNow &&
     Array.from(room.players.values()).some((e) => !e.state.isBot && !e.state.isDead && e.state.shipId === 'enemy');
+  const enemyOnK8Now =
+    boardingActiveNow &&
+    Boolean(boardingRef?.enemyShip?.crew.some((en) => !en.isDowned && !en.inBrig && en.shipId === 'k8'));
+  const boardingRetreatingNow = boardingRef?.phase === 'retreating';
   const boardingBusyBots = new Set<string>();
   if (boardingActiveNow) {
     for (const e of room.players.values()) {
@@ -5572,12 +5575,19 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         p.shipId === 'enemy' ||
         (p.boardingRole === 'boarder' &&
           p.squadRole !== 'caretaker' &&
-          ((!boardingRef?.isCounterRaid &&
+          ((!boardingRetreatingNow &&
+            !enemyOnK8Now &&
             (p.squadRole === 'assault' || p.squadRole === 'medic') &&
-            getUnitHp5(p) >= 5) ||
+            getUnitHp5(p) >= 4) ||
+            (enemyOnK8Now && boardingRef?.isCounterRaid && getUnitHp5(p) >= 5) ||
+            (!boardingRetreatingNow &&
+              p.squadRole === 'guard' &&
+              !enemyOnK8Now &&
+              allyOnEnemyNow &&
+              getUnitHp5(p) >= 6) ||
             (boardingRef?.airlockOpen &&
               (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
-              (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))))
+              (getUnitHp5(p) >= 4 || getUnitHp5(p) <= 3))))
       ) {
         boardingBusyBots.add(p.id);
       }

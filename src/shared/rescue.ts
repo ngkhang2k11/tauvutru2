@@ -1,5 +1,5 @@
 import { findShipPath, type PathPoint } from './pathfinding';
-import { clampToWalkable, getRoomAtPoint } from './physics';
+import { clampToWalkable, getRoomAtPoint, isPointOnBoardingBridge } from './physics';
 import type { GameMode, PlayerState } from './types';
 
 export const REQUIRED_CARRIERS = 2;
@@ -136,12 +136,31 @@ export function stepRescueBotMove(
   goalY: number,
   speed: number,
   dtSec: number,
-  now: number
+  now: number,
+  allowBoardingBridge = false
 ): boolean {
   const directDist = Math.hypot(goalX - bot.x, goalY - bot.y);
   if (directDist <= 14) {
     rescuePaths.delete(bot.id);
     return false;
+  }
+  if (
+    allowBoardingBridge &&
+    (isPointOnBoardingBridge(bot.x, bot.y, 0) || isPointOnBoardingBridge(goalX, goalY, 0))
+  ) {
+    const step = Math.min(directDist, speed * dtSec);
+    const nx = bot.x + ((goalX - bot.x) / directDist) * step;
+    const ny = bot.y + ((goalY - bot.y) / directDist) * step;
+    const clamped = clampToWalkable(nx, ny, bot.x, bot.y, true);
+    const moved = Math.hypot(clamped.x - bot.x, clamped.y - bot.y);
+    bot.x = clamped.x;
+    bot.y = clamped.y;
+    bot.vx = ((goalX - bot.x) / directDist) * speed;
+    bot.vy = ((goalY - bot.y) / directDist) * speed;
+    bot.facing = Math.atan2(goalY - bot.y, goalX - bot.x);
+    bot.isMoving = moved > 0.25;
+    bot.roomId = getRoomAtPoint(clamped.x, clamped.y);
+    return true;
   }
   let cache = rescuePaths.get(bot.id);
   const goalMoved = !cache || Math.hypot(cache.goalX - goalX, cache.goalY - goalY) > 85;
@@ -175,7 +194,7 @@ export function stepRescueBotMove(
   const step = Math.min(dist, speed * dtSec);
   const nx = bot.x + (dx / dist) * step;
   const ny = bot.y + (dy / dist) * step;
-  const clamped = clampToWalkable(nx, ny, bot.x, bot.y);
+  const clamped = clampToWalkable(nx, ny, bot.x, bot.y, allowBoardingBridge);
   const moved = Math.hypot(clamped.x - bot.x, clamped.y - bot.y);
   if (moved < Math.max(1.2, step * 0.2)) {
     cache.recalcAt = 0;
