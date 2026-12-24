@@ -12,6 +12,7 @@ import {
   getTargetCrewCount,
   howManyBotsShouldYield,
   howManyBotsToAdd,
+  isWartimeCaretaker,
   pickBalancedSpecialty,
   pickBotIdentity,
   pickRandomGreeting,
@@ -19,6 +20,19 @@ import {
   tickCrewBots,
   type BotBrainState,
 } from './src/shared/crewAi';
+import {
+  GALAXY_DOCK_RANGE,
+  GALAXY_ENEMY_RESPAWN_MS,
+  GALAXY_SCAN_DURATION_MS,
+  SHARED_GALAXY_CODE,
+  buildGalaxySnapshot,
+  clampGalaxyCoord,
+  createInitialGalaxyEnemies,
+  pickGalaxySpawnCoords,
+  sanitizeShipName,
+  stepGalaxyShipPosition,
+  type GalaxyEnemyNode,
+} from './src/shared/openSpace';
 import {
   BOARDING_BRIDGE,
   clampToWalkable,
@@ -368,6 +382,14 @@ interface RoomRecord {
   specialties: Map<string, CrewSpecialty>;
   subRoles: Map<string, SubRole>;
   lastFlashlightDrainAt: number;
+  inSharedGalaxy: boolean;
+  galaxyX: number;
+  galaxyY: number;
+  galaxyTargetX: number;
+  galaxyTargetY: number;
+  galaxyShipName: string;
+  galaxyScanUntil: number;
+  linkedBattleRoomCode: string | null;
 }
 
 function removeDeadBotInRoom(room: RoomRecord, playerId: string): void {
@@ -382,6 +404,118 @@ function removeDeadBotInRoom(room: RoomRecord, playerId: string): void {
 }
 
 const rooms = new Map<string, RoomRecord>();
+const galaxyEnemies: GalaxyEnemyNode[] = createInitialGalaxyEnemies(Date.now());
+
+function buildGalaxyStateForRoom(room: RoomRecord, now: number) {
+  const allShips = Array.from(rooms.values())
+    .filter((r) => r.inSharedGalaxy && getRoomCounts(r).humans > 0)
+    .map((r) => {
+      const captain = Array.from(r.players.values()).find((p) => !p.state.isBot)?.state;
+      return {
+        shipCode: r.code,
+        shipName: r.galaxyShipName,
+        captainName: captain?.name ?? 'Thuyền trưởng',
+        captainColorId: captain?.colorId ?? 'sky',
+        x: r.galaxyX,
+        y: r.galaxyY,
+        targetX: r.galaxyTargetX,
+        targetY: r.galaxyTargetY,
+        crewCount: r.players.size,
+        inBattle: Boolean(r.hazards.boarding?.active),
+      };
+    });
+  return buildGalaxySnapshot({
+    selfShipCode: room.code,
+    selfX: room.galaxyX,
+    selfY: room.galaxyY,
+    selfTargetX: room.galaxyTargetX,
+    selfTargetY: room.galaxyTargetY,
+    scanActiveUntil: room.galaxyScanUntil,
+    now,
+    allShips,
+    enemies: galaxyEnemies,
+  });
+}
+
+function sendGalaxyStateToRoom(room: RoomRecord, now: number): void {
+  if (!room.inSharedGalaxy) return;
+  broadcast(room, { type: 'galaxy_state', galaxy: buildGalaxyStateForRoom(room, now) });
+}
+
+function broadcastGalaxyStates(now: number): void {
+  for (const room of rooms.values()) {
+    if (!room.inSharedGalaxy) continue;
+    if (getRoomCounts(room).humans === 0) continue;
+    sendGalaxyStateToRoom(room, now);
+  }
+}
+
+function createRoomRecord(
+  hostId: string,
+  hostName: unknown,
+  preferredCode: unknown,
+  rawGameMode: unknown,
+  rawSettings: Partial<RoomSettings> | undefined,
+  now: number,
+  rawShipName?: unknown
+): RoomRecord {
+  const preferred = typeof preferredCode === 'string' ? normalizeRoomCode(preferredCode) : '';
+  const code = preferred.length === 6 && !rooms.has(preferred) ? preferred : generateRoomCode();
+  const gameMode = safeGameMode(rawGameMode);
+  const settings = sanitizeRoomSettings(rawSettings, gameMode);
+  const spawnCoords = pickGalaxySpawnCoords();
+  const captainName = sanitizePlayerName(typeof hostName === 'string' ? hostName : '');
+  const galaxyShipName = sanitizeShipName(rawShipName, captainName);
+  const room: RoomRecord = {
+    code,
+    hostId,
+    players: new Map(),
+    botBrains: new Map(),
+    rescuePaths: new Map(),
+    nextBotSpawnAt: 0,
+    lastBotTickAt: now,
+    botSeq: 0,
+    matchStartedAt: now,
+    pendingBotRefills: 0,
+    chat: [],
+    repairs: createRepairRound(now, { roundNumber: 1, count: settings.faultsPerRound }),
+    hazards: { ...createInitialHazards(now, gameMode, settings), mapScanRequired: true, faultsRevealedRound: 0 },
+    createdAt: now,
+    roles: new Map(),
+    killCooldowns: new Map(),
+    disguiseCooldowns: new Map(),
+    blackoutCooldowns: new Map(),
+    damageCooldowns: new Map(),
+    lastJobSwitchAt: new Map(),
+    lastAiTransferAt: new Map(),
+    nextJobRebalanceAt: now + 8000,
+    nextSurpriseAmbushAt: now + getNextSurpriseAmbushDelayMs(0, true),
+    lastVentAt: new Map(),
+    deadBodies: [],
+    doorLocks: {},
+    emergency: null,
+    emergencyCooldownUntil: now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000,
+    meeting: null,
+    lastEjection: null,
+    matchEnd: null,
+    rolesAssigned: false,
+    gameMode,
+    settings,
+    specialties: new Map(),
+    subRoles: new Map(),
+    lastFlashlightDrainAt: 0,
+    inSharedGalaxy: true,
+    galaxyX: spawnCoords.x,
+    galaxyY: spawnCoords.y,
+    galaxyTargetX: spawnCoords.x,
+    galaxyTargetY: spawnCoords.y,
+    galaxyShipName,
+    galaxyScanUntil: 0,
+    linkedBattleRoomCode: null,
+  };
+  rooms.set(code, room);
+  return room;
+}
 
 function generateRoomCode(): string {
   for (let attempt = 0; attempt < 20; attempt++) {
@@ -1023,6 +1157,7 @@ function joinRoomInternal(
     for (const id of room.players.keys()) sendRoleToEntry(room, id);
   }
   broadcastSocialState(room);
+  send(client.ws, { type: 'galaxy_state', galaxy: buildGalaxyStateForRoom(room, now) });
 }
 
 function isValidRtcSignal(raw: unknown): raw is RtcSignalPayload {
@@ -1058,57 +1193,36 @@ function handleClientMessage(client: ClientRecord, data: string): void {
   switch (msg.type) {
     case 'create_room': {
       leaveCurrentRoom(client);
-      const preferred =
-        typeof msg.preferredCode === 'string' ? normalizeRoomCode(msg.preferredCode) : '';
-      let code = preferred.length === 6 && !rooms.has(preferred) ? preferred : generateRoomCode();
-      const gameMode = safeGameMode(msg.gameMode);
-      const settings = sanitizeRoomSettings(msg.settings, gameMode);
-      const room: RoomRecord = {
-        code,
-        hostId: client.id,
-        players: new Map(),
-        botBrains: new Map(),
-        rescuePaths: new Map(),
-        nextBotSpawnAt: 0,
-        lastBotTickAt: now,
-        botSeq: 0,
-        matchStartedAt: now,
-        pendingBotRefills: 0,
-        chat: [],
-        repairs: createRepairRound(now, { roundNumber: 1, count: settings.faultsPerRound }),
-        hazards: { ...createInitialHazards(now, gameMode, settings), mapScanRequired: true, faultsRevealedRound: 0 },
-        createdAt: now,
-        roles: new Map(),
-        killCooldowns: new Map(),
-        disguiseCooldowns: new Map(),
-        blackoutCooldowns: new Map(),
-        damageCooldowns: new Map(),
-        lastJobSwitchAt: new Map(),
-        lastAiTransferAt: new Map(),
-        nextJobRebalanceAt: now + 8000,
-        nextSurpriseAmbushAt: now + getNextSurpriseAmbushDelayMs(0, true),
-        lastVentAt: new Map(),
-        deadBodies: [],
-        doorLocks: {},
-        emergency: null,
-        emergencyCooldownUntil: now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000,
-        meeting: null,
-        lastEjection: null,
-        matchEnd: null,
-        rolesAssigned: false,
-        gameMode,
-        settings,
-        specialties: new Map(),
-        subRoles: new Map(),
-        lastFlashlightDrainAt: 0,
-      };
-      rooms.set(code, room);
+      const room = createRoomRecord(
+        client.id,
+        msg.name,
+        msg.preferredCode,
+        msg.gameMode,
+        msg.settings,
+        now,
+        msg.shipName
+      );
       joinRoomInternal(client, room, msg.name, msg.colorId, true);
+      broadcastGalaxyStates(now);
       break;
     }
 
     case 'join_room': {
       const code = normalizeRoomCode(typeof msg.roomCode === 'string' ? msg.roomCode : '');
+      if (code === SHARED_GALAXY_CODE) {
+        leaveCurrentRoom(client);
+        const room = createRoomRecord(
+          client.id,
+          msg.name,
+          undefined,
+          'survival',
+          undefined,
+          now
+        );
+        joinRoomInternal(client, room, msg.name, msg.colorId, true);
+        broadcastGalaxyStates(now);
+        break;
+      }
       if (code.length < 4) {
         send(client.ws, { type: 'error', message: 'Mã phòng không hợp lệ.' });
         return;
@@ -1131,6 +1245,7 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       }
       leaveCurrentRoom(client);
       joinRoomInternal(client, room, msg.name, msg.colorId, false);
+      broadcastGalaxyStates(now);
       break;
     }
 
@@ -1309,15 +1424,16 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const prevStatus = room.repairs.status;
       if (prevStatus === 'failed') return;
       const stationRoomId = REPAIR_STATION_MAP.get(msg.stationId)?.roomId;
+      const warCaretaker = isWartimeCaretaker(entry.state, room.hazards);
       const jobCheck = canJobRepair(entry.state.job, stationRoomId);
-      if (!jobCheck.ok) {
+      if (!jobCheck.ok && !warCaretaker) {
         if (!entry.state.isBot) {
           send(entry.client?.ws, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành sửa chữa!' });
         }
         return;
       }
       const repairRes = getShipResources(room.hazards);
-      if ((repairRes.spareParts ?? 0) < 1) {
+      if ((repairRes.spareParts ?? 0) < 1 && !warCaretaker) {
         if (!entry.state.isBot) {
           send(entry.client?.ws, {
             type: 'error',
@@ -4111,6 +4227,209 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       break;
     }
 
+    case 'galaxy_move': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      room.galaxyTargetX = clampGalaxyCoord(Number(msg.x));
+      room.galaxyTargetY = clampGalaxyCoord(Number(msg.y));
+      broadcastGalaxyStates(now);
+      break;
+    }
+
+    case 'galaxy_scan': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      room.galaxyScanUntil = now + GALAXY_SCAN_DURATION_MS;
+      sendGalaxyStateToRoom(room, now);
+      break;
+    }
+
+    case 'set_ship_name': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      const nextName = sanitizeShipName(msg.shipName, entry.state.name);
+      room.galaxyShipName = nextName;
+      broadcastGalaxyStates(now);
+      emitSystemChatInRoom(room, `🚀 ${entry.state.name} đã đổi tên tàu thành "${nextName}"!`, now);
+      break;
+    }
+
+    case 'galaxy_attack': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      if (room.hazards.boarding?.active) {
+        send(client.ws, { type: 'error', message: 'Tàu đang trong trận đổ bộ!' });
+        return;
+      }
+      const playerStates = Array.from(room.players.values()).map((e) => e.state);
+      if (msg.targetKind === 'enemy') {
+        const enemyNode = galaxyEnemies.find((en) => en.id === msg.targetId && (en.respawnAt ?? 0) <= now);
+        if (!enemyNode) {
+          send(client.ws, { type: 'error', message: 'Mục tiêu không còn ở tọa độ này.' });
+          return;
+        }
+        const dist = Math.hypot(enemyNode.x - room.galaxyX, enemyNode.y - room.galaxyY);
+        if (dist > GALAXY_DOCK_RANGE) {
+          const ratio = (dist - GALAXY_DOCK_RANGE * 0.65) / Math.max(1, dist);
+          room.galaxyX = clampGalaxyCoord(room.galaxyX + (enemyNode.x - room.galaxyX) * ratio);
+          room.galaxyY = clampGalaxyCoord(room.galaxyY + (enemyNode.y - room.galaxyY) * ratio);
+        }
+        room.galaxyTargetX = room.galaxyX;
+        room.galaxyTargetY = room.galaxyY;
+        const docked = dockEnemyShip(
+          room.hazards,
+          playerStates,
+          now,
+          enemyNode.name,
+          enemyNode.maxHullHp,
+          Boolean(enemyNode.isBoss),
+          false,
+          false
+        );
+        enemyNode.respawnAt = now + GALAXY_ENEMY_RESPAWN_MS;
+        room.hazards = { ...room.hazards, boarding: { ...docked.boarding } };
+        for (const p of playerStates) {
+          broadcast(room, {
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: enemyNode.isBoss ? 'boss_spawned' : 'boarding_docked',
+            message: `⚔ Đã tiếp cận và khóa cửa với ${enemyNode.name} tại (${Math.round(enemyNode.x)}, ${Math.round(enemyNode.y)})!`,
+            timestamp: now,
+          },
+        });
+        broadcastGalaxyStates(now);
+        break;
+      }
+
+      if (msg.targetKind === 'player_ship') {
+        const targetRoom = rooms.get(msg.targetId);
+        if (!targetRoom || targetRoom.code === room.code || getRoomCounts(targetRoom).humans === 0) {
+          send(client.ws, { type: 'error', message: 'Tàu người chơi không còn trực tuyến.' });
+          return;
+        }
+        if (targetRoom.hazards.boarding?.active) {
+          send(client.ws, { type: 'error', message: 'Tàu đó đang giao chiến với một tàu khác!' });
+          return;
+        }
+        const dist = Math.hypot(targetRoom.galaxyX - room.galaxyX, targetRoom.galaxyY - room.galaxyY);
+        if (dist > GALAXY_DOCK_RANGE) {
+          const ratio = (dist - GALAXY_DOCK_RANGE * 0.65) / Math.max(1, dist);
+          room.galaxyX = clampGalaxyCoord(room.galaxyX + (targetRoom.galaxyX - room.galaxyX) * ratio);
+          room.galaxyY = clampGalaxyCoord(room.galaxyY + (targetRoom.galaxyY - room.galaxyY) * ratio);
+        }
+        room.galaxyTargetX = room.galaxyX;
+        room.galaxyTargetY = room.galaxyY;
+
+        const targetStates = Array.from(targetRoom.players.values()).map((e) => e.state);
+        const attackerDocked = dockEnemyShip(
+          room.hazards,
+          playerStates,
+          now,
+          targetRoom.galaxyShipName,
+          140,
+          false,
+          false,
+          false
+        );
+        const defenderDocked = dockEnemyShip(
+          targetRoom.hazards,
+          targetStates,
+          now,
+          room.galaxyShipName,
+          140,
+          false,
+          true,
+          true
+        );
+
+        // Mirror real player names & suit colors onto each side's opposing crew units
+        const mirrorCrewIdentities = (dockedEnemy: typeof attackerDocked.boarding.enemyShip, sourcePlayers: PlayerState[]) => {
+          if (!dockedEnemy) return;
+          const ordered = [...sourcePlayers].sort((a, b) => Number(a.isBot) - Number(b.isBot));
+          dockedEnemy.crew.forEach((unit, idx) => {
+            const src = ordered[idx];
+            if (!src) return;
+            unit.name = src.name;
+            unit.colorId = src.colorId;
+            if (!src.isBot && idx === 0) {
+              unit.isCommander = true;
+            }
+          });
+        };
+        mirrorCrewIdentities(attackerDocked.boarding.enemyShip, targetStates);
+        mirrorCrewIdentities(defenderDocked.boarding.enemyShip, playerStates);
+
+        room.linkedBattleRoomCode = targetRoom.code;
+        targetRoom.linkedBattleRoomCode = room.code;
+        room.hazards = { ...room.hazards, boarding: { ...attackerDocked.boarding } };
+        targetRoom.hazards = { ...targetRoom.hazards, boarding: { ...defenderDocked.boarding } };
+
+        for (const p of playerStates) {
+          broadcast(room, {
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        for (const p of targetStates) {
+          broadcast(targetRoom, {
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        broadcast(room, {
+          type: 'hazard_state',
+          hazards: room.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'boarding_docked',
+            message: `🚀 Đã đổ bộ tấn công tàu người chơi ${targetRoom.galaxyShipName}!`,
+            timestamp: now,
+          },
+        });
+        broadcast(targetRoom, {
+          type: 'hazard_state',
+          hazards: targetRoom.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'counter_raid',
+            message: `🚨 BÁO ĐỘNG ĐỎ! Tàu người chơi ${room.galaxyShipName} đang đổ bộ tấn công bất ngờ — KHÔNG thể rút lui!`,
+            timestamp: now,
+          },
+        });
+        broadcastGalaxyStates(now);
+        break;
+      }
+      break;
+    }
+
     case 'set_escort_formation': {
       if (!client.roomCode) return;
       const room = rooms.get(client.roomCode);
@@ -4751,9 +5070,12 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         p.shipId === 'enemy' ||
         (p.boardingRole === 'boarder' &&
           p.squadRole !== 'caretaker' &&
-          boardingRef?.airlockOpen &&
-          (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
-          (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))
+          ((!boardingRef?.isCounterRaid &&
+            (p.squadRole === 'assault' || p.squadRole === 'medic') &&
+            getUnitHp5(p) >= 5) ||
+            (boardingRef?.airlockOpen &&
+              (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
+              (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))))
       ) {
         boardingBusyBots.add(p.id);
       }
@@ -4802,9 +5124,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       emitBotChatInRoom(room, botEntry.state, action.text, now);
     } else if (action.type === 'repair_complete') {
       const stationRoomId = REPAIR_STATION_MAP.get(action.stationId)?.roomId;
-      if (!canJobRepair(botEntry.state.job, stationRoomId).ok) continue;
+      const warCaretaker = isWartimeCaretaker(botEntry.state, room.hazards);
+      if (!canJobRepair(botEntry.state.job, stationRoomId).ok && !warCaretaker) continue;
       const repairRes = getShipResources(room.hazards);
-      if ((repairRes.spareParts ?? 0) < 1) continue;
+      if ((repairRes.spareParts ?? 0) < 1 && !warCaretaker) continue;
       const prevStatus = room.repairs.status;
       const res = markStationRepaired(room.repairs, action.stationId, botEntry.state.name, now);
       room.repairs = res.round;
@@ -5001,9 +5324,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       botEntry.state.inventory = used.inventory;
       botEntry.state.vitals = used.vitals;
     } else if (action.type === 'weld_breach') {
-      if (!canJobWeldBreach(botEntry.state.job).ok) continue;
+      const warCaretaker = isWartimeCaretaker(botEntry.state, room.hazards);
+      if (!canJobWeldBreach(botEntry.state.job).ok && !warCaretaker) continue;
       const weldRes = getShipResources(room.hazards);
-      if ((weldRes.spareParts ?? 0) < 1) continue;
+      if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker) continue;
       const welded = weldHullBreach(room.hazards, botEntry.state.x, botEntry.state.y, action.breachId);
       if (!welded.ok) continue;
       const weldPay =
@@ -6132,10 +6456,35 @@ async function startServer(): Promise<void> {
     }
   }, 260);
 
+  let lastGalaxyBroadcastAt = 0;
+  const galaxySweep = setInterval(() => {
+    const now = Date.now();
+    let anyMoved = false;
+    for (const room of rooms.values()) {
+      if (!room.inSharedGalaxy || getRoomCounts(room).humans === 0) continue;
+      const prevX = room.galaxyX;
+      const prevY = room.galaxyY;
+      const next = stepGalaxyShipPosition(room.galaxyX, room.galaxyY, room.galaxyTargetX, room.galaxyTargetY, 0.5);
+      room.galaxyX = next.x;
+      room.galaxyY = next.y;
+      if (Math.hypot(next.x - prevX, next.y - prevY) > 0.05) {
+        anyMoved = true;
+      }
+      if (!room.hazards.boarding?.active && room.linkedBattleRoomCode) {
+        room.linkedBattleRoomCode = null;
+      }
+    }
+    if (anyMoved || now - lastGalaxyBroadcastAt >= 2000) {
+      lastGalaxyBroadcastAt = now;
+      broadcastGalaxyStates(now);
+    }
+  }, 500);
+
   server.on('close', () => {
     clearInterval(heartbeat);
     clearInterval(repairSweep);
     clearInterval(botSweep);
+    clearInterval(galaxySweep);
   });
 
   const isProd = process.env.NODE_ENV === 'production';

@@ -5,6 +5,7 @@ import {
   getTargetCrewCount,
   howManyBotsShouldYield,
   howManyBotsToAdd,
+  isWartimeCaretaker,
   pickBalancedSpecialty,
   pickBotIdentity,
   pickRandomGreeting,
@@ -12,6 +13,17 @@ import {
   tickCrewBots,
   type BotBrainState,
 } from '../shared/crewAi';
+import {
+  GALAXY_DOCK_RANGE,
+  GALAXY_ENEMY_RESPAWN_MS,
+  GALAXY_SCAN_DURATION_MS,
+  buildGalaxySnapshot,
+  clampGalaxyCoord,
+  createInitialGalaxyEnemies,
+  sanitizeShipName,
+  stepGalaxyShipPosition,
+  type GalaxyEnemyNode,
+} from '../shared/openSpace';
 import { getMissionById } from '../shared/missions';
 import {
   ARMORY_WEAPON_RACK,
@@ -387,6 +399,14 @@ export class P2PHostRoom {
   private nextJobRebalanceAt = 0;
   private nextSurpriseAmbushAt = 0;
   private lastFlashlightDrainAt = 0;
+  private galaxyX = 500;
+  private galaxyY = 500;
+  private galaxyTargetX = 500;
+  private galaxyTargetY = 500;
+  private galaxyScanUntil = 0;
+  private customShipName = '';
+  private galaxyEnemies: GalaxyEnemyNode[] = createInitialGalaxyEnemies(Date.now());
+  private lastGalaxyTickAt = 0;
 
   constructor(
     code: string,
@@ -409,6 +429,41 @@ export class P2PHostRoom {
     this.hazards = { ...createInitialHazards(now, this.gameMode, this.settings), mapScanRequired: true, faultsRevealedRound: 0 };
     this.emergencyCooldownUntil = now + INITIAL_EMERGENCY_COOLDOWN_SEC * 1000;
     this.nextSurpriseAmbushAt = now + getNextSurpriseAmbushDelayMs(0, true);
+    this.galaxyEnemies = createInitialGalaxyEnemies(now);
+    this.lastGalaxyTickAt = now;
+  }
+
+  private buildGalaxyState(now: number) {
+    const hostPlayer = this.players.get(this.hostId);
+    const shipName = sanitizeShipName(this.customShipName, hostPlayer?.name);
+    return buildGalaxySnapshot({
+      selfShipCode: this.code,
+      selfX: this.galaxyX,
+      selfY: this.galaxyY,
+      selfTargetX: this.galaxyTargetX,
+      selfTargetY: this.galaxyTargetY,
+      scanActiveUntil: this.galaxyScanUntil,
+      now,
+      allShips: [
+        {
+          shipCode: this.code,
+          shipName,
+          captainName: hostPlayer?.name ?? 'Thuyền trưởng',
+          captainColorId: hostPlayer?.colorId ?? 'sky',
+          x: this.galaxyX,
+          y: this.galaxyY,
+          targetX: this.galaxyTargetX,
+          targetY: this.galaxyTargetY,
+          crewCount: this.players.size,
+          inBattle: Boolean(this.hazards.boarding?.active),
+        },
+      ],
+      enemies: this.galaxyEnemies,
+    });
+  }
+
+  private broadcastGalaxyState(now: number): void {
+    this.transport.broadcast({ type: 'galaxy_state', galaxy: this.buildGalaxyState(now) });
   }
 
   /**
@@ -1246,6 +1301,7 @@ export class P2PHostRoom {
     switch (msg.type) {
       case 'join_room': {
         this.addPlayer(senderId, msg.name, msg.colorId, senderId === this.hostId);
+        this.transport.sendTo(senderId, { type: 'galaxy_state', galaxy: this.buildGalaxyState(now) });
         break;
       }
 
@@ -1397,15 +1453,16 @@ export class P2PHostRoom {
         if (prevStatus === 'failed') return;
 
         const stationRoomId = REPAIR_STATION_MAP.get(msg.stationId)?.roomId;
+        const warCaretaker = isWartimeCaretaker(player, this.hazards);
         const jobCheck = canJobRepair(player.job, stationRoomId);
-        if (!jobCheck.ok) {
+        if (!jobCheck.ok && !warCaretaker) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành sửa chữa!' });
           }
           return;
         }
         const repairRes = getShipResources(this.hazards);
-        if ((repairRes.spareParts ?? 0) < 1) {
+        if ((repairRes.spareParts ?? 0) < 1 && !warCaretaker) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, {
               type: 'error',
@@ -2374,15 +2431,16 @@ export class P2PHostRoom {
         const player = this.players.get(senderId);
         if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
         if (typeof msg.breachId !== 'string') return;
+        const warCaretaker = isWartimeCaretaker(player, this.hazards);
         const weldCheck = canJobWeldBreach(player.job);
-        if (!weldCheck.ok) {
+        if (!weldCheck.ok && !warCaretaker) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, { type: 'error', message: weldCheck.reason ?? 'Không đúng chuyên ngành hàn vỏ tàu!' });
           }
           return;
         }
         const weldRes = getShipResources(this.hazards);
-        if ((weldRes.spareParts ?? 0) < 1) {
+        if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, {
               type: 'error',
@@ -4203,6 +4261,88 @@ export class P2PHostRoom {
         break;
       }
 
+      case 'galaxy_move': {
+        this.galaxyTargetX = clampGalaxyCoord(Number(msg.x));
+        this.galaxyTargetY = clampGalaxyCoord(Number(msg.y));
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'galaxy_scan': {
+        this.galaxyScanUntil = now + GALAXY_SCAN_DURATION_MS;
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'set_ship_name': {
+        const player = this.players.get(senderId);
+        this.customShipName = sanitizeShipName(msg.shipName, player?.name);
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
+      case 'galaxy_attack': {
+        if (this.hazards.boarding?.active) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Tàu đang trong trận đổ bộ!' });
+          return;
+        }
+        if (msg.targetKind !== 'enemy') {
+          this.transport.sendTo(senderId, {
+            type: 'error',
+            message: 'Vào Vũ trụ chung (000) để gặp và đổ bộ tàu người chơi khác!',
+          });
+          return;
+        }
+        const enemyNode = this.galaxyEnemies.find((en) => en.id === msg.targetId && (en.respawnAt ?? 0) <= now);
+        if (!enemyNode) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Mục tiêu không còn ở tọa độ này.' });
+          return;
+        }
+        const dist = Math.hypot(enemyNode.x - this.galaxyX, enemyNode.y - this.galaxyY);
+        if (dist > GALAXY_DOCK_RANGE) {
+          const ratio = (dist - GALAXY_DOCK_RANGE * 0.65) / Math.max(1, dist);
+          this.galaxyX = clampGalaxyCoord(this.galaxyX + (enemyNode.x - this.galaxyX) * ratio);
+          this.galaxyY = clampGalaxyCoord(this.galaxyY + (enemyNode.y - this.galaxyY) * ratio);
+        }
+        this.galaxyTargetX = this.galaxyX;
+        this.galaxyTargetY = this.galaxyY;
+        const docked = dockEnemyShip(
+          this.hazards,
+          this.players.values(),
+          now,
+          enemyNode.name,
+          enemyNode.maxHullHp,
+          Boolean(enemyNode.isBoss),
+          false,
+          false
+        );
+        enemyNode.respawnAt = now + GALAXY_ENEMY_RESPAWN_MS;
+        this.hazards = { ...this.hazards, boarding: { ...docked.boarding } };
+        for (const p of this.players.values()) {
+          this.transport.broadcast({
+            type: 'player_rescue_state',
+            playerId: p.id,
+            shipId: p.shipId,
+            hp5: p.hp5,
+            maxHp5: p.maxHp5,
+            boardingRole: p.boardingRole,
+            squadRole: p.squadRole,
+          });
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: enemyNode.isBoss ? 'boss_spawned' : 'boarding_docked',
+            message: `⚔ Đã tiếp cận và khóa cửa với ${enemyNode.name} tại (${Math.round(enemyNode.x)}, ${Math.round(enemyNode.y)})!`,
+            timestamp: now,
+          },
+        });
+        this.broadcastGalaxyState(now);
+        break;
+      }
+
       case 'set_escort_formation': {
         this.hazards = { ...this.hazards, escortFormation: msg.formation };
         this.transport.broadcast({
@@ -4831,9 +4971,12 @@ export class P2PHostRoom {
           p.shipId === 'enemy' ||
           (p.boardingRole === 'boarder' &&
             p.squadRole !== 'caretaker' &&
-            boardingRef?.airlockOpen &&
-            (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
-            (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))
+            ((!boardingRef?.isCounterRaid &&
+              (p.squadRole === 'assault' || p.squadRole === 'medic') &&
+              getUnitHp5(p) >= 5) ||
+              (boardingRef?.airlockOpen &&
+                (allyOnEnemyNow || boardingRef.phase === 'engaged') &&
+                (getUnitHp5(p) >= 8 || getUnitHp5(p) <= 3))))
         ) {
           boardingBusyBots.add(p.id);
         }
@@ -5731,6 +5874,17 @@ export class P2PHostRoom {
 
     if (hzChanged) {
       this.transport.broadcast({ type: 'hazard_state', hazards: this.hazards });
+    }
+
+    const gDt = Math.max(0.2, Math.min(2.0, (now - this.lastGalaxyTickAt) / 1000));
+    this.lastGalaxyTickAt = now;
+    const prevGX = this.galaxyX;
+    const prevGY = this.galaxyY;
+    const nextG = stepGalaxyShipPosition(this.galaxyX, this.galaxyY, this.galaxyTargetX, this.galaxyTargetY, gDt);
+    this.galaxyX = nextG.x;
+    this.galaxyY = nextG.y;
+    if (Math.hypot(nextG.x - prevGX, nextG.y - prevGY) > 0.05 || now % 3000 < 1050) {
+      this.broadcastGalaxyState(now);
     }
   }
 }

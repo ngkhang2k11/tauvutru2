@@ -1,6 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GameHud } from './components/GameHud';
-import type { HelmCombatEventPayload } from './components/HelmFlightModal';
 import { MobileControls } from './components/MobileControls';
 import { TitleScreen } from './components/TitleScreen';
 import { ShipGameEngine, type HudSnapshot } from './game/engine';
@@ -9,7 +8,7 @@ const CctvModal = lazy(() => import('./components/CctvModal').then((m) => ({ def
 const DefeatModal = lazy(() => import('./components/DefeatModal').then((m) => ({ default: m.DefeatModal })));
 const DiningShopModal = lazy(() => import('./components/DiningShopModal').then((m) => ({ default: m.DiningShopModal })));
 const DoorControlModal = lazy(() => import('./components/DoorControlModal').then((m) => ({ default: m.DoorControlModal })));
-const HelmFlightModal = lazy(() => import('./components/HelmFlightModal').then((m) => ({ default: m.HelmFlightModal })));
+const SpaceMapModal = lazy(() => import('./components/SpaceMapModal').then((m) => ({ default: m.SpaceMapModal })));
 const InventoryModal = lazy(() => import('./components/InventoryModal').then((m) => ({ default: m.InventoryModal })));
 const JobHallModal = lazy(() => import('./components/JobHallModal').then((m) => ({ default: m.JobHallModal })));
 const MatchEndModal = lazy(() => import('./components/MatchEndModal').then((m) => ({ default: m.MatchEndModal })));
@@ -40,6 +39,7 @@ import { REPAIR_STATION_MAP, ROUND_CLEAR_BONUS_SEC, formatCountdown, resolveRoun
 import { getRoomById } from './shared/shipLayout';
 import { createInitialVitals } from './shared/shipHazards';
 import { getBlackBoxLogByRoom, loadUnlockedLogIds, saveUnlockedLogIds } from './shared/storyLore';
+import type { GalaxySnapshot } from './shared/openSpace';
 import { getVentById } from './shared/vents';
 import { SUB_ROLE_META, canPlayerUseVent } from './shared/voyageSystems';
 import type {
@@ -107,6 +107,7 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [repairRound, setRepairRound] = useState<RepairRoundState | null>(null);
   const [hazards, setHazards] = useState<ShipHazardState | null>(null);
+  const [galaxy, setGalaxy] = useState<GalaxySnapshot | null>(null);
   const [socialState, setSocialState] = useState<SocialState | null>(null);
   const [selfRole, setSelfRole] = useState<PlayerRole>('crew');
   const [isSurvivalSaboteur, setIsSurvivalSaboteur] = useState(false);
@@ -236,6 +237,7 @@ export default function App() {
         setInventory([]);
         setRoomCode('');
         setChatMessages([]);
+        setGalaxy(null);
       },
       onRoomJoined: ({
         roomCode: joinedCode,
@@ -313,6 +315,9 @@ export default function App() {
       },
       onPlayerFeatures: (payload) => {
         engineRef.current?.setPlayerFeatures(payload);
+      },
+      onGalaxyState: (nextGalaxy) => {
+        setGalaxy(nextGalaxy);
       },
       onPlayerJoined: (player) => {
         engineRef.current?.upsertRemotePlayer(player);
@@ -613,11 +618,12 @@ export default function App() {
     if (urlParams.autostart) {
       setConnecting(true);
       const savedName = localStorage.getItem('k8_name') || 'Phi hành gia';
+      const savedShipName = localStorage.getItem('k8_ship_name') || '';
       const savedColor = localStorage.getItem('k8_color') || 'sky';
       if (urlParams.roomCode) {
         net.joinRoom(urlParams.roomCode, savedName, savedColor);
       } else {
-        net.createRoom(savedName, savedColor);
+        net.joinSharedGalaxy(savedName, savedColor, 'survival', undefined, savedShipName);
       }
     }
 
@@ -760,10 +766,6 @@ export default function App() {
     sound.playClick();
     setHelmOpen(true);
   }, [hud.currentRoomId, hud.selfIsDead]);
-
-  const handleHelmCombatEvent = useCallback((ev: HelmCombatEventPayload) => {
-    netRef.current?.sendHelmCombatEvent(ev.kind, ev.loot, ev.score);
-  }, []);
 
   const handleToggleSleep = useCallback(() => {
     if (!isSleepRoom(hud.currentRoomId) && !selfVitals.isSleeping) return;
@@ -1064,16 +1066,17 @@ export default function App() {
     });
   }, [phase, hud.currentRoomId]);
 
-  const handleCreateRoom = (name: string, colorId: string, selectedMode: GameMode, settings?: RoomSettings) => {
+  const handleCreateRoom = (name: string, colorId: string, selectedMode: GameMode, settings?: RoomSettings, shipName?: string) => {
     sound.unlock();
     sound.playClick();
     localStorage.setItem('k8_name', name);
+    localStorage.setItem('k8_ship_name', (shipName ?? '').trim());
     localStorage.setItem('k8_color', colorId);
     setErrorMessage(null);
     setConnecting(true);
     setGameMode(selectedMode);
     if (settings) setRoomSettings(settings);
-    netRef.current?.createRoom(name, colorId, undefined, selectedMode, settings);
+    netRef.current?.joinSharedGalaxy(name, colorId, selectedMode, settings, shipName);
   };
 
   const handleJoinRoom = (code: string, name: string, colorId: string) => {
@@ -1122,6 +1125,7 @@ export default function App() {
     setInventory([]);
     setRoomCode('');
     setChatMessages([]);
+    setGalaxy(null);
   };
 
   const handleToggleMute = () => {
@@ -1409,6 +1413,7 @@ export default function App() {
       {phase === 'title' && (
         <TitleScreen
           initialName={savedName}
+          initialShipName={localStorage.getItem('k8_ship_name') || ''}
           initialColorId={savedColor}
           initialRoomCode={urlParams.roomCode}
           errorMessage={errorMessage}
@@ -1679,17 +1684,27 @@ export default function App() {
 
           <Suspense fallback={null}>
             {helmOpen && (
-              <HelmFlightModal
+              <SpaceMapModal
                 open={helmOpen}
                 onClose={() => setHelmOpen(false)}
-                players={hud.players}
-                selfId={selfId}
+                galaxy={galaxy}
+                roomCode={roomCode}
                 hazards={hazards}
-                onCombatEvent={handleHelmCombatEvent}
-                onDockEnemyShip={(shipName, maxHullHp) => {
+                nowMs={nowMs}
+                onMoveTo={(x, y) => {
+                  sound.unlock();
+                  sound.playClick();
+                  netRef.current?.sendGalaxyMove(x, y);
+                }}
+                onScanRadar={() => {
+                  sound.unlock();
+                  sound.playShieldCharge();
+                  netRef.current?.sendGalaxyScan();
+                }}
+                onAttackTarget={(targetKind, targetId) => {
                   sound.unlock();
                   sound.playOutbreakAlert();
-                  netRef.current?.sendDockEnemyShip(shipName, maxHullHp);
+                  netRef.current?.sendGalaxyAttack(targetKind, targetId);
                   setHelmOpen(false);
                 }}
                 onSetEscortFormation={(formation) => {
@@ -1697,15 +1712,11 @@ export default function App() {
                   sound.playClick();
                   netRef.current?.sendSetEscortFormation(formation);
                 }}
-                onUpgradeEscort={(escortId) => {
+                onRenameShip={(nextShipName) => {
                   sound.unlock();
-                  sound.playShieldCharge();
-                  netRef.current?.sendUpgradeEscort(escortId);
-                }}
-                onSosRescued={(shipName) => {
-                  sound.unlock();
-                  sound.playRoundComplete();
-                  netRef.current?.sendHelmSosRescued(shipName);
+                  sound.playClick();
+                  localStorage.setItem('k8_ship_name', nextShipName);
+                  netRef.current?.sendSetShipName(nextShipName);
                 }}
               />
             )}

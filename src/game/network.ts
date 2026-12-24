@@ -1,5 +1,6 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { normalizeRoomCode } from '../shared/physics';
+import { SHARED_GALAXY_CODE, type GalaxySnapshot } from '../shared/openSpace';
 import type {
   AiCommandKind,
   PersonalUpgradeKey,
@@ -84,6 +85,7 @@ export interface NetworkCallbacks {
   onChatMessage?: (message: ChatMessage) => void;
   onRepairState?: (repairs: RepairRoundState, lastFixed?: { stationId: string; playerName: string }) => void;
   onHazardState?: (hazards: ShipHazardState, event?: ShipEventNotice) => void;
+  onGalaxyState?: (galaxy: GalaxySnapshot) => void;
   onSocialState?: (social: SocialState) => void;
   onRoleAssigned?: (payload: {
     role: PlayerRole;
@@ -436,8 +438,37 @@ export class ShipNetworkClient {
     });
   }
 
+  joinSharedGalaxy(
+    name: string,
+    colorId: string,
+    gameMode: GameMode = 'survival',
+    settings?: Partial<RoomSettings>,
+    shipName?: string
+  ): void {
+    this.resetSession();
+    const epoch = this.sessionEpoch;
+    this.mode = 'ws';
+    this.pendingWsAction = {
+      type: 'create_room',
+      name,
+      colorId,
+      gameMode,
+      settings,
+      sharedGalaxy: true,
+      ...(shipName?.trim() ? { shipName: shipName.trim() } : {}),
+    };
+    this.openFallbackWs(
+      epoch,
+      'Không thể kết nối tới Vũ trụ chung (000). Vui lòng kiểm tra mạng và thử lại.'
+    );
+  }
+
   joinRoom(roomCode: string, name: string, colorId: string): void {
     const code = normalizeRoomCode(roomCode);
+    if (code === SHARED_GALAXY_CODE) {
+      this.joinSharedGalaxy(name, colorId);
+      return;
+    }
     if (code.length < 4) {
       this.cb.onError?.('Mã phòng không hợp lệ.');
       return;
@@ -1053,6 +1084,22 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'set_perf_mode', perfMode });
   }
 
+  sendGalaxyMove(x: number, y: number): void {
+    this.sendCommand({ type: 'galaxy_move', x, y });
+  }
+
+  sendGalaxyScan(): void {
+    this.sendCommand({ type: 'galaxy_scan' });
+  }
+
+  sendGalaxyAttack(targetKind: 'enemy' | 'player_ship', targetId: string): void {
+    this.sendCommand({ type: 'galaxy_attack', targetKind, targetId });
+  }
+
+  sendSetShipName(shipName: string): void {
+    this.sendCommand({ type: 'set_ship_name', shipName });
+  }
+
   updateProfile(name: string, colorId: string): void {
     this.sendCommand({ type: 'update_profile', name, colorId });
   }
@@ -1255,6 +1302,10 @@ export class ShipNetworkClient {
           roomId: msg.roomId,
           toVentId: msg.toVentId,
         });
+        break;
+
+      case 'galaxy_state':
+        this.cb.onGalaxyState?.(msg.galaxy);
         break;
 
       case 'rtc_signal':

@@ -6,11 +6,12 @@ import { normalizeRoomCode } from '../shared/physics';
 
 interface TitleScreenProps {
   initialName: string;
+  initialShipName?: string;
   initialColorId: string;
   initialRoomCode: string;
   errorMessage: string | null;
   connecting: boolean;
-  onCreateRoom: (name: string, colorId: string, gameMode: GameMode, settings?: RoomSettings) => void;
+  onCreateRoom: (name: string, colorId: string, gameMode: GameMode, settings?: RoomSettings, shipName?: string) => void;
   onJoinRoom: (roomCode: string, name: string, colorId: string) => void;
   onOpenStory?: () => void;
   unlockedLogCount?: number;
@@ -30,6 +31,7 @@ const DIFFICULTY_OPTIONS: { id: DifficultyLevel; label: string }[] = [
 
 export function TitleScreen({
   initialName,
+  initialShipName = '',
   initialColorId,
   initialRoomCode,
   errorMessage,
@@ -40,6 +42,7 @@ export function TitleScreen({
   unlockedLogCount = 0,
 }: TitleScreenProps) {
   const [name, setName] = useState(initialName);
+  const [shipName, setShipName] = useState(initialShipName);
   const [colorId, setColorId] = useState(initialColorId);
   const [gameMode, setGameMode] = useState<GameMode>('classic');
   const [mode, setMode] = useState<'main' | 'join'>(initialRoomCode ? 'join' : 'main');
@@ -57,7 +60,7 @@ export function TitleScreen({
 
   const handleCreate = (e?: FormEvent) => {
     e?.preventDefault();
-    onCreateRoom(name, colorId, gameMode, settings);
+    onCreateRoom(name, colorId, gameMode, settings, shipName);
   };
 
   const handleJoin = (e: FormEvent) => {
@@ -100,19 +103,35 @@ export function TitleScreen({
         <div className="hud-surface flex max-h-[calc(100dvh-132px)] min-h-0 flex-col overflow-hidden rounded-xl sm:max-h-[calc(100dvh-160px)]">
           {/* Scrollable form fields */}
           <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-5">
-            <div>
-              <label htmlFor="player-name" className="block text-xs font-medium text-slate-300">
-                Tên của bạn
-              </label>
-              <input
-                id="player-name"
-                type="text"
-                maxLength={16}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Nhập tên phi hành gia"
-                className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
-              />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label htmlFor="player-name" className="block text-xs font-medium text-slate-300">
+                  Tên của bạn
+                </label>
+                <input
+                  id="player-name"
+                  type="text"
+                  maxLength={16}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Nhập tên phi hành gia"
+                  className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3 text-sm text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="ship-name" className="block text-xs font-medium text-slate-300">
+                  Tên tàu của bạn
+                </label>
+                <input
+                  id="ship-name"
+                  type="text"
+                  maxLength={22}
+                  value={shipName}
+                  onChange={(e) => setShipName(e.target.value)}
+                  placeholder="VD: Hắc Long, Sao Băng..."
+                  className="mt-1.5 min-h-[42px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3 text-sm text-white placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
+                />
+              </div>
             </div>
 
             <div>
@@ -317,7 +336,7 @@ export function TitleScreen({
             ) : (
               <div>
                 <label htmlFor="room-code-input" className="block text-xs font-medium text-slate-300">
-                  Mã phòng (6 ký tự)
+                  Mã phòng (000 = Vũ trụ chung, hoặc mã tàu 6 ký tự)
                 </label>
                 <input
                   id="room-code-input"
@@ -325,7 +344,7 @@ export function TitleScreen({
                   maxLength={6}
                   value={roomCode}
                   onChange={(e) => setRoomCode(normalizeRoomCode(e.target.value))}
-                  placeholder="Ví dụ: K8AB29"
+                  placeholder="000 hoặc mã tàu 6 ký tự"
                   className="font-mono-num mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-600/80 bg-[#0b1320] px-3.5 text-base font-bold tracking-[0.22em] text-white uppercase placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-[#38bdf8] focus:outline-none"
                 />
               </div>
@@ -363,7 +382,7 @@ export function TitleScreen({
               <form onSubmit={handleJoin} className="flex gap-2">
                 <button
                   type="submit"
-                  disabled={connecting || roomCode.length < 4}
+                  disabled={connecting || roomCode.length < 3}
                   className="min-h-[46px] flex-1 rounded-lg bg-[#2dd4bf] px-4 py-2.5 text-sm font-bold text-[#041916] transition-colors hover:bg-[#5eead4] disabled:opacity-50 whitespace-nowrap"
                 >
                   {connecting ? 'Đang vào...' : 'Vào phòng'}

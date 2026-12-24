@@ -243,10 +243,13 @@ export function assignFriendlyBoardingSquad(players: Iterable<PlayerState>): {
     promotedDoctorId = candidate.id;
   }
 
-  const stayBehindCount = Math.min(
-    livingBots.length,
-    Math.max(2, Math.ceil(livingBots.length * 0.4))
-  );
+  const stayBehindCount =
+    livingBots.length <= 2
+      ? Math.min(1, livingBots.length)
+      : Math.min(
+          Math.max(1, livingBots.length - 2),
+          Math.max(2, Math.ceil(livingBots.length * 0.35))
+        );
   // Prioritize keeping 1 doctor + technical crew on Tàu K-8!
   const sorted = [...livingBots].sort((a, b) => {
     const score = (bot: PlayerState) => {
@@ -269,8 +272,15 @@ export function assignFriendlyBoardingSquad(players: Iterable<PlayerState>): {
       stayBehindIds.push(bot.id);
     } else {
       bot.boardingRole = 'boarder';
-      // Default balanced tactical roles: 1st Guard, 2nd Medic, rest Assault
-      bot.squadRole = boarderSeq === 0 ? 'guard' : boarderSeq === 1 ? 'medic' : 'assault';
+      // Always form a visible assault squad first (2+ Assault, then Medic, Guard, rest Assault)
+      bot.squadRole =
+        boarderSeq === 0 || boarderSeq === 1
+          ? 'assault'
+          : boarderSeq === 2
+            ? 'medic'
+            : boarderSeq === 3
+              ? 'guard'
+              : 'assault';
       boarderSeq++;
       boarderIds.push(bot.id);
     }
@@ -1421,13 +1431,48 @@ export function tickBoardingSimulation(
         const aOnEnemy = a.shipId === 'enemy' ? 0 : 1;
         const bOnEnemy = b.shipId === 'enemy' ? 0 : 1;
         if (aOnEnemy !== bOnEnemy) return aOnEnemy - bOnEnemy;
-        return Math.hypot(a.x - down.x, a.y - down.y) - Math.hypot(b.x - down.x, b.y - down.y);
+        // Assault & medic squadmates prioritize carrying downed assault/fellow boarders together!
+        const aBond = a.squadRole === down.squadRole ? -85 : a.squadRole === 'medic' ? -60 : a.squadRole === 'assault' ? -45 : 0;
+        const bBond = b.squadRole === down.squadRole ? -85 : b.squadRole === 'medic' ? -60 : b.squadRole === 'assault' ? -45 : 0;
+        return Math.hypot(a.x - down.x, a.y - down.y) + aBond - (Math.hypot(b.x - down.x, b.y - down.y) + bBond);
       })
       .slice(0, 2);
     for (const r of rescuers) {
       friendlyRescueClaim.set(r.id, down.id);
     }
   }
+
+  // Pick a shared priority sabotage target room so the entire Assault squad pushes & wrecks the enemy ship together!
+  const ASSAULT_SABOTAGE_ORDER: RoomId[] = [
+    'main_engine',
+    'helm',
+    'shields',
+    'electrical',
+    'turret',
+    'zen_oxygen',
+    'comms',
+    'aux_engine_1',
+    'aux_engine_2',
+    'aux_engine_3',
+    'water_plant',
+  ];
+  const assaultTargetRoomId: RoomId | null =
+    !enemyShip.surrendered
+      ? ASSAULT_SABOTAGE_ORDER.find(
+          (rid) =>
+            Boolean(ENEMY_SABOTAGE_ROOMS[rid]) &&
+            !enemyShip.sabotagedRooms.includes(rid) &&
+            !isEnemyRoomLockedByBlastDoor(boarding, rid)
+        ) ?? null
+      : null;
+  const assaultAnchor = allAllies.find(
+    (a) =>
+      a.isBot &&
+      !a.isDowned &&
+      a.boardingRole === 'boarder' &&
+      (a.squadRole ?? 'assault') === 'assault' &&
+      (a.shipId ?? 'k8') === 'enemy'
+  );
 
   // Assign up to 2 living bots (not rescuing allies, not caretaker, healthy) to capture uncaptured downed enemies as prisoners!
   const livingEnemyCount = enemyShip.crew.filter((e) => !e.isDowned && !e.inBrig).length;
@@ -1942,7 +1987,7 @@ export function tickBoardingSimulation(
         continue;
       }
 
-      // MEDIC role heals injured friendly boarders right in the field on the enemy ship!
+      // MEDIC role heals injured friendly boarders — or sticks tight behind the assault squad!
       if (squadRole === 'medic' && shipId === 'enemy') {
         const hurtAlly = allAllies
           .filter((a) => !a.isDowned && a.id !== bot.id && (a.shipId ?? 'k8') === 'enemy' && getUnitHp5(a) < MAX_BOARDING_HP)
@@ -1971,22 +2016,36 @@ export function tickBoardingSimulation(
         }
       }
 
-      if (shipId === 'k8' && boarding.airlockOpen && hpNow >= 8 && (allyAnyOnEnemy || boarding.phase === 'engaged')) {
-        if (bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
+      const proactiveAssaultPush =
+        !boarding.isCounterRaid &&
+        !isRetreating &&
+        (squadRole === 'assault' || squadRole === 'medic') &&
+        hpNow >= 5;
+      if (
+        shipId === 'k8' &&
+        (proactiveAssaultPush || (boarding.airlockOpen && hpNow >= 8 && (allyAnyOnEnemy || boarding.phase === 'engaged')))
+      ) {
+        const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
+        if (proactiveAssaultPush && dAir <= 135 && !boarding.airlockOpen) {
+          boarding.airlockOpen = true;
+          boarding.phase = 'engaged';
+          result.events.push(`⚔ Đội xung kích AI ${bot.name} mở cửa đổ bộ — đồng loạt xông sang phá tàu địch!`);
+        }
+        if (boarding.airlockOpen && bot.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 80) {
           bot.shipId = 'enemy';
           bot.x = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 24;
           bot.y = BOARDING_BRIDGE.landingY;
           bot.roomId = getRoomAtPoint(bot.x, bot.y);
+          boarding.phase = 'engaged';
           result.movedPlayers.push(bot);
         } else {
-          const dAir = Math.hypot(SHIP_AIRLOCK.portalX - bot.x, SHIP_AIRLOCK.portalY - bot.y);
-          const onBridgeApproach = dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0);
+          const onBridgeApproach = boarding.airlockOpen && (dAir <= 130 || isPointOnBoardingBridge(bot.x, bot.y, 0));
           const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
           stepUnitToward(
             fake,
             onBridgeApproach ? BOARDING_BRIDGE.centerX : SHIP_AIRLOCK.portalX,
             onBridgeApproach ? BOARDING_BRIDGE.crossY : SHIP_AIRLOCK.portalY,
-            188,
+            squadRole === 'assault' ? 198 : 188,
             dtSec,
             now,
             onBridgeApproach
@@ -2065,6 +2124,65 @@ export function tickBoardingSimulation(
             bot.isMoving = fake.isMoving;
             bot.roomId = fake.roomId;
             result.movedPlayers.push(bot);
+          } else if (squadRole === 'assault' && !enemyShip.surrendered && assaultTargetRoomId) {
+            // ASSAULT SQUAD: stay together, push straight into enemy critical rooms, and SABOTAGE to destroy the ship!
+            const targetRoom = getRoomById(assaultTargetRoomId);
+            const obj = boarding.objectives;
+            const useCore =
+              Boolean(obj && !obj.coreSabotage.completed) &&
+              targetRoom &&
+              enemyShip.sabotagedRooms.length >= 1;
+            const tx = useCore && obj ? obj.coreSabotage.x : (targetRoom?.waypointX ?? S(4100));
+            const ty = useCore && obj ? obj.coreSabotage.y : (targetRoom?.waypointY ?? S(1420));
+            const distToTarget = Math.hypot(tx - bot.x, ty - bot.y);
+            if (!useCore && distToTarget <= 105) {
+              const sab = applySabotageToEnemyRoom(boarding, assaultTargetRoomId);
+              if (sab.ok) {
+                recordBattleContribution(boarding, bot.id, bot.name, true, sab.hullDmg ?? 15, 0, 1);
+                result.events.push(
+                  `💥 Đội xung kích AI ${bot.name} đã phá hủy ${sab.label ?? assaultTargetRoomId} tàu địch (-${sab.hullDmg ?? 15} HP)!`
+                );
+              }
+            } else {
+              const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
+              let gx = tx + sep.dx * 0.75;
+              let gy = ty + sep.dy * 0.75;
+              // Cohesive formation: if trailing behind lead assault bot, rally toward the squad!
+              if (assaultAnchor && assaultAnchor.id !== bot.id) {
+                const distToLead = Math.hypot(assaultAnchor.x - bot.x, assaultAnchor.y - bot.y);
+                if (distToLead > 165) {
+                  gx = assaultAnchor.x + Math.cos(myIdx * 1.35) * 46 + sep.dx * 0.5;
+                  gy = assaultAnchor.y + Math.sin(myIdx * 1.35) * 46 + sep.dy * 0.5;
+                }
+              }
+              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+              stepUnitToward(fake, gx, gy, 192, dtSec, now);
+              bot.x = fake.x;
+              bot.y = fake.y;
+              bot.vx = fake.vx;
+              bot.vy = fake.vy;
+              bot.facing = fake.facing;
+              bot.isMoving = fake.isMoving;
+              bot.roomId = fake.roomId;
+              result.movedPlayers.push(bot);
+            }
+          } else if (squadRole === 'medic' && assaultAnchor) {
+            // Medic sticks close behind the assault squad so everyone fights & carries together!
+            const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);
+            const fx = assaultAnchor.x - Math.cos(assaultAnchor.facing) * 68 + sep.dx * 0.6;
+            const fy = assaultAnchor.y - Math.sin(assaultAnchor.facing) * 68 + sep.dy * 0.6;
+            if (Math.hypot(fx - bot.x, fy - bot.y) > 48) {
+              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
+              stepUnitToward(fake, fx, fy, 188, dtSec, now);
+              bot.x = fake.x;
+              bot.y = fake.y;
+              bot.vx = fake.vx;
+              bot.vy = fake.vy;
+              bot.facing = fake.facing;
+              bot.isMoving = fake.isMoving;
+              bot.roomId = fake.roomId;
+              result.movedPlayers.push(bot);
+            }
           } else if ((visibleEn ?? nearestEn) && (visibleEn ? visibleD : bestD) < 520) {
             const target = visibleEn ?? nearestEn!;
             const tDist = visibleEn ? visibleD : bestD;
@@ -2111,31 +2229,6 @@ export function tickBoardingSimulation(
             bot.isMoving = fake.isMoving;
             bot.roomId = fake.roomId;
             result.movedPlayers.push(bot);
-          } else if (squadRole === 'assault' && !enemyShip.surrendered && boarding.objectives) {
-            // Smart objective push when area is clear: split between Core Sabotage, Hostage Rescue, and Bridge capture!
-            const obj = boarding.objectives;
-            const helm = getRoomById('helm');
-            let ox = helm?.waypointX ?? S(4100);
-            let oy = helm?.waypointY ?? S(1420);
-            if (!obj.coreSabotage.completed && myIdx % 3 === 0) {
-              ox = obj.coreSabotage.x;
-              oy = obj.coreSabotage.y;
-            } else if (!obj.hostageRescue.rescued && myIdx % 3 === 1) {
-              ox = obj.hostageRescue.x;
-              oy = obj.hostageRescue.y;
-            }
-            if (Math.hypot(ox - bot.x, oy - bot.y) > 58) {
-              const fake = { ...bot, repathAt: 0, waypoints: undefined as { x: number; y: number }[] | undefined };
-              stepUnitToward(fake, ox, oy, 180, dtSec, now);
-              bot.x = fake.x;
-              bot.y = fake.y;
-              bot.vx = fake.vx;
-              bot.vy = fake.vy;
-              bot.facing = fake.facing;
-              bot.isMoving = fake.isMoving;
-              bot.roomId = fake.roomId;
-              result.movedPlayers.push(bot);
-            }
           } else if (humanLeader && (humanLeader.shipId ?? 'k8') === 'enemy') {
             const ang = myIdx * 1.45 + 0.5;
             const sep = computeSquadSeparation(allAllies, bot.id, shipId, bot.x, bot.y);

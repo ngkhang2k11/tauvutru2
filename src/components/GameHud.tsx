@@ -2270,7 +2270,7 @@ export const GameHud = memo(function GameHud({
               className="pointer-events-auto flex min-h-[48px] items-center gap-2 rounded-xl border border-sky-200 bg-sky-500 px-4 py-2 text-sm font-extrabold text-slate-950 shadow-[0_8px_24px_rgba(56,189,248,0.45)] transition-transform hover:bg-sky-400 active:scale-95"
             >
               <Navigation className="h-4 w-4 shrink-0" />
-              <span>Chế độ lái tàu [P]</span>
+              <span>Bản đồ vũ trụ [P]</span>
             </button>
           )}
 

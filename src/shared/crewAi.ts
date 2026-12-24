@@ -377,16 +377,35 @@ function setBotGoal(
  * crew bots so bots split up efficiently. When time runs low (urgent/critical),
  * recruits patrolling/mission bots and assigns backup helpers to finish repairs in time.
  */
+/**
+ * During active boarding/war, AI bots left behind on K-8 ('stay_behind' / 'caretaker')
+ * switch into emergency damage-control mode: they may repair ANY broken station and weld
+ * ANY hull breach (even when spare parts run out or radar hasn't scanned yet) so the ship
+ * does not come back ruined.
+ */
+export function isWartimeCaretaker(
+  player: Pick<PlayerState, 'isBot' | 'boardingRole' | 'squadRole'> | null | undefined,
+  hazards: Pick<ShipHazardState, 'boarding'> | null | undefined
+): boolean {
+  return Boolean(
+    player?.isBot &&
+      hazards?.boarding?.active &&
+      (player.boardingRole === 'stay_behind' || player.squadRole === 'caretaker')
+  );
+}
+
 function buildRepairAssignments(
   brains: Map<string, BotBrainState>,
   players: Map<string, PlayerState>,
   repairs: RepairRoundState,
   roles: Map<string, PlayerRole> | undefined,
   now: number,
-  sparePartsAvailable: number
+  sparePartsAvailable: number,
+  boardingActive = false
 ): Map<string, string> {
   const assignments = new Map<string, string>(); // botId -> stationId
-  if (repairs.status !== 'active' || sparePartsAvailable < 1) return assignments;
+  if (repairs.status !== 'active') return assignments;
+  if (sparePartsAvailable < 1 && !boardingActive) return assignments;
   const broken = repairs.tasks.filter((t) => !t.fixed);
   if (broken.length === 0) return assignments;
 
@@ -403,19 +422,21 @@ function buildRepairAssignments(
     if ((roles?.get(bot.id) ?? 'crew') === 'impostor') continue;
     const currentTaskSt =
       bot.goalKind === 'repair' && bot.targetId ? REPAIR_STATION_MAP.get(bot.targetId) : undefined;
+    const isCaretakerEmergency =
+      boardingActive && (p.boardingRole === 'stay_behind' || p.squadRole === 'caretaker');
     if (
       bot.goalKind === 'repair' &&
       bot.targetId &&
       broken.some((t) => t.stationId === bot.targetId) &&
       currentTaskSt &&
-      canJobRepair(p.job, currentTaskSt.roomId).ok
+      (isCaretakerEmergency || (sparePartsAvailable >= 1 && canJobRepair(p.job, currentTaskSt.roomId).ok))
     ) {
       stationClaimCounts.set(bot.targetId, (stationClaimCounts.get(bot.targetId) ?? 0) + 1);
       assignments.set(bot.id, bot.targetId);
     } else if (
       bot.goalKind === 'idle' ||
       bot.goalKind === 'patrol' ||
-      ((isUrgent || p.squadRole === 'caretaker') && bot.goalKind === 'mission')
+      ((isUrgent || isCaretakerEmergency || p.squadRole === 'caretaker') && bot.goalKind === 'mission')
     ) {
       candidateBots.push(p);
     }
@@ -430,11 +451,13 @@ function buildRepairAssignments(
   for (const p of candidateBots) {
     const bot = brains.get(p.id);
     const jobMeta = getJobMeta(p.job);
-    const specBonus = p.squadRole === 'caretaker' ? 0.65 : bot?.specialty === 'repair' ? 0.82 : 1.0;
+    const isCaretakerEmergency =
+      boardingActive && (p.boardingRole === 'stay_behind' || p.squadRole === 'caretaker');
+    const specBonus = isCaretakerEmergency || p.squadRole === 'caretaker' ? 0.65 : bot?.specialty === 'repair' ? 0.82 : 1.0;
     for (const task of availableTasks) {
       const st = REPAIR_STATION_MAP.get(task.stationId);
       if (!st) continue;
-      if (!canJobRepair(p.job, st.roomId).ok) continue;
+      if (!isCaretakerEmergency && (sparePartsAvailable < 1 || !canJobRepair(p.job, st.roomId).ok)) continue;
       const homeBonus = jobMeta?.homeRoomId === st.roomId ? 0.72 : specBonus;
       pairs.push({
         botId: p.id,
@@ -539,11 +562,12 @@ function pickBestGoal(
     return;
   }
 
-  // 0. HIGHEST PRIORITY: Active emergency sabotage (ONLY technicians/room specialist WITH spareParts can repair!)
+  // 0. HIGHEST PRIORITY: Active emergency sabotage (technicians WITH spareParts, or any stay-behind caretaker during war!)
   const resources = getShipResources(hazards);
-  if (social?.emergency?.active && (resources.spareParts ?? 0) >= 1) {
+  const emergencyCaretaker = isWartimeCaretaker(self, hazards);
+  if (social?.emergency?.active && (emergencyCaretaker || (resources.spareParts ?? 0) >= 1)) {
     const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
-    if (emSt && !social.closedRooms.has(emSt.roomId) && canJobRepair(self.job, emSt.roomId).ok) {
+    if (emSt && !social.closedRooms.has(emSt.roomId) && (emergencyCaretaker || canJobRepair(self.job, emSt.roomId).ok)) {
       if (setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y)) {
         if (canBotChat() && rng() < 0.35) {
           markBotChat();
@@ -736,9 +760,12 @@ function pickBestGoal(
     if (tryGoalRoom('asteroid_collector', true)) return;
   }
 
-  // 1.1 URGENT: Weld hull breaches (ONLY structural/electrical technicians WITH spareParts can weld!)
+  // 1.1 URGENT: Weld hull breaches (technicians WITH spareParts, or any stay-behind caretaker during war!)
   const hullBreaches = hazards.hullBreaches ?? [];
-  if (hullBreaches.length > 0 && canJobWeldBreach(self.job).ok && (resources.spareParts ?? 0) >= 1) {
+  if (
+    hullBreaches.length > 0 &&
+    (emergencyCaretaker || (canJobWeldBreach(self.job).ok && (resources.spareParts ?? 0) >= 1))
+  ) {
     const claimedBreaches = new Set<string>();
     for (const other of allBrains.values()) {
       if (other.id !== bot.id && other.goalKind === 'weld_breach' && other.targetId) {
@@ -779,9 +806,10 @@ function pickBestGoal(
   const assignedStationId = repairAssignments.get(bot.id);
   const assignRepair = (): boolean => {
     if (!assignedStationId || repairs.status !== 'active') return false;
-    if (needsMapScan) return false; // Wait until someone scans the ship map in map_room
+    if (needsMapScan && !emergencyCaretaker) return false; // Wait until radar scan UNLESS emergency wartime repair
     const st = REPAIR_STATION_MAP.get(assignedStationId);
-    if (!st || social?.closedRooms.has(st.roomId) || !canJobRepair(self.job, st.roomId).ok) return false;
+    if (!st || social?.closedRooms.has(st.roomId)) return false;
+    if (!emergencyCaretaker && !canJobRepair(self.job, st.roomId).ok) return false;
     if (setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y)) {
       if (canBotChat() && rng() < 0.2) {
         const roomName = getRoomById(st.roomId)?.shortName ?? 'trạm';
@@ -795,16 +823,17 @@ function pickBestGoal(
   };
   if (
     assignedStationId &&
-    (self.squadRole === 'caretaker' || repairTimeLeftMs <= REPAIR_URGENT_MS || !isZombieMode || isZombiePrep || bot.specialty === 'repair')
+    (emergencyCaretaker || self.squadRole === 'caretaker' || repairTimeLeftMs <= REPAIR_URGENT_MS || !isZombieMode || isZombiePrep || bot.specialty === 'repair')
   ) {
     if (assignRepair()) return;
   }
 
-  // 1.3 Mandatory 6h/day sleep shift (staggered so crew stays active around the clock)
+  // 1.3 Mandatory 6h/day sleep shift (paused for stay-behind caretakers during active war!)
   const dayHour = hazards.dayClock?.hour ?? 7;
   const sleptToday = getSleepHoursToday(vitals);
   const sleepDebt = getSleepDebtHours(vitals);
   if (
+    !emergencyCaretaker &&
     sleptToday < MIN_SLEEP_HOURS_PER_DAY &&
     (isBotSleepShift(bot.id, dayHour) || sleepDebt >= 1) &&
     !social?.emergency?.active &&
@@ -1196,7 +1225,8 @@ export function tickCrewBots(
     repairs,
     social?.roles,
     now,
-    shipResources.spareParts ?? 0
+    shipResources.spareParts ?? 0,
+    Boolean(hazards.boarding?.active)
   );
   const repairTimeLeftMs = repairs.status === 'active' ? repairs.endsAt - now : Infinity;
   const repairUrgent = repairTimeLeftMs <= REPAIR_URGENT_MS;
@@ -1471,7 +1501,8 @@ export function tickCrewBots(
 
         if (finishedKind === 'repair' && finishedTarget) {
           const st = REPAIR_STATION_MAP.get(finishedTarget);
-          if (st && canJobRepair(self.job, st.roomId).ok && (getShipResources(hazards).spareParts ?? 0) >= 1) {
+          const warCaretaker = isWartimeCaretaker(self, hazards);
+          if (st && (warCaretaker || (canJobRepair(self.job, st.roomId).ok && (getShipResources(hazards).spareParts ?? 0) >= 1))) {
             actions.push({ type: 'repair_complete', botId: bot.id, stationId: finishedTarget });
             if (now >= bot.nextEmoteAt && rng() < 0.55) {
               bot.nextEmoteAt = now + 9000 + Math.round(rng() * 8000);
@@ -1479,7 +1510,8 @@ export function tickCrewBots(
             }
           }
         } else if (finishedKind === 'weld_breach' && finishedTarget && myRole === 'crew') {
-          if (canJobWeldBreach(self.job).ok && (getShipResources(hazards).spareParts ?? 0) >= 1) {
+          const warCaretaker = isWartimeCaretaker(self, hazards);
+          if (warCaretaker || (canJobWeldBreach(self.job).ok && (getShipResources(hazards).spareParts ?? 0) >= 1)) {
             actions.push({ type: 'weld_breach', botId: bot.id, breachId: finishedTarget });
           }
         } else if (finishedKind === 'scan_map' && myRole === 'crew') {
@@ -1514,6 +1546,7 @@ export function tickCrewBots(
       );
       const urgentInterrupt =
         Boolean(social?.emergency?.active) ||
+        isWartimeCaretaker(self, hazards) ||
         (hazards.hullBreaches?.length ?? 0) > 0 ||
         hasCloseZombie ||
         (repairs.status === 'active' && repairs.endsAt - now <= REPAIR_CRITICAL_MS);
@@ -1526,28 +1559,29 @@ export function tickCrewBots(
       }
     }
 
-    // Emergency sabotage overrides idle/patrol/mission goals ONLY for technicians/room specialist WITH spareParts
+    // Emergency sabotage overrides idle/patrol/mission goals for technicians WITH spareParts OR stay-behind caretakers during war
+    const warCaretakerHere = isWartimeCaretaker(self, hazards);
     if (
       myRole === 'crew' &&
       social?.emergency?.active &&
       bot.targetId !== social.emergency.stationId &&
-      (shipResources.spareParts ?? 0) >= 1
+      (warCaretakerHere || (shipResources.spareParts ?? 0) >= 1)
     ) {
       const emSt = REPAIR_STATION_MAP.get(social.emergency.stationId);
-      if (emSt && !social.closedRooms.has(emSt.roomId) && canJobRepair(self.job, emSt.roomId).ok) {
+      if (emSt && !social.closedRooms.has(emSt.roomId) && (warCaretakerHere || canJobRepair(self.job, emSt.roomId).ok)) {
         setBotGoal(bot, self.x, self.y, 'repair', emSt.id, emSt.roomId, emSt.x, emSt.y);
       }
     } else if (myRole === 'crew' && repairs.status === 'active') {
-      // Redirect assigned specialist bots to broken stations when patrolling, or interrupt non-combat missions when timer is low!
+      // Redirect assigned specialist bots (and stay-behind caretakers during war) to broken stations!
       const assignedRepairId = repairAssignments.get(bot.id);
       if (
         assignedRepairId &&
         bot.goalKind !== 'repair' &&
-        (bot.goalKind === 'patrol' || ((repairUrgent || self.squadRole === 'caretaker') && bot.goalKind === 'mission')) &&
-        (repairCritical || self.squadRole === 'caretaker' || bot.workingUntil === 0)
+        (bot.goalKind === 'patrol' || ((repairUrgent || warCaretakerHere || self.squadRole === 'caretaker') && bot.goalKind === 'mission')) &&
+        (repairCritical || warCaretakerHere || self.squadRole === 'caretaker' || bot.workingUntil === 0)
       ) {
         const st = REPAIR_STATION_MAP.get(assignedRepairId);
-        if (st && !social?.closedRooms.has(st.roomId) && canJobRepair(self.job, st.roomId).ok) {
+        if (st && !social?.closedRooms.has(st.roomId) && (warCaretakerHere || canJobRepair(self.job, st.roomId).ok)) {
           setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y);
         }
       }

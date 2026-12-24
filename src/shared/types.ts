@@ -1207,7 +1207,7 @@ export interface ShipEventNotice {
 
 // Protocol messages between client and signaling/room server
 export type ClientToServerMessage =
-  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string; gameMode?: GameMode; settings?: Partial<RoomSettings> }
+  | { type: 'create_room'; name: string; colorId: string; preferredCode?: string; gameMode?: GameMode; settings?: Partial<RoomSettings>; sharedGalaxy?: boolean; shipName?: string }
   | { type: 'join_room'; roomCode: string; name: string; colorId: string }
   | { type: 'leave_room' }
   | { type: 'move'; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean }
@@ -1298,6 +1298,10 @@ export type ClientToServerMessage =
   | { type: 'trigger_counter_raid' }
   | { type: 'set_perf_mode'; perfMode: 'normal' | 'eco' }
   | { type: 'transfer_credits'; targetId: string; amount: number }
+  | { type: 'galaxy_move'; x: number; y: number }
+  | { type: 'galaxy_scan' }
+  | { type: 'galaxy_attack'; targetKind: 'enemy' | 'player_ship'; targetId: string }
+  | { type: 'set_ship_name'; shipName: string }
   | { type: 'restart_match'; gameMode?: GameMode; settings?: Partial<RoomSettings> };
 
 export type RtcSignalPayload =
@@ -1369,6 +1373,7 @@ export type ServerToClientMessage =
       carryingEnemyId?: string | null;
       rankPoints?: number;
     }
+  | { type: 'galaxy_state'; galaxy: import('./openSpace').GalaxySnapshot }
   | { type: 'rtc_signal'; fromId: string; signal: RtcSignalPayload };
 
 // Fast peer-to-peer data channel packet
