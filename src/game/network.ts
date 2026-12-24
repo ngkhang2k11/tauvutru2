@@ -150,6 +150,7 @@ const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'tau-k8-room-';
 const PEER_CONNECT_TIMEOUT_MS = 5000;
 const GUEST_OPEN_TIMEOUT_MS = 7000;
+const WS_OPEN_TIMEOUT_MS = 8000;
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -269,6 +270,49 @@ export class ShipNetworkClient {
     this.tryCreatePeerHost(epoch, initialCode, name, colorId, 0, gameMode, settings);
   }
 
+  private startLocalOfflineHost(
+    epoch: number,
+    code: string,
+    name: string,
+    colorId: string,
+    gameMode: GameMode = 'classic',
+    settings?: Partial<RoomSettings>,
+    shipName?: string
+  ): void {
+    if (epoch !== this.sessionEpoch) return;
+    const localId = `local_${Math.random().toString(36).slice(2, 10)}`;
+    this.selfId = localId;
+    this.roomCode = code;
+    this.mode = 'p2p-host';
+    this.peerJoinedRoom = true;
+    this.cb.onConnected?.();
+
+    void import('./p2pHostRoom').then(({ P2PHostRoom: HostRoomCtor }) => {
+      if (epoch !== this.sessionEpoch || this.mode !== 'p2p-host') return;
+      const hostRoom = new HostRoomCtor(
+        code,
+        localId,
+        {
+          sendTo: (playerId, msg) => {
+            if (playerId === this.selfId) this.handleServerMessage(msg);
+          },
+          broadcast: (msg, excludeId) => {
+            if (excludeId !== this.selfId) this.handleServerMessage(msg);
+          },
+        },
+        Date.now(),
+        gameMode,
+        settings
+      );
+      this.hostRoom = hostRoom;
+      if (shipName?.trim()) {
+        hostRoom.handleMessage(localId, { type: 'set_ship_name', shipName: shipName.trim() }, Date.now());
+      }
+      hostRoom.addPlayer(localId, name, colorId, true);
+      hostRoom.start();
+    });
+  }
+
   private tryCreatePeerHost(
     epoch: number,
     code: string,
@@ -276,9 +320,19 @@ export class ShipNetworkClient {
     colorId: string,
     attempt: number,
     gameMode: GameMode = 'classic',
-    settings?: Partial<RoomSettings>
+    settings?: Partial<RoomSettings>,
+    shipName?: string,
+    skipWsFallback = false
   ): void {
     if (epoch !== this.sessionEpoch) return;
+
+    const handleCreateFailure = () => {
+      if (skipWsFallback) {
+        this.startLocalOfflineHost(epoch, code, name, colorId, gameMode, settings, shipName);
+      } else {
+        this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings, shipName);
+      }
+    };
 
     let peer: Peer;
     try {
@@ -287,7 +341,7 @@ export class ShipNetworkClient {
         debug: 0,
       });
     } catch {
-      this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings);
+      handleCreateFailure();
       return;
     }
 
@@ -299,7 +353,7 @@ export class ShipNetworkClient {
       if (settled || epoch !== this.sessionEpoch) return;
       settled = true;
       this.cleanupPeerOnly();
-      this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings);
+      handleCreateFailure();
     }, PEER_CONNECT_TIMEOUT_MS);
 
     const hostRoomModulePromise = import('./p2pHostRoom');
@@ -357,12 +411,19 @@ export class ShipNetworkClient {
           );
 
           this.hostRoom = hostRoom;
+          if (shipName?.trim()) {
+            hostRoom.handleMessage(id, { type: 'set_ship_name', shipName: shipName.trim() }, Date.now());
+          }
           hostRoom.addPlayer(id, name, colorId, true);
           hostRoom.start();
         })
         .catch(() => {
           if (epoch !== this.sessionEpoch) return;
-          this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings);
+          if (skipWsFallback) {
+            this.startLocalOfflineHost(epoch, code, name, colorId, gameMode, settings, shipName);
+          } else {
+            this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings, shipName);
+          }
         });
     });
 
@@ -430,10 +491,24 @@ export class ShipNetworkClient {
         this.cleanupPeerOnly();
 
         if (errType === 'unavailable-id' && attempt < 4) {
-          this.tryCreatePeerHost(epoch, generateRoomCode(), name, colorId, attempt + 1, gameMode);
+          this.tryCreatePeerHost(
+            epoch,
+            generateRoomCode(),
+            name,
+            colorId,
+            attempt + 1,
+            gameMode,
+            settings,
+            shipName,
+            skipWsFallback
+          );
           return;
         }
-        this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode);
+        if (skipWsFallback) {
+          this.startLocalOfflineHost(epoch, code, name, colorId, gameMode, settings, shipName);
+        } else {
+          this.fallbackCreateViaWs(epoch, name, colorId, code, gameMode, settings, shipName);
+        }
       }
     });
   }
@@ -447,8 +522,7 @@ export class ShipNetworkClient {
   ): void {
     this.resetSession();
     const epoch = this.sessionEpoch;
-    this.mode = 'ws';
-    this.pendingWsAction = {
+    const action: ClientToServerMessage = {
       type: 'create_room',
       name,
       colorId,
@@ -457,10 +531,38 @@ export class ShipNetworkClient {
       sharedGalaxy: true,
       ...(shipName?.trim() ? { shipName: shipName.trim() } : {}),
     };
-    this.openFallbackWs(
-      epoch,
-      'Không thể kết nối tới Vũ trụ chung (000). Vui lòng kiểm tra mạng và thử lại.'
-    );
+
+    const tryWs = (retriesLeft: number) => {
+      if (epoch !== this.sessionEpoch) return;
+      this.mode = 'ws';
+      this.pendingWsAction = action;
+      this.openFallbackWs(
+        epoch,
+        'Không thể kết nối tới Vũ trụ chung (000). Vui lòng kiểm tra mạng và thử lại.',
+        () => {
+          if (epoch !== this.sessionEpoch) return;
+          if (retriesLeft > 0) {
+            window.setTimeout(() => tryWs(retriesLeft - 1), 600);
+            return;
+          }
+          // If the WebSocket server (/ws) is unreachable (e.g., static preview or blocked proxy),
+          // fall back seamlessly to a P2P/local host so the player can always enter and play!
+          this.tryCreatePeerHost(
+            epoch,
+            generateRoomCode(),
+            name,
+            colorId,
+            0,
+            gameMode,
+            settings,
+            shipName,
+            true
+          );
+        }
+      );
+    };
+
+    tryWs(1);
   }
 
   joinRoom(roomCode: string, name: string, colorId: string): void {
@@ -597,11 +699,20 @@ export class ShipNetworkClient {
     colorId: string,
     preferredCode?: string,
     gameMode: GameMode = 'classic',
-    settings?: Partial<RoomSettings>
+    settings?: Partial<RoomSettings>,
+    shipName?: string
   ): void {
     if (epoch !== this.sessionEpoch) return;
     this.mode = 'ws';
-    this.pendingWsAction = { type: 'create_room', name, colorId, preferredCode, gameMode, settings };
+    this.pendingWsAction = {
+      type: 'create_room',
+      name,
+      colorId,
+      preferredCode,
+      gameMode,
+      settings,
+      ...(shipName?.trim() ? { shipName: shipName.trim() } : {}),
+    };
     this.openFallbackWs(
       epoch,
       'Không thể kết nối máy chủ P2P. Vui lòng kiểm tra kết nối mạng và thử lại.'
@@ -621,7 +732,11 @@ export class ShipNetworkClient {
     this.openFallbackWs(epoch, fallbackError);
   }
 
-  private openFallbackWs(epoch: number, failMessage: string): void {
+  private openFallbackWs(
+    epoch: number,
+    failMessage: string,
+    onOpenFailed?: () => void
+  ): void {
     if (epoch !== this.sessionEpoch) return;
     this.shouldStayConnected = true;
 
@@ -630,12 +745,32 @@ export class ShipNetworkClient {
       ws = new WebSocket(this.getWsUrl());
     } catch {
       this.mode = 'idle';
-      this.cb.onError?.(failMessage);
+      this.shouldStayConnected = false;
+      if (onOpenFailed) {
+        onOpenFailed();
+      } else {
+        this.cb.onError?.(failMessage);
+      }
       return;
     }
 
     this.ws = ws;
     let opened = false;
+    let failedHandled = false;
+    const handlePreOpenFailure = () => {
+      if (opened || failedHandled || epoch !== this.sessionEpoch) return;
+      failedHandled = true;
+      window.clearTimeout(timer);
+      this.ws = null;
+      this.mode = 'idle';
+      this.shouldStayConnected = false;
+      if (onOpenFailed) {
+        onOpenFailed();
+      } else {
+        this.cb.onError?.(failMessage);
+      }
+    };
+
     const timer = window.setTimeout(() => {
       if (opened || epoch !== this.sessionEpoch) return;
       try {
@@ -643,11 +778,8 @@ export class ShipNetworkClient {
       } catch {
         // Ignore
       }
-      this.ws = null;
-      this.mode = 'idle';
-      this.shouldStayConnected = false;
-      this.cb.onError?.(failMessage);
-    }, 3500);
+      handlePreOpenFailure();
+    }, WS_OPEN_TIMEOUT_MS);
 
     ws.addEventListener('open', () => {
       if (epoch !== this.sessionEpoch) {
@@ -674,9 +806,7 @@ export class ShipNetworkClient {
       window.clearTimeout(timer);
       this.ws = null;
       if (!opened) {
-        this.mode = 'idle';
-        this.shouldStayConnected = false;
-        this.cb.onError?.(failMessage);
+        handlePreOpenFailure();
         return;
       }
       this.cb.onDisconnected?.();
