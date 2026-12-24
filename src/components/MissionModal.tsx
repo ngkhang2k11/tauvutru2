@@ -68,7 +68,7 @@ export function MissionModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-teal-500/45 shadow-2xl"
+        className="hud-surface flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-teal-500/45 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-700/65 px-4 py-3 sm:px-5">

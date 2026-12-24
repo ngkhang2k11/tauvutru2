@@ -4,6 +4,7 @@ import {
   MIN_CREW_WITH_BOTS,
   ZOMBIE_MIN_CREW_WITH_BOTS,
   createBotBrain,
+  findClearFollowPoint,
   findShipPath,
   getTargetCrewCount,
   howManyBotsShouldYield,
@@ -615,8 +616,65 @@ test('AI doctor never self-examines at medbay or crafts med_injector to preserve
   }
 });
 
+test('during oxygen crisis, bots prioritize welding breaches and refilling O2 ahead of sleeping or medbay healing', () => {
+  const now = 800_000;
+  const lounge = getRoomById('lounge')!;
+  const noRepairs = {
+    ...createRepairRound(now, { roundNumber: 1, count: 0, rng: createSeededRng(1) }),
+    tasks: [],
+    status: 'completed' as const,
+  };
+  const chef = makePlayer('c1', 'Chef', 'amber', lounge.waypointX, lounge.waypointY, true, 'chef');
+  chef.vitals = { ...createInitialVitals(), hp: 30, hunger: 90, stamina: 90, bladder: 90, isSleeping: true };
+  const doc = makePlayer('d1', 'Doc', 'mint', lounge.waypointX + 20, lounge.waypointY, true, 'patroller');
+  doc.vitals = { ...createInitialVitals(), hp: 32, hunger: 90, stamina: 90, bladder: 90 };
 
+  const brains = new Map<string, ReturnType<typeof createBotBrain>>([
+    ['c1', { ...createBotBrain('c1', chef.x, chef.y, now, createSeededRng(2), true, 'support'), goalKind: 'sleep' }],
+    ['d1', { ...createBotBrain('d1', doc.x, doc.y, now, createSeededRng(3), true, 'defense'), goalKind: 'patrol' }],
+  ]);
 
+  const baseHz = createInitialHazards(now, 'survival');
+  const lowO2Hz = {
+    ...baseHz,
+    oxygenLevel: 24,
+    hullBreaches: [
+      { id: 'br_o2', roomId: 'cargo_bay' as RoomId, x: lounge.waypointX + 30, y: lounge.waypointY, createdAt: now, source: 'asteroid' as const },
+    ],
+    resources: { ...baseHz.resources, spareParts: 0 },
+  };
 
+  const actions = tickCrewBots(
+    brains,
+    new Map([
+      ['c1', chef],
+      ['d1', doc],
+    ]),
+    noRepairs,
+    lowO2Hz,
+    now,
+    0.14,
+    createSeededRng(4)
+  );
 
+  assert.ok(actions.some((a) => a.type === 'sleep' && a.botId === 'c1' && a.sleeping === false), 'sleeping bot must wake during low O2');
+  const goals = [brains.get('c1')!.goalKind, brains.get('d1')!.goalKind];
+  const rooms = [brains.get('c1')!.targetRoomId, brains.get('d1')!.targetRoomId];
+  assert.ok(goals.includes('weld_breach'), `expected one bot to seal the hull breach draining O2, got ${goals.join(',')}`);
+  assert.ok(
+    rooms.includes('zen_oxygen') || rooms.includes('hydroponics'),
+    `expected one bot to refill O2 at zen_oxygen or hydroponics, got ${rooms.join(',')}`
+  );
+});
 
+test('findClearFollowPoint returns a walkable spot outside corners when player hugs a room wall', () => {
+  const lounge = getRoomById('lounge')!;
+  const cornerX = lounge.x + 24;
+  const cornerY = lounge.y + 24;
+  // Prefer an angle aiming directly into the top-left corner wall
+  const spot = findClearFollowPoint(cornerX, cornerY, (-3 * Math.PI) / 4, 72);
+  assert.ok(
+    isPositionClear(spot.x, spot.y),
+    `expected clear follow spot outside corner wall, got (${spot.x}, ${spot.y})`
+  );
+});

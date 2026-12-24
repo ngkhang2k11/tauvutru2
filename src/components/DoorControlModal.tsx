@@ -35,7 +35,7 @@ export function DoorControlModal({
       aria-label="Bảng điều khiển cửa"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm"
     >
-      <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-rose-500/60 bg-[#0d1220]/96 shadow-2xl shadow-rose-950/40">
+      <div className="flex max-h-[86dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-rose-500/60 bg-[#0d1220]/96 shadow-2xl shadow-rose-950/40">
         <div className="flex items-center justify-between border-b border-slate-700/70 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-rose-500/50 bg-rose-500/15 text-rose-300">

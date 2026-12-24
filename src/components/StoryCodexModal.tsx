@@ -23,7 +23,7 @@ export function StoryCodexModal({ open, onClose, unlockedLogIds }: StoryCodexMod
       onClick={onClose}
     >
       <div
-        className="hud-surface flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl"
+        className="hud-surface flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 border-b border-slate-700/60 px-4 py-3 sm:px-5">

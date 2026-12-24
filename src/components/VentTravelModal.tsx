@@ -55,10 +55,10 @@ export function VentTravelModal({
       onClick={onClose}
     >
       <div
-        className="flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-rose-500/60 bg-[#0d1220]/96 shadow-2xl shadow-rose-950/40"
+        className="flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-rose-500/60 bg-[#0d1220]/96 shadow-2xl shadow-rose-950/40"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-700/70 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-700/70 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-rose-500/50 bg-rose-500/15 text-rose-300">
               <LogIn className="h-5 w-5" />
@@ -80,7 +80,7 @@ export function VentTravelModal({
           </button>
         </div>
 
-        <div className="flex flex-col gap-2 p-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-4">
           {targets.length === 0 ? (
             <p className="py-4 text-center text-xs text-slate-400">Không có cống thông nào khả dụng.</p>
           ) : (

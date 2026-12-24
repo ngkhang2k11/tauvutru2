@@ -151,7 +151,7 @@ export function VoyageHubModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl"
+        className="hud-surface flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

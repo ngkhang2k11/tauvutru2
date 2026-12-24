@@ -87,7 +87,7 @@ export function RepairMinigameModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-500/45 shadow-2xl"
+        className="hud-surface flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-500/45 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

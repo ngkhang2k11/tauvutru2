@@ -16,11 +16,35 @@ import {
 import { ROOM_MISSIONS, getMissionById } from './missions';
 import { findShipPath } from './pathfinding';
 import {
+  clampToWalkable,
   getRoomAtPoint,
+  isPositionClear,
   moveWithCollision,
 } from './physics';
 
 export { findShipPath };
+
+/**
+ * Picks a walkable spot around an anchor (e.g., player) so AI stops beside the player
+ * on the open side of a room instead of pushing straight into walls or corners.
+ */
+export function findClearFollowPoint(
+  anchorX: number,
+  anchorY: number,
+  preferredAngle = 0,
+  distance = 72
+): { x: number; y: number } {
+  const offsets = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI];
+  for (const off of offsets) {
+    const a = preferredAngle + off;
+    const tx = anchorX + Math.cos(a) * distance;
+    const ty = anchorY + Math.sin(a) * distance;
+    if (isPositionClear(tx, ty, PLAYER_RADIUS)) {
+      return { x: tx, y: ty };
+    }
+  }
+  return clampToWalkable(anchorX, anchorY, anchorX, anchorY);
+}
 import { REPAIR_STATION_MAP } from './repairs';
 import {
   BLADDER_URGENT_THRESHOLD,
@@ -51,6 +75,7 @@ import {
 } from './inventory';
 import {
   MAX_PLAYERS_PER_ROOM,
+  PLAYER_RADIUS,
   SUIT_COLORS,
   type DeadBody,
   type DoorLockEntry,
@@ -383,6 +408,56 @@ function setBotGoal(
  * ANY hull breach (even when spare parts run out or radar hasn't scanned yet) so the ship
  * does not come back ruined.
  */
+export const OXYGEN_EMERGENCY_THRESHOLD = 48;
+export const OXYGEN_CRITICAL_THRESHOLD = 28;
+
+/**
+ * True when ship oxygen is dangerously low (approaching or already causing HP drain).
+ * Used to prioritize root-cause survival (hull breaches + O2 generation) over carrying downed mates.
+ */
+export function isOxygenEmergency(
+  hazards: Pick<ShipHazardState, 'oxygenLevel'> | null | undefined
+): boolean {
+  return (hazards?.oxygenLevel ?? 100) < OXYGEN_EMERGENCY_THRESHOLD;
+}
+
+export function isOxygenCritical(
+  hazards: Pick<ShipHazardState, 'oxygenLevel'> | null | undefined
+): boolean {
+  return (hazards?.oxygenLevel ?? 100) < OXYGEN_CRITICAL_THRESHOLD;
+}
+
+/**
+ * During an oxygen emergency, any crew bot may operate zen_oxygen / hydroponics
+ * so the ship does not suffocate just because the dedicated specialist is busy or downed.
+ */
+export function canEmergencyOverrideOxygen(
+  player: Pick<PlayerState, 'isBot'> | null | undefined,
+  hazards: Pick<ShipHazardState, 'oxygenLevel'> | null | undefined,
+  roomId?: RoomId | null
+): boolean {
+  return Boolean(
+    player?.isBot &&
+      isOxygenEmergency(hazards) &&
+      (roomId === 'zen_oxygen' || roomId === 'hydroponics')
+  );
+}
+
+/**
+ * During an oxygen emergency with active hull breaches, any crew bot may seal leaks
+ * (even if spareParts ran out) so the crew stops bleeding out from 0% O2.
+ */
+export function isOxygenBreachOverride(
+  player: Pick<PlayerState, 'isBot'> | null | undefined,
+  hazards: Pick<ShipHazardState, 'oxygenLevel' | 'hullBreaches'> | null | undefined
+): boolean {
+  return Boolean(
+    player?.isBot &&
+      isOxygenEmergency(hazards) &&
+      (hazards?.hullBreaches?.length ?? 0) > 0
+  );
+}
+
 export function isWartimeCaretaker(
   player: Pick<PlayerState, 'isBot' | 'boardingRole' | 'squadRole'> | null | undefined,
   hazards: Pick<ShipHazardState, 'boarding'> | null | undefined
@@ -678,6 +753,88 @@ function pickBestGoal(
     return true;
   };
 
+  const o2Emergency = isOxygenEmergency(hazards);
+  const o2Critical = isOxygenCritical(hazards);
+  const hullBreachesEarly = hazards.hullBreaches ?? [];
+
+  // 0.5 ROOT-CAUSE OXYGEN CRISIS: Before healing/sleeping/dogpiling into rescue, stop hull leaks and pump O₂!
+  if (o2Emergency) {
+    const claimedBreaches = new Set<string>();
+    let claimedO2Count = 0;
+    for (const other of allBrains.values()) {
+      if (other.id === bot.id) continue;
+      const otherP = players.get(other.id);
+      if (!otherP || otherP.isDead || otherP.isDowned) continue;
+      if (other.goalKind === 'weld_breach' && other.targetId) {
+        claimedBreaches.add(other.targetId);
+      } else if (
+        other.goalKind === 'mission' &&
+        (other.targetRoomId === 'zen_oxygen' || other.targetRoomId === 'hydroponics')
+      ) {
+        claimedO2Count++;
+      }
+    }
+
+    // Seal active hull breaches first because open leaks drain O₂ faster than rooms can refill it
+    const needBreachWelders = Math.min(hullBreachesEarly.length, o2Critical ? 2 : 1);
+    if (
+      hullBreachesEarly.length > 0 &&
+      (canJobWeldBreach(self.job).ok || claimedBreaches.size < needBreachWelders) &&
+      (emergencyCaretaker || isOxygenBreachOverride(self, hazards))
+    ) {
+      const targetBreach =
+        hullBreachesEarly.find((b) => !claimedBreaches.has(b.id) && !social?.closedRooms.has(b.roomId)) ??
+        (claimedBreaches.size < 2 ? hullBreachesEarly.find((b) => !social?.closedRooms.has(b.roomId)) : null);
+      if (
+        targetBreach &&
+        setBotGoal(bot, self.x, self.y, 'weld_breach', targetBreach.id, targetBreach.roomId, targetBreach.x, targetBreach.y)
+      ) {
+        if (canBotChat() && rng() < 0.45) {
+          markBotChat();
+          actions.push({
+            type: 'chat',
+            botId: bot.id,
+            text: `Ô xi còn ${Math.round(hazards.oxygenLevel)}% do thủng vỏ! Mình đi hàn vết nứt trước!`,
+          });
+        }
+        return;
+      }
+    }
+
+    // Dispatch enough crew directly to zen_oxygen / hydroponics (even overriding job lock during crisis)
+    const maxO2Workers = o2Critical ? 3 : 2;
+    if (claimedO2Count < maxO2Workers || self.job === 'botanist' || self.job === 'zen_keeper') {
+      const o2Order: RoomId[] =
+        self.job === 'botanist'
+          ? ['hydroponics', 'zen_oxygen']
+          : self.job === 'zen_keeper'
+          ? ['zen_oxygen', 'hydroponics']
+          : rng() < 0.65
+          ? ['zen_oxygen', 'hydroponics']
+          : ['hydroponics', 'zen_oxygen'];
+      for (const o2RoomId of o2Order) {
+        if (social?.closedRooms.has(o2RoomId)) continue;
+        const m = getMissionByRoom(o2RoomId);
+        if (!m) continue;
+        const roomWorkers = claimedRoomCounts.get(o2RoomId) ?? 0;
+        if (roomWorkers >= (o2Critical ? 2 : 1) && o2Order.some((alt) => alt !== o2RoomId && (claimedRoomCounts.get(alt) ?? 0) === 0 && !social?.closedRooms.has(alt))) {
+          continue;
+        }
+        if (setBotGoal(bot, self.x, self.y, 'mission', m.id, m.roomId, m.x, m.y)) {
+          if (canBotChat() && rng() < 0.45) {
+            markBotChat();
+            actions.push({
+              type: 'chat',
+              botId: bot.id,
+              text: `Ô xi tụt còn ${Math.round(hazards.oxygenLevel)}% (lý do đồng đội cạn máu)! Mình đi nạp O₂ ngay!`,
+            });
+          }
+          return;
+        }
+      }
+    }
+  }
+
   // 1. Personal survival priorities (use inventory consumables, WC, canteen, rest!)
   if (getBladderValue(vitals) <= BLADDER_URGENT_THRESHOLD + 8 && !social?.closedRooms.has('restroom')) {
     const wcRoom = getRoomById('restroom');
@@ -686,11 +843,12 @@ function pickBestGoal(
     }
   }
   const healThreshold = isZombieMode ? 65 : 45;
+  // Don't waste medkits / loop medbay when low O2 is actively draining HP — only use injector if critically low!
   if (vitals.hp < (isZombieMode ? 70 : 55)) {
     const med = getActiveItemByType(self.inventory, 'med_injector');
-    if (med) {
+    if (med && (!o2Emergency || vitals.hp < 35)) {
       actions.push({ type: 'use_item', botId: bot.id, itemId: med.id });
-    } else if (vitals.hp < healThreshold && self.job !== 'doctor') {
+    } else if (!o2Emergency && vitals.hp < healThreshold && self.job !== 'doctor') {
       if (tryCraftItem('med_injector')) return;
       if (tryMissionOrUpstream('medbay')) return;
     }
@@ -1511,7 +1669,8 @@ export function tickCrewBots(
           }
         } else if (finishedKind === 'weld_breach' && finishedTarget && myRole === 'crew') {
           const warCaretaker = isWartimeCaretaker(self, hazards);
-          if (warCaretaker || (canJobWeldBreach(self.job).ok && (getShipResources(hazards).spareParts ?? 0) >= 1)) {
+          const o2BreachFix = isOxygenBreachOverride(self, hazards);
+          if (warCaretaker || o2BreachFix || (canJobWeldBreach(self.job).ok && (getShipResources(hazards).spareParts ?? 0) >= 1)) {
             actions.push({ type: 'weld_breach', botId: bot.id, breachId: finishedTarget });
           }
         } else if (finishedKind === 'scan_map' && myRole === 'crew') {
@@ -1520,7 +1679,7 @@ export function tickCrewBots(
           }
         } else if (finishedKind === 'mission' && finishedTarget && myRole === 'crew') {
           const mis = getMissionById(finishedTarget);
-          if (mis && canJobDoMission(self.job, mis.roomId).ok) {
+          if (mis && (canJobDoMission(self.job, mis.roomId).ok || canEmergencyOverrideOxygen(self, hazards, mis.roomId))) {
             actions.push({ type: 'mission_complete', botId: bot.id, missionId: finishedTarget });
           }
         } else if (finishedKind === 'restroom') {
@@ -1539,7 +1698,7 @@ export function tickCrewBots(
       continue;
     }
 
-    // Wake sleeping bot when quota met, emergency/breach hits, or zombie is very close
+    // Wake sleeping bot when quota met, emergency/breach/low-O2 hits, or zombie is very close
     if (bot.goalKind === 'sleep' && self.vitals?.isSleeping) {
       const hasCloseZombie = Boolean(
         hazards.outbreak?.zombies.some((z) => Math.hypot(z.x - self.x, z.y - self.y) < 220)
@@ -1547,15 +1706,42 @@ export function tickCrewBots(
       const urgentInterrupt =
         Boolean(social?.emergency?.active) ||
         isWartimeCaretaker(self, hazards) ||
+        isOxygenEmergency(hazards) ||
         (hazards.hullBreaches?.length ?? 0) > 0 ||
         hasCloseZombie ||
         (repairs.status === 'active' && repairs.endsAt - now <= REPAIR_CRITICAL_MS);
       if (getSleepHoursToday(self.vitals) >= MIN_SLEEP_HOURS_PER_DAY || urgentInterrupt) {
         actions.push({ type: 'sleep', botId: bot.id, sleeping: false });
         bot.goalKind = 'idle';
-        bot.nextThinkAt = now + 400;
+        bot.nextThinkAt = isOxygenEmergency(hazards) ? now : now + 400;
       } else {
         continue;
+      }
+    }
+
+    // Interrupt non-O2 goals immediately when oxygen drops dangerously low so bots fix root cause!
+    if (myRole === 'crew' && isOxygenEmergency(hazards)) {
+      const doingO2Task =
+        bot.goalKind === 'weld_breach' ||
+        (bot.goalKind === 'mission' &&
+          (bot.targetRoomId === 'zen_oxygen' || bot.targetRoomId === 'hydroponics'));
+      const doingEmergencyRepair =
+        Boolean(social?.emergency?.active) &&
+        bot.goalKind === 'repair' &&
+        bot.targetId === social?.emergency?.stationId;
+      if (
+        !doingO2Task &&
+        !doingEmergencyRepair &&
+        (bot.goalKind === 'patrol' ||
+          bot.goalKind === 'sleep' ||
+          bot.goalKind === 'buy_food' ||
+          bot.goalKind === 'mission' ||
+          (isOxygenCritical(hazards) && bot.goalKind === 'repair'))
+      ) {
+        bot.goalKind = 'idle';
+        bot.targetId = null;
+        bot.path = [];
+        bot.nextThinkAt = now;
       }
     }
 
@@ -1583,6 +1769,34 @@ export function tickCrewBots(
         const st = REPAIR_STATION_MAP.get(assignedRepairId);
         if (st && !social?.closedRooms.has(st.roomId) && (warCaretakerHere || canJobRepair(self.job, st.roomId).ok)) {
           setBotGoal(bot, self.x, self.y, 'repair', st.id, st.roomId, st.x, st.y);
+        }
+      }
+    }
+
+    // Smart follow behavior when ordered to follow a living human player:
+    // keep a BFS route to an open spot around the player instead of walking straight into corners!
+    if (bot.goalKind === 'idle' && bot.targetId && now < bot.nextThinkAt) {
+      const followTarget = players.get(bot.targetId);
+      if (
+        followTarget &&
+        !followTarget.isDead &&
+        !followTarget.isDowned &&
+        (followTarget.shipId ?? 'k8') === (self.shipId ?? 'k8')
+      ) {
+        const distToTarget = Math.hypot(followTarget.x - self.x, followTarget.y - self.y);
+        const finalWp = bot.path[bot.path.length - 1];
+        const targetMoved =
+          !finalWp || Math.hypot(finalWp.x - followTarget.x, finalWp.y - followTarget.y) > 125;
+        if (distToTarget <= 88) {
+          bot.path = [];
+          bot.pathIndex = 0;
+        } else if (distToTarget > 105 && (bot.pathIndex >= bot.path.length || targetMoved)) {
+          const prefAngle = Math.atan2(self.y - followTarget.y, self.x - followTarget.x);
+          const spot = findClearFollowPoint(followTarget.x, followTarget.y, prefAngle, 72);
+          const replanned = findShipPath(self.x, self.y, spot.x, spot.y);
+          bot.path = replanned.length > 0 ? replanned : [spot];
+          bot.pathIndex = 0;
+          bot.stuckCount = 0;
         }
       }
     }
@@ -1619,28 +1833,62 @@ export function tickCrewBots(
       }
 
       const step = Math.min(dist, bot.speed * clampedDt);
-      const vx = (dx / dist) * bot.speed;
-      const vy = (dy / dist) * bot.speed;
-      const facing = Math.atan2(dy, dx);
-      const moved = moveWithCollision(
+      const baseAngle = Math.atan2(dy, dx);
+      let vx = Math.cos(baseAngle) * bot.speed;
+      let vy = Math.sin(baseAngle) * bot.speed;
+      let facing = baseAngle;
+      let moved = moveWithCollision(
         self.x,
         self.y,
-        (dx / dist) * step,
-        (dy / dist) * step,
+        Math.cos(baseAngle) * step,
+        Math.sin(baseAngle) * step,
         undefined,
         social?.closedRooms
       );
+      let stepMoved = Math.hypot(moved.x - self.x, moved.y - self.y);
+
+      // Corner-unstick whisker steering: slide around corners/doorframes immediately instead of staring at a wall
+      if (stepMoved < Math.min(2.0, step * 0.35)) {
+        const offsets = [0.68, -0.68, 1.3, -1.3, 1.9, -1.9];
+        let bestMoved = moved;
+        let bestDist = stepMoved;
+        let bestAngle = baseAngle;
+        for (const off of offsets) {
+          const ang = baseAngle + off;
+          const cand = moveWithCollision(
+            self.x,
+            self.y,
+            Math.cos(ang) * step,
+            Math.sin(ang) * step,
+            undefined,
+            social?.closedRooms
+          );
+          const cd = Math.hypot(cand.x - self.x, cand.y - self.y);
+          if (cd > bestDist + 0.5) {
+            bestDist = cd;
+            bestMoved = cand;
+            bestAngle = ang;
+          }
+        }
+        if (bestDist > stepMoved + 0.5) {
+          moved = bestMoved;
+          stepMoved = bestDist;
+          facing = bestAngle;
+          vx = Math.cos(bestAngle) * bot.speed;
+          vy = Math.sin(bestAngle) * bot.speed;
+        }
+      }
 
       if (Math.hypot(moved.x - bot.lastProgressX, moved.y - bot.lastProgressY) < 2.5) {
         bot.stuckCount++;
-        if (bot.stuckCount === 3) {
+        if (bot.stuckCount === 2) {
           const finalWp = bot.path[bot.path.length - 1];
           const replanned = finalWp ? findShipPath(moved.x, moved.y, finalWp.x, finalWp.y) : [];
           if (replanned.length > 0) {
             bot.path = replanned;
             bot.pathIndex = 0;
           }
-        } else if (bot.stuckCount >= 6) {
+        } else if (bot.stuckCount >= 5) {
           bot.goalKind = 'idle';
           bot.targetId = null;
           bot.path = [];

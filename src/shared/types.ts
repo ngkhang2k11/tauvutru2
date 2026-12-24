@@ -1037,6 +1037,9 @@ export interface BoardingState {
   aiNextEnemySmokeAt?: number;
   aiNextEnemyMineAt?: number;
   aiNextAllySmokeAt?: number;
+  /** True once attacking enemy AI triggers a tactical squad retreat due to heavy losses / being outnumbered */
+  enemyRetreating?: boolean;
+  enemyRetreatAnnounced?: boolean;
 }
 
 export type VoyageEventKind = 'magnetic_storm' | 'sos_ship' | 'merchant_ship';

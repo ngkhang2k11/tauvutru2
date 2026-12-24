@@ -174,7 +174,7 @@ export function RepairAlertBoard({
               </button>
             </div>
           ) : (
-            <ul className="max-h-[46vh] divide-y divide-slate-800/80 overflow-y-auto px-2 py-1">
+            <ul className="max-h-[46dvh] divide-y divide-slate-800/80 overflow-y-auto px-2 py-1">
               {round.tasks.map((task) => {
                 const room = getRoomById(task.roomId);
                 const meta = FAULT_TYPE_META[task.type];

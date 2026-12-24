@@ -185,6 +185,8 @@ export class ShipGameEngine {
   private bridgeCrossCooldownUntil = 0;
   private impactShake = 0;
   private interactionLocked = false;
+  private activeTouchPointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist: number | null = null;
 
   constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
     this.canvas = canvas;
@@ -221,6 +223,9 @@ export class ShipGameEngine {
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.addEventListener('pointerdown', this.onCanvasPointerDown);
+    this.canvas.addEventListener('pointermove', this.onCanvasPointerMove);
+    this.canvas.addEventListener('pointerup', this.onCanvasPointerEnd);
+    this.canvas.addEventListener('pointercancel', this.onCanvasPointerEnd);
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
 
     this.resizeObs = new ResizeObserver(() => this.handleResize());
@@ -268,6 +273,8 @@ export class ShipGameEngine {
     this.keys.clear();
     this.joyX = 0;
     this.joyY = 0;
+    this.activeTouchPointers.clear();
+    this.lastPinchDist = null;
   };
 
   private onVisibilityChange = (): void => {
@@ -275,6 +282,8 @@ export class ShipGameEngine {
       this.keys.clear();
       this.joyX = 0;
       this.joyY = 0;
+      this.activeTouchPointers.clear();
+      this.lastPinchDist = null;
     }
   };
 
@@ -285,7 +294,40 @@ export class ShipGameEngine {
     this.setZoom(this.targetZoom + delta);
   };
 
+  private getPinchDistance(): number | null {
+    if (this.activeTouchPointers.size < 2) return null;
+    const pts = Array.from(this.activeTouchPointers.values());
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  }
+
+  private onCanvasPointerMove = (ev: PointerEvent): void => {
+    if (ev.pointerType !== 'touch' || !this.activeTouchPointers.has(ev.pointerId)) return;
+    this.activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (this.phase !== 'playing' || this.interactionLocked || this.activeTouchPointers.size < 2) return;
+    const dist = this.getPinchDistance();
+    if (dist !== null && this.lastPinchDist !== null && this.lastPinchDist > 12) {
+      const ratio = dist / this.lastPinchDist;
+      this.setZoom(this.targetZoom * ratio);
+      this.moveTarget = null;
+    }
+    this.lastPinchDist = dist;
+  };
+
+  private onCanvasPointerEnd = (ev: PointerEvent): void => {
+    if (ev.pointerType !== 'touch') return;
+    this.activeTouchPointers.delete(ev.pointerId);
+    this.lastPinchDist = this.getPinchDistance();
+  };
+
   private onCanvasPointerDown = (ev: PointerEvent): void => {
+    if (ev.pointerType === 'touch') {
+      this.activeTouchPointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (this.activeTouchPointers.size >= 2) {
+        this.lastPinchDist = this.getPinchDistance();
+        this.moveTarget = null;
+        return;
+      }
+    }
     if (this.phase !== 'playing' || this.interactionLocked) return;
     if (ev.button !== 0 && ev.pointerType === 'mouse') return;
     sound.unlock();
@@ -392,6 +434,9 @@ export class ShipGameEngine {
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.canvas.removeEventListener('pointerdown', this.onCanvasPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onCanvasPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onCanvasPointerEnd);
+    this.canvas.removeEventListener('pointercancel', this.onCanvasPointerEnd);
     this.canvas.removeEventListener('wheel', this.onWheel);
   }
 

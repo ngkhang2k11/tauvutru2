@@ -457,5 +457,158 @@ test('enemy defender repairs sabotaged room when all enemy engineers are downed'
   assert.equal(enemyShip.sabotagedRooms.includes('main_engine'), false, 'fallback defender repaired sabotaged room');
 });
 
+test('enemy attackers trigger tactical retreat when few troops remain and disengage counter-raid once withdrawn off K-8', () => {
+  const hazards = createInitialHazards(0);
+  const allies = [
+    makePlayer({ id: 'h1', name: 'Chỉ huy', isBot: false, shipId: 'k8', x: 500, y: 500 }),
+    makePlayer({ id: 'b1', name: 'AI 1', isBot: true, shipId: 'k8', x: 540, y: 500 }),
+    makePlayer({ id: 'b2', name: 'AI 2', isBot: true, shipId: 'k8', x: 580, y: 500 }),
+    makePlayer({ id: 'b3', name: 'AI 3', isBot: true, shipId: 'k8', x: 620, y: 500 }),
+  ];
+  const { boarding } = dockEnemyShip(hazards, allies, 1000, 'Tàu Đột Kích', 100, false, true, true);
+  const enemyShip = boarding.enemyShip!;
+  // Down all but 2 enemy raiders, leave both standing on K-8 near the open airlock
+  enemyShip.crew.forEach((en, idx) => {
+    if (idx < 2) {
+      en.isDowned = false;
+      en.hp5 = MAX_BOARDING_HP; // Full personal HP — must STILL retreat because squad is broken!
+      en.role = 'counter_boarder';
+      en.shipId = 'k8';
+      en.x = SHIP_AIRLOCK.portalX;
+      en.y = SHIP_AIRLOCK.portalY + 30;
+    } else {
+      en.isDowned = true;
+      en.hp5 = 0;
+    }
+  });
+  boarding.airlockOpen = true;
 
+  const map = new Map(allies.map((a) => [a.id, a]));
+  let seq = 0;
+  let retreatResult = null as ReturnType<typeof tickBoardingSimulation>['retreatCompleted'] | null;
+  for (let step = 0; step < 30; step++) {
+    const tick = tickBoardingSimulation(hazards, map, 2000 + step * 200, 0.2, () => `er_${++seq}`);
+    if (tick.retreatCompleted) {
+      retreatResult = tick.retreatCompleted;
+      break;
+    }
+  }
+  assert.equal(boarding.enemyRetreating, true, 'enemy attacking squad flagged tactical retreat');
+  assert.ok(retreatResult, 'counter-raid disengaged cleanly once retreating raiders crossed off K-8');
+  assert.equal(boarding.active, false, 'boarding raid ended after enemy withdrew');
+  assert.equal(boarding.airlockOpen, false, 'airlock closed after enemy withdrew');
+});
+
+test('friendly boarder AI retreats back to K-8 when K-8 oxygen drops critically low', () => {
+  const hazards = createInitialHazards(0);
+  hazards.oxygenLevel = 20; // critical hypoxia on K-8!
+  const human = makePlayer({ id: 'h', name: 'Chỉ huy', isBot: false });
+  const boarder = makePlayer({ id: 'b1', name: 'Lính đổ bộ', isBot: true, job: 'patroller' });
+  const { boarding } = dockEnemyShip(hazards, [human, boarder], 1000);
+  boarding.airlockOpen = true;
+  human.shipId = 'k8';
+  boarder.shipId = 'enemy';
+  boarder.boardingRole = 'boarder';
+  boarder.x = SHIP_AIRLOCK.portalX;
+  boarder.y = SHIP_AIRLOCK.portalY + 40;
+  syncVitalsFromHp5(boarder, MAX_BOARDING_HP);
+  for (const en of boarding.enemyShip!.crew) {
+    en.x = 0;
+    en.y = 0;
+    en.fireCd = 999;
+  }
+
+  const map = new Map([
+    [human.id, human],
+    [boarder.id, boarder],
+  ]);
+  let seq = 0;
+  for (let step = 0; step < 30; step++) {
+    tickBoardingSimulation(hazards, map, 2000 + step * 200, 0.2, () => `o2_${++seq}`);
+    if ((boarder.shipId as string) === 'k8') break;
+  }
+  assert.equal(boarder.shipId, 'k8', 'friendly boarder AI returned to K-8 during critical oxygen emergency');
+});
+
+test('friendly boarders cross onto enemy ship and advance inside instead of getting stuck on the boarding bridge', () => {
+  const hazards = createInitialHazards(0);
+  const human = makePlayer({ id: 'h', name: 'Chỉ huy', isBot: false });
+  const bot = makePlayer({ id: 'b1', name: 'Xung kích', isBot: true, job: 'patroller' });
+  const { boarding } = dockEnemyShip(hazards, [human, bot], 1000);
+  boarding.airlockOpen = true;
+  boarding.phase = 'engaged';
+  human.shipId = 'enemy';
+  human.x = SHIP_AIRLOCK.portalX;
+  human.y = SHIP_AIRLOCK.portalY;
+  bot.boardingRole = 'boarder';
+  bot.squadRole = 'assault';
+  bot.shipId = 'k8';
+  bot.x = SHIP_AIRLOCK.portalX;
+  bot.y = SHIP_AIRLOCK.portalY;
+  syncVitalsFromHp5(bot, MAX_BOARDING_HP);
+  for (const en of boarding.enemyShip!.crew) {
+    en.shipId = 'enemy';
+    en.x = 0;
+    en.y = 0;
+    en.fireCd = 999;
+  }
+
+  const map = new Map([
+    [human.id, human],
+    [bot.id, bot],
+  ]);
+  let seq = 0;
+  for (let step = 0; step < 45; step++) {
+    tickBoardingSimulation(hazards, map, 2000 + step * 150, 0.15, () => `br_${++seq}`);
+  }
+  assert.equal(bot.shipId, 'enemy', 'friendly boarder crossed onto enemy ship');
+  assert.ok(bot.y >= SHIP_AIRLOCK.portalY, `friendly boarder must enter walkable enemy hull, not get stuck at y=${bot.y}`);
+});
+
+test('friendly boarders do not all freeze on K-8 when enemy counter-boarders cross onto K-8', () => {
+  const hazards = createInitialHazards(0);
+  const human = makePlayer({ id: 'h', name: 'Chỉ huy', isBot: false });
+  const bots = [
+    makePlayer({ id: 'b1', name: 'Đột kích 1', isBot: true, job: 'patroller' }),
+    makePlayer({ id: 'b2', name: 'Đột kích 2', isBot: true, job: 'patroller' }),
+    makePlayer({ id: 'b3', name: 'Đột kích 3', isBot: true, job: 'patroller' }),
+  ];
+  const { boarding } = dockEnemyShip(hazards, [human, ...bots], 1000);
+  boarding.airlockOpen = true;
+  boarding.phase = 'engaged';
+  human.shipId = 'enemy';
+  human.x = SHIP_AIRLOCK.portalX;
+  human.y = SHIP_AIRLOCK.portalY;
+  bots.forEach((b, idx) => {
+    b.boardingRole = 'boarder';
+    b.squadRole = 'assault';
+    b.shipId = 'k8';
+    b.x = SHIP_AIRLOCK.portalX - 40 + idx * 40;
+    b.y = SHIP_AIRLOCK.portalY + 20;
+    syncVitalsFromHp5(b, MAX_BOARDING_HP);
+  });
+  // Place 1 living enemy counter-boarder on K-8
+  boarding.enemyShip!.crew.forEach((en, idx) => {
+    if (idx === 0) {
+      en.isDowned = false;
+      en.inBrig = false;
+      en.shipId = 'k8';
+      en.role = 'counter_boarder';
+      en.x = SHIP_AIRLOCK.portalX - 240;
+      en.y = SHIP_AIRLOCK.portalY + 220;
+      en.fireCd = 999;
+    } else {
+      en.shipId = 'enemy';
+      en.fireCd = 999;
+    }
+  });
+
+  const map = new Map([[human.id, human], ...bots.map((b) => [b.id, b] as const)]);
+  let seq = 0;
+  for (let step = 0; step < 35; step++) {
+    tickBoardingSimulation(hazards, map, 2000 + step * 150, 0.15, () => `cb_${++seq}`);
+  }
+  const crossedCount = bots.filter((b) => b.shipId === 'enemy').length;
+  assert.ok(crossedCount >= 2, `expected remaining assault bots to cross onto enemy ship even with 1 raider on K-8, got ${crossedCount}`);
+});
 

@@ -80,6 +80,11 @@ export default function App() {
   const netRef = useRef<ShipNetworkClient | null>(null);
 
   const [urlParams] = useState(readInitialUrlParams);
+  const [savedProfile, setSavedProfile] = useState(() => ({
+    name: typeof window !== 'undefined' ? localStorage.getItem('k8_name') || '' : '',
+    shipName: typeof window !== 'undefined' ? localStorage.getItem('k8_ship_name') || '' : '',
+    color: typeof window !== 'undefined' ? localStorage.getItem('k8_color') || 'sky' : 'sky',
+  }));
   const [phase, setPhase] = useState<GamePhase>('title');
   const [roomCode, setRoomCode] = useState('');
   const [selfId, setSelfId] = useState('local');
@@ -639,28 +644,29 @@ export default function App() {
   const matchEnd = socialState?.matchEnd ?? null;
   const isDefeated = repairRound?.status === 'failed' && !matchEnd;
 
-  // Lock walking input while map, inventory, door panel, vent panel, helm flight, repair, mission, meeting, defeat, or match-end modal is open
+  const anyOverlayOpen =
+    Boolean(activeRepairStationId) ||
+    Boolean(activeMissionId) ||
+    mapOpen ||
+    inventoryOpen ||
+    cctvOpen ||
+    upgradesOpen ||
+    storyOpen ||
+    doorPanelOpen ||
+    ventPanelOpen ||
+    helmOpen ||
+    voyageOpen ||
+    planetOpen ||
+    jobHallOpen ||
+    diningShopOpen ||
+    meetingActive ||
+    Boolean(matchEnd) ||
+    isDefeated;
+
+  // Lock walking input while any modal/overlay is open
   useEffect(() => {
-    engineRef.current?.setInteractionLocked(
-      Boolean(activeRepairStationId) ||
-        Boolean(activeMissionId) ||
-        mapOpen ||
-        inventoryOpen ||
-        cctvOpen ||
-        upgradesOpen ||
-        storyOpen ||
-        doorPanelOpen ||
-        ventPanelOpen ||
-        helmOpen ||
-        voyageOpen ||
-        planetOpen ||
-        jobHallOpen ||
-        diningShopOpen ||
-        meetingActive ||
-        Boolean(matchEnd) ||
-        isDefeated
-    );
-  }, [activeRepairStationId, activeMissionId, mapOpen, inventoryOpen, cctvOpen, upgradesOpen, storyOpen, doorPanelOpen, ventPanelOpen, helmOpen, voyageOpen, planetOpen, jobHallOpen, diningShopOpen, meetingActive, matchEnd, isDefeated]);
+    engineRef.current?.setInteractionLocked(anyOverlayOpen);
+  }, [anyOverlayOpen]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -804,6 +810,7 @@ export default function App() {
           !ventPanelOpen &&
           !helmOpen &&
           !voyageOpen &&
+          !planetOpen &&
           !jobHallOpen &&
           !diningShopOpen;
 
@@ -997,6 +1004,7 @@ export default function App() {
           setVentPanelOpen(false);
           setHelmOpen(false);
           setVoyageOpen(false);
+          setPlanetOpen(false);
           setJobHallOpen(false);
           setDiningShopOpen(false);
           setActiveRepairStationId(null);
@@ -1022,16 +1030,20 @@ export default function App() {
     ventPanelOpen,
     helmOpen,
     voyageOpen,
+    planetOpen,
     jobHallOpen,
     diningShopOpen,
     selfRole,
     selfSubRole,
     selfId,
+    selfVitals.isSleeping,
     gameMode,
     socialState,
+    hud.players,
     hud.selfIsDead,
     hud.selfIsDowned,
     hud.selfJob,
+    hud.selfCarryingDownedId,
     hud.currentRoomId,
     hud.nearAirlock,
     hud.selfShipId,
@@ -1045,10 +1057,14 @@ export default function App() {
     hud.nearestBodyToReport,
     hud.nearestKillTargetId,
     hud.nearestVentId,
+    hud.nearestDownedId,
+    hud.nearestDownedCarriers,
+    hud.nearestDownedRoomId,
     handleOpenMap,
     handleOpenHelmFlight,
     handleWeldBreach,
     handleUseRestroom,
+    handleToggleSleep,
     showRepairToast,
   ]);
 
@@ -1069,9 +1085,11 @@ export default function App() {
   const handleCreateRoom = (name: string, colorId: string, selectedMode: GameMode, settings?: RoomSettings, shipName?: string) => {
     sound.unlock();
     sound.playClick();
+    const cleanShipName = (shipName ?? '').trim();
     localStorage.setItem('k8_name', name);
-    localStorage.setItem('k8_ship_name', (shipName ?? '').trim());
+    localStorage.setItem('k8_ship_name', cleanShipName);
     localStorage.setItem('k8_color', colorId);
+    setSavedProfile({ name, shipName: cleanShipName, color: colorId });
     setErrorMessage(null);
     setConnecting(true);
     setGameMode(selectedMode);
@@ -1084,6 +1102,7 @@ export default function App() {
     sound.playClick();
     localStorage.setItem('k8_name', name);
     localStorage.setItem('k8_color', colorId);
+    setSavedProfile((prev) => ({ ...prev, name, color: colorId }));
     setErrorMessage(null);
     setConnecting(true);
     netRef.current?.joinRoom(code, name, colorId);
@@ -1397,9 +1416,6 @@ export default function App() {
     !repairRound ||
     hazards.faultsRevealedRound === repairRound.roundNumber;
 
-  const savedName = typeof window !== 'undefined' ? localStorage.getItem('k8_name') || '' : '';
-  const savedColor = typeof window !== 'undefined' ? localStorage.getItem('k8_color') || 'sky' : 'sky';
-
   return (
     <main className="relative h-full w-full overflow-hidden bg-[#060a12]">
       {/* Isolated Full-Viewport Game Canvas */}
@@ -1412,9 +1428,9 @@ export default function App() {
 
       {phase === 'title' && (
         <TitleScreen
-          initialName={savedName}
-          initialShipName={localStorage.getItem('k8_ship_name') || ''}
-          initialColorId={savedColor}
+          initialName={savedProfile.name}
+          initialShipName={savedProfile.shipName}
+          initialColorId={savedProfile.color}
           initialRoomCode={urlParams.roomCode}
           errorMessage={errorMessage}
           connecting={connecting}
@@ -1680,7 +1696,9 @@ export default function App() {
             }}
           />
 
-          <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
+          {!anyOverlayOpen && (
+            <MobileControls onMove={(x, y) => engineRef.current?.setJoystick(x, y)} />
+          )}
 
           <Suspense fallback={null}>
             {helmOpen && (
@@ -1718,6 +1736,7 @@ export default function App() {
                   sound.unlock();
                   sound.playClick();
                   localStorage.setItem('k8_ship_name', nextShipName);
+                  setSavedProfile((prev) => ({ ...prev, shipName: nextShipName }));
                   netRef.current?.sendSetShipName(nextShipName);
                 }}
                 onSendGalaxyChat={(text) => {

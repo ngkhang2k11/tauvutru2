@@ -8,10 +8,16 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   BOT_REFILL_DELAY_MS,
+  canEmergencyOverrideOxygen,
   createBotBrain,
+  findClearFollowPoint,
+  findShipPath,
   getTargetCrewCount,
   howManyBotsShouldYield,
   howManyBotsToAdd,
+  isOxygenBreachOverride,
+  isOxygenCritical,
+  isOxygenEmergency,
   isWartimeCaretaker,
   pickBalancedSpecialty,
   pickBotIdentity,
@@ -3389,32 +3395,41 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const maxAssign = 2 + (entry.state.personalUpgrades?.radioLv ?? 0);
       let label = `${entry.state.name} đã gửi lệnh tới AI.`;
       if (msg.command === 'follow') {
-        for (const b of livingBots.slice(0, maxAssign)) {
+        const toAssign = livingBots.slice(0, maxAssign);
+        toAssign.forEach((b, idx) => {
           const brain = room.botBrains.get(b.state.id);
-          if (!brain) continue;
+          if (!brain) return;
+          const prefAng = (idx * 2.1) + Math.atan2(b.state.y - entry.state.y, b.state.x - entry.state.x);
+          const spot = findClearFollowPoint(entry.state.x, entry.state.y, prefAng, 74);
+          const route = findShipPath(b.state.x, b.state.y, spot.x, spot.y);
           brain.goalKind = 'idle';
           brain.targetId = entry.state.id;
           brain.targetRoomId = entry.state.roomId;
-          brain.path = [{ x: entry.state.x + (Math.random() - 0.5) * 60, y: entry.state.y + (Math.random() - 0.5) * 60 }];
+          brain.path = route.length > 0 ? route : [spot];
           brain.pathIndex = 0;
+          brain.stuckCount = 0;
           brain.workingUntil = 0;
           brain.nextThinkAt = now + 8000;
           b.state.currentTask = `Theo sát ${entry.state.name}`;
-        }
+        });
         label = `${entry.state.name} gọi ${Math.min(maxAssign, livingBots.length)} AI theo sát bảo vệ!`;
       } else if (msg.command === 'guard') {
         const rid = entry.state.roomId ?? 'helm';
-        for (const b of livingBots.slice(0, maxAssign)) {
+        const toAssign = livingBots.slice(0, maxAssign);
+        toAssign.forEach((b, idx) => {
           const brain = room.botBrains.get(b.state.id);
-          if (!brain) continue;
+          if (!brain) return;
+          const spot = findClearFollowPoint(entry.state.x, entry.state.y, idx * 1.85, 84);
+          const route = findShipPath(b.state.x, b.state.y, spot.x, spot.y);
           brain.goalKind = 'patrol';
           brain.targetId = null;
           brain.targetRoomId = rid;
-          brain.path = [{ x: entry.state.x + (Math.random() - 0.5) * 90, y: entry.state.y + (Math.random() - 0.5) * 90 }];
+          brain.path = route.length > 0 ? route : [spot];
           brain.pathIndex = 0;
+          brain.stuckCount = 0;
           brain.nextThinkAt = now + 10000;
           b.state.currentTask = `Canh gác ${getRoomById(rid)?.shortName ?? rid}`;
-        }
+        });
         label = `${entry.state.name} lệnh AI canh gác ${getRoomById(rid)?.shortName ?? rid}!`;
       } else if (msg.command === 'repair') {
         const broken = room.repairs.tasks.find((t) => !t.fixed);
@@ -5201,15 +5216,53 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
   };
 
   if (!room.meeting?.active && !room.matchEnd) {
+    const o2Emergency = isOxygenEmergency(room.hazards);
+    const o2Critical = isOxygenCritical(room.hazards);
+    const activeBreachCount = room.hazards.hullBreaches?.length ?? 0;
+
+    // Identify bots actively fixing oxygen/hull leaks so rescue logic NEVER pulls them off root-cause survival!
+    const oxygenProtectedBots = new Set<string>();
+    if (o2Emergency) {
+      for (const [bid, brain] of room.botBrains) {
+        if (
+          brain.goalKind === 'weld_breach' ||
+          (brain.goalKind === 'mission' &&
+            (brain.targetRoomId === 'zen_oxygen' || brain.targetRoomId === 'hydroponics'))
+        ) {
+          oxygenProtectedBots.add(bid);
+        }
+      }
+    }
+    const livingHealthyBotsCount = Array.from(room.players.values()).filter(
+      (e) =>
+        e.state.isBot &&
+        !e.state.isDead &&
+        !e.state.isDowned &&
+        (e.state.shipId ?? 'k8') === 'k8' &&
+        room.roles.get(e.state.id) !== 'impostor'
+    ).length;
+    const o2ReserveNeed = o2Emergency
+      ? Math.min(livingHealthyBotsCount, (o2Critical ? 3 : 2) + Math.min(activeBreachCount, 1))
+      : 0;
+
     const downedEntries = Array.from(room.players.values())
       .filter((e) => !e.state.isDead && e.state.isDowned && (e.state.shipId ?? 'k8') === 'k8')
       .sort((a, b) => (a.state.isBot ? 1 : 0) - (b.state.isBot ? 1 : 0));
     for (const targetEntry of downedEntries) {
       const target = targetEntry.state;
-      // Prune dead/downed/missing carriers
+      // Prune dead/downed/missing carriers, AND drop low-HP bot carriers during critical O2 loss so they don't die on top of mates!
       const validCarriers = (target.carrierIds ?? []).filter((cid) => {
         const ce = room.players.get(cid);
-        return Boolean(ce && !ce.state.isDead && !ce.state.isDowned && (ce.state.shipId ?? 'k8') === (target.shipId ?? 'k8'));
+        if (!ce || ce.state.isDead || ce.state.isDowned || (ce.state.shipId ?? 'k8') !== (target.shipId ?? 'k8')) {
+          return false;
+        }
+        if (o2Emergency && ce.state.isBot) {
+          const hp = ce.state.vitals?.hp ?? 100;
+          if (oxygenProtectedBots.has(cid) || (o2Critical && hp < 45)) {
+            return false;
+          }
+        }
+        return true;
       });
       if (validCarriers.length !== (target.carrierIds ?? []).length) {
         target.carrierIds = validCarriers;
@@ -5232,6 +5285,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
               !e.state.isDowned &&
               (e.state.shipId ?? 'k8') === 'k8' &&
               !busyRescueBots.has(e.state.id) &&
+              !oxygenProtectedBots.has(e.state.id) &&
               room.roles.get(e.state.id) !== 'impostor'
           )
           .sort((a, b) => {
@@ -5255,7 +5309,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
             busyRescueBots.add(ce.state.id);
           }
         }
-        const needCount = REQUIRED_CARRIERS - validCarriers.length;
+        // Throttle carriers during an oxygen emergency so bots fix O₂ first instead of dogpiling and wiping!
+        const maxCarriersNow = o2Emergency ? 1 : REQUIRED_CARRIERS;
+        const canSpareMoreRescuers = !o2Emergency || livingHealthyBotsCount - busyRescueBots.size > o2ReserveNeed;
+        const needCount = canSpareMoreRescuers ? Math.max(0, maxCarriersNow - validCarriers.length) : 0;
         if (needCount > 0) {
           // Prefer non-doctor bots first so Doctors stay free to treat at Phòng Y tế
           const candidates = Array.from(room.players.values())
@@ -5266,6 +5323,8 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
                 !e.state.isDowned &&
                 (e.state.shipId ?? 'k8') === 'k8' &&
                 !busyRescueBots.has(e.state.id) &&
+                !oxygenProtectedBots.has(e.state.id) &&
+                (!o2Emergency || (e.state.vitals?.hp ?? 100) >= 50) &&
                 !validCarriers.includes(e.state.id) &&
                 room.roles.get(e.state.id) !== 'impostor'
             )
@@ -5473,7 +5532,9 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
           // Cooperate smoothly alongside human co-carrier instead of fighting over direction
           const hDist = Math.hypot(humanCarrier.x - bot.x, humanCarrier.y - bot.y);
           if (hDist > 26) {
-            moveRescueBot(bot, humanCarrier.x + 18, humanCarrier.y, Math.max(carrySpeed, 185));
+            const prefAng = Math.atan2(bot.y - humanCarrier.y, bot.x - humanCarrier.x);
+            const coSpot = findClearFollowPoint(humanCarrier.x, humanCarrier.y, prefAng, 34);
+            moveRescueBot(bot, coSpot.x, coSpot.y, Math.max(carrySpeed, 185));
           }
         } else {
           // Solo bot carries slowly right away OR 2 bots carry together in formation using BFS pathfinding
@@ -5576,10 +5637,9 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         (p.boardingRole === 'boarder' &&
           p.squadRole !== 'caretaker' &&
           ((!boardingRetreatingNow &&
-            !enemyOnK8Now &&
             (p.squadRole === 'assault' || p.squadRole === 'medic') &&
             getUnitHp5(p) >= 4) ||
-            (enemyOnK8Now && boardingRef?.isCounterRaid && getUnitHp5(p) >= 5) ||
+            (enemyOnK8Now && (p.squadRole === 'guard' || boardingRef?.isCounterRaid) && getUnitHp5(p) >= 4) ||
             (!boardingRetreatingNow &&
               p.squadRole === 'guard' &&
               !enemyOnK8Now &&
@@ -5667,7 +5727,12 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       const mission = getMissionById(action.missionId);
       if (!mission) continue;
       if (mission.type === 'cook' && botEntry.state.job !== 'chef') continue;
-      if (!canJobDoMission(botEntry.state.job, mission.roomId).ok) continue;
+      if (
+        !canJobDoMission(botEntry.state.job, mission.roomId).ok &&
+        !canEmergencyOverrideOxygen(botEntry.state, room.hazards, mission.roomId)
+      ) {
+        continue;
+      }
       if (!checkMissionResourceCost(room.hazards, mission.type, now).ok) continue;
       const salaryPay = computeWorkSalary(botEntry.state.job, mission.roomId, BASE_MISSION_PAY);
       botEntry.state.credits = (botEntry.state.credits ?? INITIAL_CREDITS) + salaryPay;
@@ -5837,9 +5902,10 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       botEntry.state.vitals = used.vitals;
     } else if (action.type === 'weld_breach') {
       const warCaretaker = isWartimeCaretaker(botEntry.state, room.hazards);
-      if (!canJobWeldBreach(botEntry.state.job).ok && !warCaretaker) continue;
+      const o2BreachFix = isOxygenBreachOverride(botEntry.state, room.hazards);
+      if (!canJobWeldBreach(botEntry.state.job).ok && !warCaretaker && !o2BreachFix) continue;
       const weldRes = getShipResources(room.hazards);
-      if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker) continue;
+      if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker && !o2BreachFix) continue;
       const welded = weldHullBreach(room.hazards, botEntry.state.x, botEntry.state.y, action.breachId);
       if (!welded.ok) continue;
       const weldPay =

@@ -79,10 +79,10 @@ export function ShipUpgradesModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface w-full max-w-2xl rounded-2xl p-4 sm:p-5"
+        className="hud-surface flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Wrench className="h-5 w-5 text-amber-300" />
             <div>
@@ -107,7 +107,7 @@ export function ShipUpgradesModal({
           </button>
         </div>
 
-        <div className="mb-4 flex flex-wrap gap-2">
+        <div className="mb-3 flex shrink-0 flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setTab('upgrades')}
@@ -146,6 +146,7 @@ export function ShipUpgradesModal({
           </button>
         </div>
 
+        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         {tab === 'upgrades' ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {UPGRADE_KEYS.map((key) => {
@@ -342,6 +343,7 @@ export function ShipUpgradesModal({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

@@ -110,7 +110,7 @@ export function ShipMapModal({
       onClick={onClose}
     >
       <div
-        className="hud-surface flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl"
+        className="hud-surface flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-4 border-b border-slate-700/60 px-4 py-3 sm:px-5">

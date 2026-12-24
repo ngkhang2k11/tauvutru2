@@ -36,10 +36,10 @@ export function MobileControls({ onMove }: MobileControlsProps) {
 
   return (
     <div
-      className="pointer-events-auto fixed bottom-3 left-3 z-20 flex items-center justify-center sm:bottom-5 sm:left-5 md:hidden"
+      className="pointer-events-auto fixed z-20 flex items-center justify-center sm:hidden"
       style={{
-        paddingBottom: 'env(safe-area-inset-bottom)',
-        paddingLeft: 'env(safe-area-inset-left)',
+        bottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+        left: 'max(0.75rem, env(safe-area-inset-left))',
       }}
     >
       <div

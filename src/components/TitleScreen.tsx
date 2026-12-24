@@ -69,16 +69,24 @@ export function TitleScreen({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 overflow-y-auto">
+    <div
+      className="fixed inset-0 z-30 flex flex-col justify-between gap-2 overflow-y-auto p-3 sm:p-8"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+        paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+        paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+      }}
+    >
       {/* Subtle bottom/left scrim so title sits cleanly over live spaceship camera tour */}
       <div className="pointer-events-none fixed inset-0 bg-gradient-to-r from-[#060a12]/88 via-[#060a12]/48 to-transparent" />
 
       {/* Top Lockup */}
-      <div className="relative z-10 flex max-w-md min-h-0 flex-1 flex-col gap-3 pt-2 sm:pt-6">
-        <div className="flex shrink-0 items-center gap-3.5">
+      <div className="relative z-10 flex w-full max-w-md min-h-0 flex-1 flex-col gap-2.5 pt-1 sm:gap-3 sm:pt-6">
+        <div className="flex shrink-0 items-center gap-3">
           <svg
             viewBox="0 0 64 64"
-            className="h-11 w-11 shrink-0 sm:h-13 sm:w-13"
+            className="h-10 w-10 shrink-0 sm:h-13 sm:w-13"
             aria-hidden="true"
           >
             <path
@@ -94,15 +102,15 @@ export function TitleScreen({
             <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-4xl">
               Đại Hải Trình
             </h1>
-            <p className="text-xs font-medium tracking-wide text-slate-300 sm:text-sm">
+            <p className="text-[11px] font-medium tracking-wide text-slate-300 sm:text-sm">
               Tàu vũ trụ K-8 · 31 phòng · 32 màu · tối đa 32 người
             </p>
           </div>
         </div>
 
-        <div className="hud-surface flex max-h-[calc(100dvh-132px)] min-h-0 flex-col overflow-hidden rounded-xl sm:max-h-[calc(100dvh-160px)]">
+        <div className="hud-surface flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl sm:flex-none sm:max-h-[calc(100dvh-170px)]">
           {/* Scrollable form fields */}
-          <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-5">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5 sm:space-y-3.5 sm:p-5">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label htmlFor="player-name" className="block text-xs font-medium text-slate-300">
@@ -147,7 +155,7 @@ export function TitleScreen({
                       onClick={() => setColorId(c.id)}
                       aria-label={`Chọn màu ${c.name}`}
                       aria-pressed={selected}
-                      className={`flex h-7 w-full items-center justify-center rounded-md border-2 transition-transform ${
+                      className={`flex h-9 w-full items-center justify-center rounded-md border-2 transition-transform sm:h-7 ${
                         selected ? 'scale-105 border-white shadow-md' : 'border-transparent hover:scale-105'
                       }`}
                       style={{ backgroundColor: c.primary }}
@@ -161,7 +169,7 @@ export function TitleScreen({
               <>
                 <div>
                   <span className="block text-xs font-medium text-slate-300">Chế độ chơi</span>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                  <div className="mt-1.5 grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                     {GAME_MODE_OPTIONS.map((opt) => {
                       const selected = gameMode === opt.id;
                       return (
@@ -171,14 +179,14 @@ export function TitleScreen({
                           data-testid={`mode-${opt.id}`}
                           aria-pressed={selected}
                           onClick={() => handleModeChange(opt.id)}
-                          className={`flex min-h-[52px] flex-col items-start justify-center rounded-lg border px-2.5 py-1.5 text-left transition-colors ${
+                          className={`flex min-h-[42px] flex-row items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors sm:min-h-[54px] sm:flex-col sm:items-start sm:justify-center sm:gap-0.5 sm:px-2.5 sm:py-1.5 ${
                             selected
                               ? opt.accent
                               : 'border-slate-700/80 bg-[#0b1320]/80 text-slate-300 hover:border-slate-500'
                           }`}
                         >
                           <span className="text-xs font-bold leading-tight">{opt.label}</span>
-                          <span className="mt-0.5 text-[10px] leading-tight text-slate-300/85">{opt.desc}</span>
+                          <span className="text-[11px] leading-tight text-slate-300/85 sm:text-[10px]">{opt.desc}</span>
                         </button>
                       );
                     })}
@@ -219,11 +227,11 @@ export function TitleScreen({
 
                       <div className="flex items-center justify-between gap-2">
                         <span>Hiệu năng (chống lag AI)</span>
-                        <div className="flex gap-1">
+                        <div className="flex gap-1.5">
                           <button
                             type="button"
                             onClick={() => setSettings((s) => ({ ...s, perfMode: 'normal' }))}
-                            className={`rounded px-2 py-0.5 text-[11px] font-bold transition ${
+                            className={`min-h-[34px] rounded px-2.5 text-[11px] font-bold transition sm:min-h-[28px] sm:px-2 ${
                               (settings.perfMode ?? 'normal') === 'normal'
                                 ? 'bg-sky-500 text-slate-950'
                                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -240,7 +248,7 @@ export function TitleScreen({
                                 targetCrewCount: Math.min(s.targetCrewCount, gameMode === 'zombie' ? 9 : 7),
                               }))
                             }
-                            className={`rounded px-2 py-0.5 text-[11px] font-bold transition ${
+                            className={`min-h-[34px] rounded px-2.5 text-[11px] font-bold transition sm:min-h-[28px] sm:px-2 ${
                               settings.perfMode === 'eco'
                                 ? 'bg-emerald-400 text-slate-950'
                                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -276,7 +284,7 @@ export function TitleScreen({
                               key={d.id}
                               type="button"
                               onClick={() => setSettings((s) => ({ ...s, difficulty: d.id }))}
-                              className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                              className={`min-h-[34px] rounded px-2.5 text-[11px] font-semibold sm:min-h-[28px] sm:px-2 ${
                                 settings.difficulty === d.id
                                   ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-400/60'
                                   : 'bg-slate-800/80 text-slate-400 border border-slate-700'
@@ -296,7 +304,7 @@ export function TitleScreen({
                               key={mul}
                               type="button"
                               onClick={() => setSettings((s) => ({ ...s, zombieSpeedMul: mul }))}
-                              className={`rounded px-2 py-1 text-[11px] font-semibold ${
+                              className={`min-h-[34px] rounded px-2.5 text-[11px] font-semibold sm:min-h-[28px] sm:px-2 ${
                                 Math.abs(settings.zombieSpeedMul - mul) < 0.05
                                   ? 'bg-lime-500/30 text-lime-200 border border-lime-400/60'
                                   : 'bg-slate-800/80 text-slate-400 border border-slate-700'
@@ -317,7 +325,7 @@ export function TitleScreen({
                                 key={sec}
                                 type="button"
                                 onClick={() => setSettings((s) => ({ ...s, zombiePrepSec: sec }))}
-                                className={`rounded px-1.5 py-1 text-[11px] font-semibold ${
+                                className={`min-h-[34px] rounded px-2 text-[11px] font-semibold sm:min-h-[28px] sm:px-1.5 ${
                                   settings.zombiePrepSec === sec
                                     ? 'bg-rose-500/30 text-rose-200 border border-rose-400/60'
                                     : 'bg-slate-800/80 text-slate-400 border border-slate-700'

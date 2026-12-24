@@ -58,7 +58,7 @@ export function MeetingModal({
       aria-label="Họp khẩn cấp bỏ phiếu"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/82 p-3 backdrop-blur-sm sm:p-5"
     >
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/70 bg-[#0d1220]/96 shadow-2xl">
+      <div className="flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-amber-500/70 bg-[#0d1220]/96 shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700/80 bg-rose-950/35 px-5 py-3">
           <div className="flex items-center gap-3">

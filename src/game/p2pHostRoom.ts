@@ -1,10 +1,16 @@
 import {
   BOT_REFILL_DELAY_MS,
   BOT_TICK_INTERVAL_MS,
+  canEmergencyOverrideOxygen,
   createBotBrain,
+  findClearFollowPoint,
+  findShipPath,
   getTargetCrewCount,
   howManyBotsShouldYield,
   howManyBotsToAdd,
+  isOxygenBreachOverride,
+  isOxygenCritical,
+  isOxygenEmergency,
   isWartimeCaretaker,
   pickBalancedSpecialty,
   pickBotIdentity,
@@ -1998,7 +2004,7 @@ export class P2PHostRoom {
 
         // Strict specialty gating for ALL players (humans and AI bots) on work rooms with a dedicated job
         const jobCheck = canJobDoMission(player.job, mission.roomId);
-        if (!jobCheck.ok) {
+        if (!jobCheck.ok && !canEmergencyOverrideOxygen(player, this.hazards, mission.roomId)) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành!' });
           }
@@ -2466,15 +2472,16 @@ export class P2PHostRoom {
         if (!player || player.isDead || this.matchEnd || this.meeting?.active) return;
         if (typeof msg.breachId !== 'string') return;
         const warCaretaker = isWartimeCaretaker(player, this.hazards);
+        const o2BreachFix = isOxygenBreachOverride(player, this.hazards);
         const weldCheck = canJobWeldBreach(player.job);
-        if (!weldCheck.ok && !warCaretaker) {
+        if (!weldCheck.ok && !warCaretaker && !o2BreachFix) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, { type: 'error', message: weldCheck.reason ?? 'Không đúng chuyên ngành hàn vỏ tàu!' });
           }
           return;
         }
         const weldRes = getShipResources(this.hazards);
-        if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker) {
+        if ((weldRes.spareParts ?? 0) < 1 && !warCaretaker && !o2BreachFix) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, {
               type: 'error',
@@ -3262,32 +3269,39 @@ export class P2PHostRoom {
           }
           label = `${player.name} trả toàn bộ AI về tự do làm việc.`;
         } else if (msg.command === 'follow') {
-          for (const b of livingBots.slice(0, maxAssign)) {
+          livingBots.slice(0, maxAssign).forEach((b, idx) => {
             const brain = this.botBrains.get(b.id);
-            if (!brain) continue;
+            if (!brain) return;
+            const prefAng = (idx * 2.1) + Math.atan2(b.y - player.y, b.x - player.x);
+            const spot = findClearFollowPoint(player.x, player.y, prefAng, 74);
+            const route = findShipPath(b.x, b.y, spot.x, spot.y);
             brain.goalKind = 'idle';
             brain.targetId = player.id;
             brain.targetRoomId = player.roomId;
-            brain.path = [{ x: player.x + (Math.random() - 0.5) * 60, y: player.y + (Math.random() - 0.5) * 60 }];
+            brain.path = route.length > 0 ? route : [spot];
             brain.pathIndex = 0;
+            brain.stuckCount = 0;
             brain.workingUntil = 0;
             brain.nextThinkAt = now + 8000;
             b.currentTask = `Theo sát ${player.name}`;
-          }
+          });
           label = `${player.name} gọi ${Math.min(maxAssign, livingBots.length)} AI theo sát bảo vệ!`;
         } else if (msg.command === 'guard') {
           const rid = player.roomId ?? 'helm';
-          for (const b of livingBots.slice(0, maxAssign)) {
+          livingBots.slice(0, maxAssign).forEach((b, idx) => {
             const brain = this.botBrains.get(b.id);
-            if (!brain) continue;
+            if (!brain) return;
+            const spot = findClearFollowPoint(player.x, player.y, idx * 1.85, 84);
+            const route = findShipPath(b.x, b.y, spot.x, spot.y);
             brain.goalKind = 'patrol';
             brain.targetId = null;
             brain.targetRoomId = rid;
-            brain.path = [{ x: player.x + (Math.random() - 0.5) * 90, y: player.y + (Math.random() - 0.5) * 90 }];
+            brain.path = route.length > 0 ? route : [spot];
             brain.pathIndex = 0;
+            brain.stuckCount = 0;
             brain.nextThinkAt = now + 10000;
             b.currentTask = `Canh gác ${getRoomById(rid)?.shortName ?? rid}`;
-          }
+          });
           label = `${player.name} lệnh AI canh gác ${getRoomById(rid)?.shortName ?? rid}!`;
         } else if (msg.command === 'repair') {
           const broken = this.repairs.tasks.find((t) => !t.fixed);
@@ -4746,10 +4760,46 @@ export class P2PHostRoom {
         this.rescuePaths.clear();
       }
 
+      const o2Emergency = isOxygenEmergency(this.hazards);
+      const o2Critical = isOxygenCritical(this.hazards);
+      const activeBreachCount = this.hazards.hullBreaches?.length ?? 0;
+      const oxygenProtectedBots = new Set<string>();
+      if (o2Emergency) {
+        for (const [bid, brain] of this.botBrains) {
+          if (
+            brain.goalKind === 'weld_breach' ||
+            (brain.goalKind === 'mission' &&
+              (brain.targetRoomId === 'zen_oxygen' || brain.targetRoomId === 'hydroponics'))
+          ) {
+            oxygenProtectedBots.add(bid);
+          }
+        }
+      }
+      const livingHealthyBotsCount = Array.from(this.players.values()).filter(
+        (p) =>
+          p.isBot &&
+          !p.isDead &&
+          !p.isDowned &&
+          (p.shipId ?? 'k8') === 'k8' &&
+          this.roles.get(p.id) !== 'impostor'
+      ).length;
+      const o2ReserveNeed = o2Emergency
+        ? Math.min(livingHealthyBotsCount, (o2Critical ? 3 : 2) + Math.min(activeBreachCount, 1))
+        : 0;
+
       for (const target of downedPlayers) {
         const validCarriers = (target.carrierIds ?? []).filter((cid) => {
           const c = this.players.get(cid);
-          return Boolean(c && !c.isDead && !c.isDowned && (c.shipId ?? 'k8') === (target.shipId ?? 'k8'));
+          if (!c || c.isDead || c.isDowned || (c.shipId ?? 'k8') !== (target.shipId ?? 'k8')) {
+            return false;
+          }
+          if (o2Emergency && c.isBot) {
+            const hp = c.vitals?.hp ?? 100;
+            if (oxygenProtectedBots.has(cid) || (o2Critical && hp < 45)) {
+              return false;
+            }
+          }
+          return true;
         });
         if (validCarriers.length !== (target.carrierIds ?? []).length) {
           target.carrierIds = validCarriers;
@@ -4771,6 +4821,7 @@ export class P2PHostRoom {
               !p.isDowned &&
               (p.shipId ?? 'k8') === 'k8' &&
               !busyRescueBots.has(p.id) &&
+              !oxygenProtectedBots.has(p.id) &&
               this.roles.get(p.id) !== 'impostor'
           );
           const doctorBot = k8Bots
@@ -4791,7 +4842,9 @@ export class P2PHostRoom {
               busyRescueBots.add(c.id);
             }
           }
-          const needCount = REQUIRED_CARRIERS - validCarriers.length;
+          const maxCarriersNow = o2Emergency ? 1 : REQUIRED_CARRIERS;
+          const canSpareMoreRescuers = !o2Emergency || livingHealthyBotsCount - busyRescueBots.size > o2ReserveNeed;
+          const needCount = canSpareMoreRescuers ? Math.max(0, maxCarriersNow - validCarriers.length) : 0;
           if (needCount > 0) {
             // Prefer non-doctor bots closest to patient on K-8 so Doctor can stay free to treat at medbay
             const candidates = Array.from(this.players.values())
@@ -4802,6 +4855,8 @@ export class P2PHostRoom {
                   !p.isDowned &&
                   (p.shipId ?? 'k8') === 'k8' &&
                   !busyRescueBots.has(p.id) &&
+                  !oxygenProtectedBots.has(p.id) &&
+                  (!o2Emergency || (p.vitals?.hp ?? 100) >= 50) &&
                   !validCarriers.includes(p.id) &&
                   this.roles.get(p.id) !== 'impostor'
               )
@@ -4922,9 +4977,11 @@ export class P2PHostRoom {
             const cCount = target.carrierIds?.length ?? 1;
             moveSpeed = 195 * getCarrySpeedMultiplier(cCount);
             if (humanCarrier) {
-              // Cooperate with human carrier: follow cleanly right beside them!
-              goalX = humanCarrier.x + (bi === 0 ? 18 : -18);
-              goalY = humanCarrier.y;
+              // Cooperate with human carrier: pick a clear open spot beside them instead of aiming into a wall!
+              const prefAng = Math.atan2(bot.y - humanCarrier.y, bot.x - humanCarrier.x);
+              const coSpot = findClearFollowPoint(humanCarrier.x, humanCarrier.y, prefAng, 34);
+              goalX = coSpot.x;
+              goalY = coSpot.y;
             } else {
               // Solo AI carries slowly right away; duo AI carries fast in formation!
               const offsetX = cCount >= 2 ? (bi % 2 === 0 ? -14 : 14) : 0;
@@ -5102,10 +5159,9 @@ export class P2PHostRoom {
           (p.boardingRole === 'boarder' &&
             p.squadRole !== 'caretaker' &&
             ((!boardingRetreatingNow &&
-              !enemyOnK8Now &&
               (p.squadRole === 'assault' || p.squadRole === 'medic') &&
               getUnitHp5(p) >= 4) ||
-              (enemyOnK8Now && boardingRef?.isCounterRaid && getUnitHp5(p) >= 5) ||
+              (enemyOnK8Now && (p.squadRole === 'guard' || boardingRef?.isCounterRaid) && getUnitHp5(p) >= 4) ||
               (!boardingRetreatingNow &&
                 p.squadRole === 'guard' &&
                 !enemyOnK8Now &&

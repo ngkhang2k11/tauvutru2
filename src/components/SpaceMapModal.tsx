@@ -847,7 +847,7 @@ export function SpaceMapModal({
               e.preventDefault();
               setZoom((z) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number((z + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2)))));
             }}
-            className="h-full max-h-[54vh] w-full cursor-crosshair touch-none rounded-xl border border-sky-500/30 object-contain sm:max-h-[58vh]"
+            className="h-full max-h-[54dvh] w-full cursor-crosshair touch-none rounded-xl border border-sky-500/30 object-contain sm:max-h-[58dvh]"
           />
 
           {/* Corner Status + Online Players Chips */}

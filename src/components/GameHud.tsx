@@ -476,6 +476,24 @@ export const GameHud = memo(function GameHud({
   const damageCooldownSec = Math.max(0, Math.ceil(((socialState?.damageCooldowns?.[selfId] ?? 0) - nowMs) / 1000));
   const disguisedSecLeft = Math.max(0, Math.ceil(((selfPlayer?.disguisedUntil ?? 0) - nowMs) / 1000));
   const shiftGoals = selfPlayer?.shiftGoals ?? [];
+  const claimedShiftCount = shiftGoals.filter((g) => g.claimed).length;
+  const unfixedTaskCount =
+    repairRound?.status === 'active'
+      ? repairRound.tasks.reduce((acc, t) => acc + (t.fixed ? 0 : 1), 0)
+      : 0;
+  const enemyShipCrewCount = boardingActive
+    ? players.reduce((acc, p) => acc + (!p.isDead && p.shipId === 'enemy' ? 1 : 0), 0)
+    : 0;
+  const openQuickMenu = (next: 'shift' | 'ai' | 'checkup' | 'armory') => {
+    setMobileMenuOpen(false);
+    setPanel('none');
+    setQuickMenu((m) => (m === next ? 'none' : next));
+  };
+  const openPanel = (next: 'crew' | 'chat') => {
+    setMobileMenuOpen(false);
+    setQuickMenu('none');
+    setPanel((p) => (p === next ? 'none' : next));
+  };
   const isDoctorJob = effectiveJob === 'doctor' && !isImpostor;
   const dueCheckupPatients = isDoctorJob
     ? players.filter((p) => {
@@ -561,7 +579,7 @@ export const GameHud = memo(function GameHud({
               type="button"
               onClick={handleCopyInvite}
               aria-label="Sao chép đường dẫn mời bạn"
-              className="flex h-6 w-6 items-center justify-center rounded text-slate-300 hover:bg-slate-700/70 hover:text-white"
+              className="flex h-7 w-7 items-center justify-center rounded text-slate-300 hover:bg-slate-700/70 hover:text-white sm:h-6 sm:w-6"
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
             </button>
@@ -660,9 +678,9 @@ export const GameHud = memo(function GameHud({
                     <span className="font-mono-num text-emerald-300">O₂{Math.round(hazards.oxygenLevel)}%</span>
                   </>
                 )}
-                {repairRound?.status === 'active' && repairRound.tasks.some((t) => !t.fixed) && (
+                {unfixedTaskCount > 0 && (
                   <span className="font-mono-num rounded bg-amber-500/25 px-1 text-amber-200">
-                    🔧{repairRound.tasks.filter((t) => !t.fixed).length}
+                    🔧{unfixedTaskCount}
                   </span>
                 )}
                 {(hazards?.hullBreaches?.length ?? 0) > 0 && (
@@ -749,7 +767,7 @@ export const GameHud = memo(function GameHud({
                       title="Đang rút lui · AI đang khiêng đồng đội về Tàu K-8"
                       className="shrink-0 rounded border border-amber-300/75 bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-100 animate-pulse"
                     >
-                      ↩ Rút ({players.filter((p) => !p.isDead && p.shipId === 'enemy').length})
+                      ↩ Rút ({enemyShipCrewCount})
                     </span>
                   ) : (
                     onBoardingRetreat && (
@@ -1346,7 +1364,11 @@ export const GameHud = memo(function GameHud({
             <button
               type="button"
               data-testid="toggle-mobile-menu-btn"
-              onClick={() => setMobileMenuOpen((v) => !v)}
+              onClick={() => {
+                setPanel('none');
+                setQuickMenu('none');
+                setMobileMenuOpen((v) => !v);
+              }}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? 'Thu gọn menu tiện ích' : 'Mở thêm nút tiện ích'}
               className={`hud-surface relative flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-bold transition-colors sm:hidden ${
@@ -1360,7 +1382,7 @@ export const GameHud = memo(function GameHud({
               )}
             </button>
 
-            <div className={`${mobileMenuOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-1 sm:contents`}>
+            <div className="hidden sm:contents">
             {onOpenJobHall && (
               <button
                 type="button"
@@ -1444,7 +1466,7 @@ export const GameHud = memo(function GameHud({
             {shiftGoals.length > 0 && !selfIsDead && (
               <button
                 type="button"
-                onClick={() => setQuickMenu((m) => (m === 'shift' ? 'none' : 'shift'))}
+                onClick={() => openQuickMenu('shift')}
                 title="Nhật ký ca trực & thưởng chuỗi"
                 className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-teal-400 hover:text-white sm:h-10 ${
                   quickMenu === 'shift' ? 'border-teal-400 text-teal-200' : 'text-teal-200'
@@ -1452,7 +1474,7 @@ export const GameHud = memo(function GameHud({
               >
                 <ClipboardList className="h-4 w-4" />
                 <span className="font-mono-num text-[10px]">
-                  {shiftGoals.filter((g) => g.claimed).length}/{shiftGoals.length}
+                  {claimedShiftCount}/{shiftGoals.length}
                 </span>
               </button>
             )}
@@ -1460,7 +1482,7 @@ export const GameHud = memo(function GameHud({
             {onAiCommand && !selfIsDead && (
               <button
                 type="button"
-                onClick={() => setQuickMenu((m) => (m === 'ai' ? 'none' : 'ai'))}
+                onClick={() => openQuickMenu('ai')}
                 title="Ra lệnh nhanh cho đồng đội AI"
                 className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:border-violet-400 hover:text-white sm:h-10 ${
                   quickMenu === 'ai' ? 'border-violet-400 text-violet-200' : 'text-violet-200'
@@ -1546,7 +1568,7 @@ export const GameHud = memo(function GameHud({
 
             <button
               type="button"
-              onClick={() => setPanel((p) => (p === 'crew' ? 'none' : 'crew'))}
+              onClick={() => openPanel('crew')}
               aria-label={`Danh sách thành viên (${players.length}/${MAX_PLAYERS_PER_ROOM})`}
               aria-pressed={panel === 'crew'}
               className={`hud-surface flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors sm:h-10 sm:gap-1.5 sm:px-2.5 ${
@@ -1561,7 +1583,7 @@ export const GameHud = memo(function GameHud({
 
             <button
               type="button"
-              onClick={() => setPanel((p) => (p === 'chat' ? 'none' : 'chat'))}
+              onClick={() => openPanel('chat')}
               aria-label="Mở khung trò chuyện"
               aria-pressed={panel === 'chat'}
               className={`hud-surface flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors sm:h-10 sm:w-10 ${
@@ -1621,9 +1643,173 @@ export const GameHud = memo(function GameHud({
         </div>
       </div>
 
+      {/* Mobile labeled utility drawer (replaces cramped horizontal icon strip) */}
+      {mobileMenuOpen && !hudHidden && (
+        <div
+          role="dialog"
+          aria-label="Menu tiện ích"
+          className="pointer-events-auto hud-surface fixed top-[96px] right-2 z-40 max-h-[calc(100dvh-160px)] w-[min(300px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-slate-600/80 p-2.5 shadow-2xl sm:hidden"
+        >
+          <div className="mb-2 flex items-center justify-between border-b border-slate-700/70 px-1 pb-1.5">
+            <span className="font-display text-xs font-bold tracking-wide text-white">TIỆN ÍCH &amp; THU PHÓNG</span>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-label="Đóng menu"
+              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {onOpenJobHall && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenJobHall();
+                }}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-sky-200 active:scale-[0.98]"
+              >
+                {selfJobMeta ? <span className="text-sm leading-none">{selfJobMeta.icon}</span> : <Briefcase className="h-4 w-4 shrink-0" />}
+                <span className="truncate">{selfJobMeta ? selfJobMeta.shortName : 'Chọn nghề'}</span>
+              </button>
+            )}
+            {onOpenVoyage && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenVoyage();
+                }}
+                className={`relative flex min-h-[40px] items-center gap-2 rounded-lg border bg-slate-900/80 px-2.5 text-left text-xs font-semibold active:scale-[0.98] ${
+                  hasVoyageAlert ? 'border-amber-400/80 text-amber-200' : 'border-slate-700/70 text-cyan-200'
+                }`}
+              >
+                <Compass className="h-4 w-4 shrink-0" />
+                <span className="truncate">Hành trình</span>
+                {hasVoyageAlert && <span className="ml-auto h-2 w-2 rounded-full bg-amber-400 animate-pulse" />}
+              </button>
+            )}
+            {onLandPlanet && hazards?.voyage?.campaign?.planetStopAvailable && !selfIsDead && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onLandPlanet();
+                }}
+                className="col-span-2 flex min-h-[40px] items-center justify-center gap-2 rounded-lg border border-emerald-400/80 bg-emerald-950/85 px-2.5 text-xs font-extrabold text-emerald-200 animate-pulse"
+              >
+                <Compass className="h-4 w-4 shrink-0" />
+                <span>Hạ cánh hành tinh</span>
+              </button>
+            )}
+            {isDoctorJob && !selfIsDead && (
+              <button
+                type="button"
+                onClick={() => openQuickMenu('checkup')}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-emerald-400/50 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-emerald-200 active:scale-[0.98]"
+              >
+                <Stethoscope className="h-4 w-4 shrink-0" />
+                <span className="truncate">Lịch khám ({dueCheckupPatients.length})</span>
+              </button>
+            )}
+            {shiftGoals.length > 0 && !selfIsDead && (
+              <button
+                type="button"
+                onClick={() => openQuickMenu('shift')}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-teal-400/50 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-teal-200 active:scale-[0.98]"
+              >
+                <ClipboardList className="h-4 w-4 shrink-0" />
+                <span className="truncate">Ca trực ({claimedShiftCount}/{shiftGoals.length})</span>
+              </button>
+            )}
+            {onAiCommand && !selfIsDead && (
+              <button
+                type="button"
+                onClick={() => openQuickMenu('ai')}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-violet-400/50 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-violet-200 active:scale-[0.98]"
+              >
+                <Bot className="h-4 w-4 shrink-0" />
+                <span className="truncate">Lệnh AI</span>
+              </button>
+            )}
+            {onOpenCctv && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenCctv();
+                }}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-cyan-200 active:scale-[0.98]"
+              >
+                <Camera className="h-4 w-4 shrink-0" />
+                <span className="truncate">Camera CCTV</span>
+              </button>
+            )}
+            {onOpenUpgrades && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenUpgrades();
+                }}
+                className="flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-amber-200 active:scale-[0.98]"
+              >
+                <Sparkles className="h-4 w-4 shrink-0" />
+                <span className="truncate">Nâng cấp</span>
+              </button>
+            )}
+            {onOpenStory && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenStory();
+                }}
+                className="relative flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-left text-xs font-semibold text-sky-200 active:scale-[0.98]"
+              >
+                <BookOpen className="h-4 w-4 shrink-0" />
+                <span className="truncate">Cốt truyện</span>
+                {hasNewStoryLog && <span className="ml-auto h-2 w-2 rounded-full bg-amber-400" />}
+              </button>
+            )}
+            {onSetPerfMode && (
+              <button
+                type="button"
+                onClick={() => onSetPerfMode(perfMode === 'eco' ? 'normal' : 'eco')}
+                className={`flex min-h-[40px] items-center gap-2 rounded-lg border px-2.5 text-left text-xs font-bold active:scale-[0.98] ${
+                  perfMode === 'eco'
+                    ? 'border-emerald-400/80 bg-emerald-950/60 text-emerald-200'
+                    : 'border-slate-700/70 bg-slate-900/80 text-slate-300'
+                }`}
+              >
+                <span className="truncate">{perfMode === 'eco' ? '🍃 Tiết kiệm' : '⚡ Chuẩn'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onZoomOut}
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-xs font-semibold text-slate-200 active:scale-[0.98]"
+            >
+              <ZoomOut className="h-4 w-4" />
+              <span>Thu nhỏ</span>
+            </button>
+            <button
+              type="button"
+              onClick={onZoomIn}
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-slate-900/80 px-2.5 text-xs font-semibold text-slate-200 active:scale-[0.98]"
+            >
+              <ZoomIn className="h-4 w-4" />
+              <span>Phóng to</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Quick Popovers: Shift Log, AI Commands, Doctor Checkup List & Armory Rack */}
       {quickMenu !== 'none' && !selfIsDead && (
-        <div className="pointer-events-auto hud-surface fixed top-[104px] right-2 z-30 max-h-[calc(100dvh-160px)] w-[min(295px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-slate-600/80 p-3 shadow-2xl sm:top-[64px] sm:right-4">
+        <div className="pointer-events-auto hud-surface fixed top-[96px] right-2 z-40 max-h-[calc(100dvh-160px)] w-[min(295px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-slate-600/80 p-3 shadow-2xl sm:top-[64px] sm:right-4">
           <div className="mb-2 flex items-center justify-between border-b border-slate-700/70 pb-1.5">
             <span className="font-display text-xs font-bold tracking-wide text-white">
               {quickMenu === 'shift'
@@ -1727,7 +1913,7 @@ export const GameHud = memo(function GameHud({
               )}
             </div>
           ) : (
-            <div className="max-h-[65vh] space-y-2.5 overflow-y-auto pr-0.5">
+            <div className="max-h-[65dvh] space-y-2.5 overflow-y-auto pr-0.5">
               <div className="space-y-1.5">
                 {ARMORY_WEAPON_RACK.map((w) => {
                   const owned = inventory.some((it) => it.type === w.type && it.durability > 0);
@@ -1835,7 +2021,9 @@ export const GameHud = memo(function GameHud({
       {/* Optional Slide-Over Crew / Chat Drawer */}
       {panel !== 'none' && (
         <div
-          className="pointer-events-auto hud-surface fixed top-[104px] right-2 z-30 flex max-h-[calc(100dvh-160px)] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl sm:top-[246px] sm:right-4 sm:max-h-[60vh]"
+          className={`pointer-events-auto hud-surface fixed top-[96px] right-2 z-40 flex max-h-[calc(100dvh-160px)] w-[min(300px,calc(100vw-16px))] flex-col overflow-hidden rounded-xl sm:right-4 sm:max-h-[62dvh] ${
+            selfShipId === 'enemy' ? 'sm:top-[64px]' : 'sm:top-[246px]'
+          }`}
           role="region"
           aria-label={panel === 'crew' ? 'Thành viên trong tàu' : 'Trò chuyện'}
         >
@@ -2141,7 +2329,7 @@ export const GameHud = memo(function GameHud({
         )}
 
         {/* Interactive Repair [E], Mission [F], Spray [G], Report [R], and Impostor [Q/C/X] prompts */}
-        <div className="flex max-h-[34vh] flex-1 flex-wrap items-center justify-center gap-1.5 overflow-y-auto pb-[56px] sm:max-h-none sm:gap-2 sm:overflow-visible sm:pb-0">
+        <div className="flex max-h-[34dvh] flex-1 flex-wrap items-center justify-center gap-1.5 overflow-y-auto pl-[108px] pr-1 pb-[48px] sm:max-h-none sm:gap-2 sm:overflow-visible sm:px-0 sm:pb-0">
           {selfIsDead && (
             <div className="hud-surface flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-950/80 px-3.5 py-2 text-xs font-semibold text-sky-100">
               <Skull className="h-4 w-4 text-sky-300" />

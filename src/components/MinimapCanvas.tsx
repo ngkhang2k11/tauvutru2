@@ -46,7 +46,9 @@ export const MinimapCanvas = memo(function MinimapCanvas({
   onNavigateToRoom,
 }: MinimapCanvasProps) {
   const ref = useRef<HTMLCanvasElement | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
 
   const summary = useMemo(() => {
     const jobMeta = getJobMeta(selfJob);
@@ -438,11 +440,11 @@ export const MinimapCanvas = memo(function MinimapCanvas({
               className="block h-[84px] w-[128px] cursor-pointer sm:h-[118px] sm:w-[180px]"
             />
           </div>
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5 px-0.5 text-[9px] font-semibold leading-tight text-slate-300">
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5 px-0.5 text-[10px] font-semibold leading-tight text-slate-300 sm:text-[9px]">
             <button
               type="button"
               onClick={() => onNavigateToRoom?.(summary.workplaceRoomId)}
-              className="flex items-center gap-0.5 rounded px-0.5 hover:bg-teal-500/20 hover:text-teal-200"
+              className="flex items-center gap-0.5 rounded px-1 py-1 hover:bg-teal-500/20 hover:text-teal-200 sm:px-0.5 sm:py-0.5"
               title={`Dẫn đường tới nơi làm việc: ${summary.workplaceName}`}
             >
               <span className="inline-block h-1.5 w-1.5 rotate-45 bg-teal-300" />
@@ -455,7 +457,7 @@ export const MinimapCanvas = memo(function MinimapCanvas({
                 if (first && onNavigateToRoom) onNavigateToRoom(first);
                 else onOpenFullMap();
               }}
-              className="flex items-center gap-0.5 rounded px-0.5 hover:bg-sky-500/20 hover:text-sky-200"
+              className="flex items-center gap-0.5 rounded px-1 py-1 hover:bg-sky-500/20 hover:text-sky-200 sm:px-0.5 sm:py-0.5"
               title="Dẫn đường tới việc cần làm / nhu cầu khẩn"
             >
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-sky-400" />
@@ -468,7 +470,7 @@ export const MinimapCanvas = memo(function MinimapCanvas({
                 if (first && onNavigateToRoom) onNavigateToRoom(first);
                 else onOpenFullMap();
               }}
-              className="flex items-center gap-0.5 rounded px-0.5 hover:bg-amber-500/20 hover:text-amber-200"
+              className="flex items-center gap-0.5 rounded px-1 py-1 hover:bg-amber-500/20 hover:text-amber-200 sm:px-0.5 sm:py-0.5"
               title="Dẫn đường tới lỗi tàu / vết nứt gần nhất"
             >
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />

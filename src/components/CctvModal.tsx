@@ -193,10 +193,10 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
       onClick={onClose}
     >
       <div
-        className="hud-surface w-full max-w-4xl rounded-2xl p-4 sm:p-5"
+        className="hud-surface flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-3 flex items-center justify-between gap-3">
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             {offlineReason ? (
               <VideoOff className="h-5 w-5 text-rose-400" />
@@ -220,6 +220,7 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
           </button>
         </div>
 
+        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {CCTV_ROOMS.map((roomId, idx) => {
             const room = getRoomById(roomId);
@@ -252,6 +253,7 @@ export function CctvModal({ open, onClose, players, hazards, nowMs }: CctvModalP
               </div>
             );
           })}
+        </div>
         </div>
       </div>
     </div>
