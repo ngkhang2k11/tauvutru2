@@ -269,6 +269,7 @@ import {
   type EjectionResult,
   type EmergencySabotageState,
   type EmoteId,
+  type EnemyCrewUnit,
   type GameMode,
   type ItemType,
   type MapPingKind,
@@ -448,6 +449,95 @@ function broadcastGalaxyStates(now: number): void {
     if (getRoomCounts(room).humans === 0) continue;
     sendGalaxyStateToRoom(room, now);
   }
+}
+
+function flipShipSide(side: 'k8' | 'enemy' | undefined): 'k8' | 'enemy' {
+  return (side ?? 'k8') === 'enemy' ? 'k8' : 'enemy';
+}
+
+function getLinkedBattlePeer(room: RoomRecord): RoomRecord | null {
+  if (!room.linkedBattleRoomCode) return null;
+  const peer = rooms.get(room.linkedBattleRoomCode);
+  if (
+    !peer ||
+    peer.code === room.code ||
+    peer.linkedBattleRoomCode !== room.code ||
+    !peer.hazards.boarding?.active ||
+    !peer.hazards.boarding.enemyShip ||
+    getRoomCounts(peer).humans === 0
+  ) {
+    return null;
+  }
+  return peer;
+}
+
+function mirrorCrewFromRoom(sourceRoom: RoomRecord, existingCrew?: EnemyCrewUnit[]): EnemyCrewUnit[] {
+  const existingById = new Map<string, EnemyCrewUnit>();
+  for (const u of existingCrew ?? []) existingById.set(u.id, u);
+  const sourceStates = Array.from(sourceRoom.players.values())
+    .map((e) => e.state)
+    .filter((p) => !p.isDead)
+    .sort((a, b) => Number(a.isBot) - Number(b.isBot));
+  const captainId = sourceStates.find((p) => !p.isBot)?.id ?? sourceStates[0]?.id ?? null;
+
+  return sourceStates.map((p): EnemyCrewUnit => {
+    const prev = existingById.get(p.id);
+    const hp5 = getUnitHp5(p);
+    const role: EnemyCrewUnit['role'] =
+      p.squadRole === 'medic'
+        ? 'medic'
+        : p.boardingRole === 'stay_behind'
+          ? 'engineer'
+          : p.shipId === 'enemy'
+            ? 'counter_boarder'
+            : 'defender';
+    return {
+      id: p.id,
+      name: p.name,
+      colorId: p.colorId,
+      role,
+      shipId: flipShipSide(p.shipId),
+      x: p.x,
+      y: p.y,
+      vx: p.vx,
+      vy: p.vy,
+      facing: p.facing,
+      roomId: p.roomId,
+      isMoving: p.isMoving,
+      hp5,
+      maxHp5: p.maxHp5 ?? MAX_BOARDING_HP,
+      isDowned: Boolean(p.isDowned),
+      carrierIds: [...(p.carrierIds ?? [])],
+      carryingTargetId: prev?.carryingTargetId ?? null,
+      targetRoomId: p.roomId ?? undefined,
+      fireCd: 0,
+      treatProgress: 0,
+      repathAt: 0,
+      capturedByPlayerId: prev?.capturedByPlayerId ?? null,
+      inBrig: prev?.inBrig ?? false,
+      isCommander: p.id === captainId,
+    };
+  });
+}
+
+function syncMirrorFromPeerToRoom(targetRoom: RoomRecord, peerRoom: RoomRecord): void {
+  const targetBoarding = targetRoom.hazards.boarding;
+  const peerBoarding = peerRoom.hazards.boarding;
+  if (!targetBoarding?.active || !targetBoarding.enemyShip || !peerBoarding?.active) return;
+
+  targetBoarding.enemyShip.crew = mirrorCrewFromRoom(peerRoom, targetBoarding.enemyShip.crew);
+
+  // Mirror peer's live ally projectiles as visual-only enemy projectiles (zero double damage)
+  const ownProjectiles = (targetBoarding.projectiles ?? []).filter((pr) => !pr.id.startsWith('mirror_'));
+  const peerMirrored = (peerBoarding.projectiles ?? [])
+    .filter((pr) => pr.team === 'ally' && !pr.id.startsWith('mirror_'))
+    .map((pr) => ({
+      ...pr,
+      id: `mirror_${pr.id}`,
+      shipId: flipShipSide(pr.shipId),
+      team: 'enemy' as const,
+    }));
+  targetBoarding.projectiles = [...ownProjectiles, ...peerMirrored];
 }
 
 function createRoomRecord(
@@ -3540,6 +3630,23 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           timestamp: now,
         },
       });
+      const airlockPeer = getLinkedBattlePeer(room);
+      if (airlockPeer && airlockPeer.hazards.boarding?.active) {
+        airlockPeer.hazards.boarding.airlockOpen = boarding.airlockOpen;
+        airlockPeer.hazards = { ...airlockPeer.hazards, boarding: { ...airlockPeer.hazards.boarding } };
+        broadcast(airlockPeer, {
+          type: 'hazard_state',
+          hazards: airlockPeer.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'airlock_toggled',
+            message: boarding.airlockOpen
+              ? `🚪 ${room.galaxyShipName} đã MỞ cửa cầu đổ bộ!`
+              : `🔒 ${room.galaxyShipName} đã ĐÓNG cửa cầu đổ bộ.`,
+            timestamp: now,
+          },
+        });
+      }
       break;
     }
 
@@ -4360,27 +4467,18 @@ function handleClientMessage(client: ClientRecord, data: string): void {
           true
         );
 
-        // Mirror real player names & suit colors onto each side's opposing crew units
-        const mirrorCrewIdentities = (dockedEnemy: typeof attackerDocked.boarding.enemyShip, sourcePlayers: PlayerState[]) => {
-          if (!dockedEnemy) return;
-          const ordered = [...sourcePlayers].sort((a, b) => Number(a.isBot) - Number(b.isBot));
-          dockedEnemy.crew.forEach((unit, idx) => {
-            const src = ordered[idx];
-            if (!src) return;
-            unit.name = src.name;
-            unit.colorId = src.colorId;
-            if (!src.isBot && idx === 0) {
-              unit.isCommander = true;
-            }
-          });
-        };
-        mirrorCrewIdentities(attackerDocked.boarding.enemyShip, targetStates);
-        mirrorCrewIdentities(defenderDocked.boarding.enemyShip, playerStates);
+        // Link both player ships so crews, AI bots, damage, bullets, and airlock stay 100% synchronized!
+        attackerDocked.boarding.airlockOpen = true;
+        defenderDocked.boarding.airlockOpen = true;
+        attackerDocked.boarding.phase = 'engaged';
+        defenderDocked.boarding.phase = 'engaged';
 
         room.linkedBattleRoomCode = targetRoom.code;
         targetRoom.linkedBattleRoomCode = room.code;
         room.hazards = { ...room.hazards, boarding: { ...attackerDocked.boarding } };
         targetRoom.hazards = { ...targetRoom.hazards, boarding: { ...defenderDocked.boarding } };
+        syncMirrorFromPeerToRoom(room, targetRoom);
+        syncMirrorFromPeerToRoom(targetRoom, room);
 
         for (const p of playerStates) {
           broadcast(room, {
@@ -5550,11 +5648,119 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
   }
 
   if (room.hazards.boarding?.active && !room.meeting?.active && !room.matchEnd) {
+    const peerRoom = getLinkedBattlePeer(room);
+    const isLinkedPvp = Boolean(peerRoom);
+    if (peerRoom) {
+      syncMirrorFromPeerToRoom(room, peerRoom);
+    }
+    const prevEnemyHpById = new Map<string, number>();
+    if (isLinkedPvp && room.hazards.boarding.enemyShip) {
+      for (const u of room.hazards.boarding.enemyShip.crew) {
+        prevEnemyHpById.set(u.id, u.hp5);
+      }
+    }
+    const prevAirlockOpen = Boolean(room.hazards.boarding.airlockOpen);
+    const prevEnemySurrendered = Boolean(room.hazards.boarding.enemyShip?.surrendered);
+
     const prevShipIds = new Map<string, 'k8' | 'enemy'>();
     for (const e of room.players.values()) {
       prevShipIds.set(e.state.id, e.state.shipId ?? 'k8');
     }
-    const bTick = tickBoardingSimulation(room.hazards, stateMap, now, dtSec, () => crypto.randomUUID(), busyRescueBots);
+    const bTick = tickBoardingSimulation(room.hazards, stateMap, now, dtSec, () => crypto.randomUUID(), busyRescueBots, isLinkedPvp);
+
+    if (isLinkedPvp && peerRoom && room.hazards.boarding.enemyShip && peerRoom.hazards.boarding?.active) {
+      // Forward projectile/mine damage applied to mirrored units directly to the real player/bot in peerRoom
+      for (const u of room.hazards.boarding.enemyShip.crew) {
+        const prevHp = prevEnemyHpById.get(u.id);
+        if (typeof prevHp !== 'number') continue;
+        const dmg = prevHp - u.hp5;
+        if (dmg <= 0) continue;
+        const peerEntry = peerRoom.players.get(u.id);
+        if (!peerEntry || peerEntry.state.isDead || peerEntry.state.isDowned) continue;
+        const nextHp5 = Math.max(0, getUnitHp5(peerEntry.state) - dmg);
+        syncVitalsFromHp5(peerEntry.state, nextHp5);
+        if (nextHp5 <= 0) {
+          peerEntry.state.isDowned = true;
+          peerEntry.state.downedAt = now;
+          peerEntry.state.carrierIds = [];
+          peerEntry.state.treatmentProgress = 0;
+          peerEntry.state.vx = 0;
+          peerEntry.state.vy = 0;
+          peerEntry.state.isMoving = false;
+        }
+        broadcast(peerRoom, {
+          type: 'player_rescue_state',
+          playerId: peerEntry.state.id,
+          hp5: peerEntry.state.hp5,
+          maxHp5: peerEntry.state.maxHp5,
+          isDowned: peerEntry.state.isDowned,
+          downedAt: peerEntry.state.downedAt,
+          carrierIds: peerEntry.state.carrierIds,
+        });
+        if (peerEntry.state.vitals) {
+          broadcast(peerRoom, {
+            type: 'player_vitals',
+            playerId: peerEntry.state.id,
+            vitals: peerEntry.state.vitals,
+          });
+        }
+      }
+
+      // Forward airlock changes between linked ships
+      if (room.hazards.boarding.airlockOpen !== prevAirlockOpen) {
+        peerRoom.hazards.boarding.airlockOpen = room.hazards.boarding.airlockOpen;
+        peerRoom.hazards = { ...peerRoom.hazards, boarding: { ...peerRoom.hazards.boarding } };
+        broadcast(peerRoom, { type: 'hazard_state', hazards: peerRoom.hazards });
+      }
+
+      // Keep both mirrors fresh with authoritative crew & live projectiles
+      syncMirrorFromPeerToRoom(room, peerRoom);
+      syncMirrorFromPeerToRoom(peerRoom, room);
+
+      // If this side forced the other player's ship to surrender, end peer's boarding encounter cleanly too
+      const peerBoarding = peerRoom.hazards.boarding;
+      if (!prevEnemySurrendered && room.hazards.boarding.enemyShip.surrendered && peerBoarding) {
+        const defeatSummary = `Tàu của bạn đã thất thủ trước ${room.galaxyShipName}! Toàn đội đã rút về khoang an toàn.`;
+        peerBoarding.active = false;
+        peerBoarding.airlockOpen = false;
+        peerBoarding.phase = 'retreated';
+        peerBoarding.lastSummary = defeatSummary;
+        for (const pe of peerRoom.players.values()) {
+          pe.state.carryingEnemyId = null;
+          if (pe.state.shipId === 'enemy') {
+            pe.state.shipId = 'k8';
+            pe.state.x = SHIP_AIRLOCK.portalX;
+            pe.state.y = SHIP_AIRLOCK.portalY;
+            pe.state.vx = 0;
+            pe.state.vy = 0;
+            pe.state.isMoving = false;
+            pe.state.roomId = getRoomAtPoint(pe.state.x, pe.state.y);
+          }
+          broadcast(peerRoom, {
+            type: 'player_rescue_state',
+            playerId: pe.state.id,
+            shipId: pe.state.shipId,
+            carryingEnemyId: null,
+            x: pe.state.x,
+            y: pe.state.y,
+            roomId: pe.state.roomId,
+          });
+        }
+        peerRoom.linkedBattleRoomCode = null;
+        room.linkedBattleRoomCode = null;
+        peerRoom.hazards = { ...peerRoom.hazards, boarding: { ...peerBoarding } };
+        broadcast(peerRoom, {
+          type: 'hazard_state',
+          hazards: peerRoom.hazards,
+          event: {
+            id: crypto.randomUUID(),
+            kind: 'boarding_retreated',
+            message: defeatSummary,
+            timestamp: now,
+          },
+        });
+      }
+    }
     for (const mp of bTick.movedPlayers) {
       batchedMoves.push({
         playerId: mp.id,

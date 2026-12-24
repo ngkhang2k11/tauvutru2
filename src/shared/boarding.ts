@@ -936,7 +936,8 @@ export function tickBoardingSimulation(
   now: number,
   dtSec: number,
   idGen: () => string,
-  busyRescueBotIds?: Set<string>
+  busyRescueBotIds?: Set<string>,
+  isLinkedPvp?: boolean
 ): BoardingTickEvents {
   const result: BoardingTickEvents = {
     movedPlayers: [],
@@ -973,7 +974,7 @@ export function tickBoardingSimulation(
   const allyFocusTargetIds = new Set<string>();
   if (!boarding.deployables) boarding.deployables = [];
 
-  for (let ei = 0; ei < enemyShip.crew.length; ei++) {
+  if (!isLinkedPvp) for (let ei = 0; ei < enemyShip.crew.length; ei++) {
     const en = enemyShip.crew[ei];
     if (en.isDowned) {
       en.vx = 0;
@@ -2385,6 +2386,7 @@ export function tickBoardingSimulation(
   // 3. Advance & collide projectiles on BOTH ships (cover-blocked, door/turret destructible, armor-piercing!)
   for (let i = boarding.projectiles.length - 1; i >= 0; i--) {
     const pr = boarding.projectiles[i];
+    if (isLinkedPvp && pr.id.startsWith('mirror_')) continue;
     const moveDx = pr.vx * dtSec;
     const moveDy = pr.vy * dtSec;
     const moveDist = Math.hypot(moveDx, moveDy);
