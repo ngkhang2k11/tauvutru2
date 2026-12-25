@@ -3090,9 +3090,46 @@ export class ShipRenderer {
     minY: number,
     maxY: number
   ): void {
-    const breaches = hazards?.hullBreaches;
-    if (!breaches || breaches.length === 0) return;
+    const breaches = hazards?.hullBreaches ?? [];
+    const fires = hazards?.fires ?? [];
+    if (breaches.length === 0 && fires.length === 0) return;
     ctx.save();
+    for (const f of fires) {
+      if (f.x + 110 < minX || f.x - 110 > maxX || f.y + 110 < minY || f.y - 110 > maxY) continue;
+      const flicker = 0.85 + Math.sin(time * 14 + f.x * 0.08) * 0.15;
+      const baseR = (26 + f.intensity * 10) * flicker;
+      const grad = ctx.createRadialGradient(f.x, f.y, 4, f.x, f.y, baseR * 1.9);
+      grad.addColorStop(0, 'rgba(254, 240, 138, 0.92)');
+      grad.addColorStop(0.45, 'rgba(249, 115, 22, 0.72)');
+      grad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, baseR * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Flickering flame tongues
+      for (let k = -1; k <= 1; k++) {
+        const fx = f.x + k * 14;
+        const fh = (22 + f.intensity * 8 + (k === 0 ? 10 : 0)) * (0.88 + Math.sin(time * 17 + k * 2.1) * 0.18);
+        ctx.fillStyle = k === 0 ? '#fef08a' : '#fb923c';
+        ctx.beginPath();
+        ctx.moveTo(fx - 10, f.y + 8);
+        ctx.quadraticCurveTo(fx - 6, f.y - fh * 0.5, fx + Math.sin(time * 11 + k) * 4, f.y - fh);
+        ctx.quadraticCurveTo(fx + 6, f.y - fh * 0.5, fx + 10, f.y + 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.font = '700 11px "Be Vietnam Pro", sans-serif';
+      const fTxt = `🔥 Cháy cấp ${f.intensity}`;
+      const ftw = this.measureTextCached(ctx, fTxt) + 12;
+      ctx.fillStyle = 'rgba(154, 52, 18, 0.92)';
+      this.roundRect(ctx, f.x - ftw / 2, f.y - 54, ftw, 18, 5);
+      ctx.fill();
+      ctx.fillStyle = '#ffedd5';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fTxt, f.x, f.y - 45);
+    }
     for (const b of breaches) {
       if (b.x + 80 < minX || b.x - 80 > maxX || b.y + 80 < minY || b.y - 80 > maxY) continue;
       const pulse = (Math.sin(time * 7 + b.x * 0.1) + 1) * 0.5;
@@ -4079,6 +4116,66 @@ export class ShipRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#e0e7ff';
       ctx.fillText('💤', 0, zzzY);
+    }
+
+    // Cosmetic suit skin trim ring
+    if (!p.isDead && p.suitSkinId && p.suitSkinId !== 'standard') {
+      const skinColor =
+        p.suitSkinId === 'gold'
+          ? 'rgba(251, 191, 36, 0.72)'
+          : p.suitSkinId === 'neon'
+          ? 'rgba(34, 211, 238, 0.78)'
+          : 'rgba(232, 121, 249, 0.78)';
+      ctx.strokeStyle = skinColor;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 26, 12, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Cosmetic footstep trail sparkles while moving
+    if (!p.isDead && p.isMoving && p.trailId && p.trailId !== 'none') {
+      const trailColors =
+        p.trailId === 'spark'
+          ? ['#fef08a', '#facc15', '#fb923c']
+          : p.trailId === 'frost'
+          ? ['#e0f2fe', '#7dd3fc', '#38bdf8']
+          : ['#c084fc', '#38bdf8', '#34d399'];
+      for (let i = 0; i < 3; i++) {
+        const backX = -Math.cos(p.facing) * (18 + i * 11) + Math.sin(time * 12 + i * 2) * 5;
+        const backY = -Math.sin(p.facing) * (14 + i * 9) + 14;
+        ctx.fillStyle = trailColors[i % trailColors.length];
+        ctx.globalAlpha = 0.75 - i * 0.2;
+        ctx.beginPath();
+        ctx.arc(backX, backY, 4.5 - i * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // Cosmetic floating mini pet
+    if (!p.isDead && p.petId && p.petId !== 'none') {
+      const petEmoji =
+        p.petId === 'drone_orb'
+          ? '🛸'
+          : p.petId === 'star_cat'
+          ? '🐱'
+          : p.petId === 'nebula_jelly'
+          ? '🪼'
+          : '🚀';
+      const px = (Math.cos(p.facing) >= 0 ? -1 : 1) * 32;
+      const py = -18 + Math.sin(time * 3.8 + p.x * 0.05) * 6;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.65)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(px, py, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(petEmoji, px, py + 1);
     }
 
     ctx.restore();

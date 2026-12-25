@@ -458,6 +458,60 @@ export function isOxygenBreachOverride(
   );
 }
 
+export const ASTEROID_EMERGENCY_MS = 22_000;
+export const SHIELD_LOW_HITS = 2;
+
+export function isShieldBelowFull(
+  hazards: Pick<ShipHazardState, 'shieldHitsLeft' | 'maxShieldLayers' | 'hitsPerLayer'> | null | undefined
+): boolean {
+  if (!hazards) return false;
+  return hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer;
+}
+
+/**
+ * True when incoming asteroids pose an imminent collision threat (arriving soon,
+ * swarming with weak shields, or flying while shields are depleted).
+ */
+export function isAsteroidEmergency(
+  hazards:
+    | Pick<ShipHazardState, 'asteroids' | 'shieldHitsLeft' | 'maxShieldLayers' | 'hitsPerLayer'>
+    | null
+    | undefined,
+  now = Date.now()
+): boolean {
+  if (!hazards || !hazards.asteroids || hazards.asteroids.length === 0) return false;
+  const soonest = Math.min(...hazards.asteroids.map((a) => a.impactAt));
+  if (soonest - now <= ASTEROID_EMERGENCY_MS) return true;
+  if (hazards.shieldHitsLeft <= SHIELD_LOW_HITS) return true;
+  return hazards.asteroids.length >= 2 && hazards.shieldHitsLeft < hazards.maxShieldLayers * hazards.hitsPerLayer;
+}
+
+/**
+ * Allows any crew bot to step into shields, turret, helm (or upstream ore_refinery / armory /
+ * asteroid_collector) when asteroids threaten Tàu K-8 or shields are critically low.
+ */
+export function canEmergencyOverrideDefense(
+  player: Pick<PlayerState, 'isBot'> | null | undefined,
+  hazards:
+    | Pick<ShipHazardState, 'asteroids' | 'shieldHitsLeft' | 'maxShieldLayers' | 'hitsPerLayer'>
+    | null
+    | undefined,
+  roomId: RoomId | null | undefined,
+  now = Date.now()
+): boolean {
+  if (!player?.isBot || !hazards || !roomId) return false;
+  const defenseEmergency = isAsteroidEmergency(hazards, now) || hazards.shieldHitsLeft <= SHIELD_LOW_HITS;
+  if (!defenseEmergency) return false;
+  return (
+    roomId === 'shields' ||
+    roomId === 'turret' ||
+    roomId === 'helm' ||
+    roomId === 'armory' ||
+    roomId === 'ore_refinery' ||
+    roomId === 'asteroid_collector'
+  );
+}
+
 export function isWartimeCaretaker(
   player: Pick<PlayerState, 'isBot' | 'boardingRole' | 'squadRole'> | null | undefined,
   hazards: Pick<ShipHazardState, 'boarding'> | null | undefined
@@ -831,6 +885,68 @@ function pickBestGoal(
           }
           return;
         }
+      }
+    }
+  }
+
+  // 0.6 INCOMING ASTEROID & SHIELD DEFENSE: Charge shields, fire turrets, and dodge at helm — even overriding job locks!
+  const asteroidEmergency = isAsteroidEmergency(hazards, now);
+  const maxShieldHitsEarly = hazards.maxShieldLayers * hazards.hitsPerLayer;
+  const shieldsLowEarly = hazards.shieldHitsLeft <= SHIELD_LOW_HITS;
+  if (asteroidEmergency || (shieldsLowEarly && hazards.asteroids.length > 0)) {
+    const shieldWorkers = claimedRoomCounts.get('shields') ?? 0;
+    const turretWorkers = claimedRoomCounts.get('turret') ?? 0;
+    const helmWorkers = claimedRoomCounts.get('helm') ?? 0;
+    const armoryWorkers = claimedRoomCounts.get('armory') ?? 0;
+    const refineryWorkers = claimedRoomCounts.get('ore_refinery') ?? 0;
+    const tryDefenseRoom = (roomId: RoomId): boolean => {
+      if (social?.closedRooms.has(roomId)) return false;
+      const m = getMissionByRoom(roomId);
+      if (!m) return false;
+      if (!checkMissionResourceCost(hazards, m.type, now).ok) return false;
+      return setBotGoal(bot, self.x, self.y, 'mission', m.id, m.roomId, m.x, m.y);
+    };
+
+    const sayDefense = (text: string) => {
+      if (canBotChat() && rng() < 0.42) {
+        markBotChat();
+        actions.push({ type: 'chat', botId: bot.id, text });
+      }
+    };
+
+    // Priority A: If shields are missing hits, assign up to 2 bots to recharge shields (or refine crystals first!)
+    if (hazards.shieldHitsLeft < maxShieldHitsEarly && shieldWorkers < (shieldsLowEarly ? 2 : 1)) {
+      if (resources.crystals >= 1 && tryDefenseRoom('shields')) {
+        sayDefense(`Khiên chỉ còn ${hazards.shieldHitsLeft}/${maxShieldHitsEarly}! Mình chạy vào nạp khiên ngay!`);
+        return;
+      }
+      if (resources.crystals < 1 && refineryWorkers < 1 && resources.rawOre >= 1 && tryDefenseRoom('ore_refinery')) {
+        sayDefense('Hết Tinh thể nạp khiên rồi! Mình đi luyện quặng tạo Tinh thể!');
+        return;
+      }
+      if (resources.crystals < 1 && resources.rawOre < 1 && (claimedRoomCounts.get('asteroid_collector') ?? 0) < 1 && tryDefenseRoom('asteroid_collector')) {
+        return;
+      }
+    }
+
+    // Priority B: Shoot down incoming asteroids from turret (or restock ammo at armory!)
+    if (hazards.asteroids.length > 0) {
+      if (hazards.ammoCount > 0 && turretWorkers < (hazards.asteroids.length >= 2 ? 2 : 1)) {
+        if (tryDefenseRoom('turret')) {
+          sayDefense(`Có ${hazards.asteroids.length} thiên thạch đang lao tới! Mình lên ụ pháo bắn hạ!`);
+          return;
+        }
+      } else if (hazards.ammoCount <= 0 && armoryWorkers < 1) {
+        if (tryDefenseRoom('armory')) {
+          sayDefense('Hết đạn pháo rồi! Mình vào Phòng Vũ khí nạp đạn ngay!');
+          return;
+        }
+      }
+
+      // Priority C: Always keep a pilot dodging asteroids at the helm — even when shields are FULL!
+      if (helmWorkers < 1 && tryDefenseRoom('helm')) {
+        sayDefense('Mình vào Buồng lái né thiên thạch bảo vệ vỏ tàu!');
+        return;
       }
     }
   }
@@ -1216,17 +1332,29 @@ function pickBestGoal(
     if (tryGoalRoom(o2Room, false)) return;
   }
 
-  // 4. Incoming asteroid defense (defense-specialty bots prioritize turret/shields/helm)
-  if (hazards.asteroids.length > 0 && (bot.specialty === 'defense' || rng() < 0.55)) {
-    const maxHits = hazards.maxShieldLayers * hazards.hitsPerLayer;
-    if (hazards.shieldHitsLeft <= 2) {
-      if (tryMissionOrUpstream('shields', false)) return;
+  // 4. Proactive shield & turret/helm defense (even before an asteroid enters emergency range!)
+  const maxShieldHits = hazards.maxShieldLayers * hazards.hitsPerLayer;
+  if (hazards.shieldHitsLeft < maxShieldHits && (bot.specialty === 'defense' || (claimedRoomCounts.get('shields') ?? 0) === 0 || hazards.shieldHitsLeft <= SHIELD_LOW_HITS)) {
+    if (resources.crystals >= 1) {
+      if (tryGoalRoom('shields', false)) return;
+    } else if (tryGoalRoom('ore_refinery', false) || tryGoalRoom('asteroid_collector', false)) {
+      return;
     }
-    if (hazards.ammoCount > 0 && rng() < 0.65) {
+  }
+  if (hazards.asteroids.length > 0 && (bot.specialty === 'defense' || rng() < 0.72)) {
+    if (hazards.ammoCount > 0 && (claimedRoomCounts.get('turret') ?? 0) < 1) {
       if (tryGoalRoom('turret', false)) return;
-    } else if (hazards.shieldHitsLeft < maxHits) {
+    }
+    if ((claimedRoomCounts.get('helm') ?? 0) < 1) {
       if (tryGoalRoom('helm', false)) return;
     }
+    if (hazards.shieldHitsLeft < maxShieldHits) {
+      if (tryMissionOrUpstream('shields', false)) return;
+    }
+  }
+  // Keep turret ammo stocked proactively so bots can always shoot asteroids
+  if (hazards.ammoCount < 6 && (bot.specialty === 'defense' || rng() < 0.5)) {
+    if (tryGoalRoom('armory', false) || tryGoalRoom('ore_refinery', false)) return;
   }
 
   // 5. Fallback repair assignment (in case an outbreak paused it earlier)
@@ -1679,7 +1807,12 @@ export function tickCrewBots(
           }
         } else if (finishedKind === 'mission' && finishedTarget && myRole === 'crew') {
           const mis = getMissionById(finishedTarget);
-          if (mis && (canJobDoMission(self.job, mis.roomId).ok || canEmergencyOverrideOxygen(self, hazards, mis.roomId))) {
+          if (
+            mis &&
+            (canJobDoMission(self.job, mis.roomId).ok ||
+              canEmergencyOverrideOxygen(self, hazards, mis.roomId) ||
+              canEmergencyOverrideDefense(self, hazards, mis.roomId, now))
+          ) {
             actions.push({ type: 'mission_complete', botId: bot.id, missionId: finishedTarget });
           }
         } else if (finishedKind === 'restroom') {
@@ -1707,13 +1840,14 @@ export function tickCrewBots(
         Boolean(social?.emergency?.active) ||
         isWartimeCaretaker(self, hazards) ||
         isOxygenEmergency(hazards) ||
+        isAsteroidEmergency(hazards, now) ||
         (hazards.hullBreaches?.length ?? 0) > 0 ||
         hasCloseZombie ||
         (repairs.status === 'active' && repairs.endsAt - now <= REPAIR_CRITICAL_MS);
       if (getSleepHoursToday(self.vitals) >= MIN_SLEEP_HOURS_PER_DAY || urgentInterrupt) {
         actions.push({ type: 'sleep', botId: bot.id, sleeping: false });
         bot.goalKind = 'idle';
-        bot.nextThinkAt = isOxygenEmergency(hazards) ? now : now + 400;
+        bot.nextThinkAt = isOxygenEmergency(hazards) || isAsteroidEmergency(hazards, now) ? now : now + 400;
       } else {
         continue;
       }
@@ -1737,6 +1871,31 @@ export function tickCrewBots(
           bot.goalKind === 'buy_food' ||
           bot.goalKind === 'mission' ||
           (isOxygenCritical(hazards) && bot.goalKind === 'repair'))
+      ) {
+        bot.goalKind = 'idle';
+        bot.targetId = null;
+        bot.path = [];
+        bot.nextThinkAt = now;
+      }
+    }
+
+    // Interrupt low-priority goals when an incoming asteroid threatens the hull!
+    if (myRole === 'crew' && !isOxygenEmergency(hazards) && isAsteroidEmergency(hazards, now)) {
+      const doingDefense =
+        bot.goalKind === 'mission' &&
+        (bot.targetRoomId === 'shields' ||
+          bot.targetRoomId === 'turret' ||
+          bot.targetRoomId === 'helm' ||
+          bot.targetRoomId === 'armory' ||
+          bot.targetRoomId === 'ore_refinery');
+      const doingEmergencyRepair =
+        Boolean(social?.emergency?.active) &&
+        bot.goalKind === 'repair' &&
+        bot.targetId === social?.emergency?.stationId;
+      if (
+        !doingDefense &&
+        !doingEmergencyRepair &&
+        (bot.goalKind === 'patrol' || bot.goalKind === 'sleep' || bot.goalKind === 'buy_food')
       ) {
         bot.goalKind = 'idle';
         bot.targetId = null;

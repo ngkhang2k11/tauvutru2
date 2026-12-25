@@ -524,6 +524,146 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.32);
   }
+
+  /** Plays a short static-filtered intercom radio alert for ship-wide emergencies. */
+  playRadioAlert(urgency: 'normal' | 'high' = 'normal'): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const staticLen = Math.floor(ctx.sampleRate * 0.24);
+    const buffer = ctx.createBuffer(1, staticLen, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < staticLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / staticLen) * 0.45;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1600, now);
+    bp.Q.setValueAtTime(2.6, now);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(urgency === 'high' ? 0.06 : 0.04, now);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.25);
+
+    const tones = urgency === 'high' ? [740, 987.77, 740] : [587.33, 880];
+    tones.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1100, now + idx * 0.085);
+      osc.type = 'square';
+      const t = now + idx * 0.085;
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(urgency === 'high' ? 0.045 : 0.032, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.09);
+    });
+  }
+
+  /** Plays a muffled, distance-attenuated sound so gunfire/impacts from nearby rooms feel spatial. */
+  playSpatialEvent(kind: 'laser' | 'impact' | 'fire', distPx: number, maxRange = 1400): void {
+    if (distPx >= maxRange) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const att = Math.max(0.06, Math.pow(1 - distPx / maxRange, 1.55));
+    const cutoff = Math.max(360, 2600 * (1 - distPx / maxRange) + 320);
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cutoff, now);
+    if (kind === 'laser') {
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(780, now);
+      osc.frequency.exponentialRampToValueAtTime(150, now + 0.11);
+      gain.gain.setValueAtTime(0.04 * att, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.14);
+    } else if (kind === 'impact') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(34, now + 0.28);
+      gain.gain.setValueAtTime(0.09 * att, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.32);
+    } else {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(180 + Math.random() * 80, now);
+      osc.frequency.exponentialRampToValueAtTime(72, now + 0.14);
+      gain.gain.setValueAtTime(0.045 * att, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.16);
+    }
+  }
+
+  playExtinguish(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const len = Math.floor(ctx.sampleRate * 0.32);
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(1200, now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.075, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 0.33);
+  }
+
+  playMedalUnlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.07;
+      osc.frequency.setValueAtTime(f, t);
+      gain.gain.setValueAtTime(0.055, t);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
+  }
 }
 
 export const sound = new SoundEngine();

@@ -80,7 +80,7 @@ export interface NetworkCallbacks {
     roomId: PlayerState['roomId'];
     viaP2P: boolean;
   }) => void;
-  onPlayerUpdated?: (payload: { playerId: string; name: string; colorId: string }) => void;
+  onPlayerUpdated?: (payload: { playerId: string; name: string; colorId: string; petId?: string; trailId?: string; suitSkinId?: string }) => void;
   onPlayerEmote?: (payload: { playerId: string; emote: EmoteId; emoteUntil: number }) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onRepairState?: (repairs: RepairRoundState, lastFixed?: { stationId: string; playerName: string }) => void;
@@ -1214,6 +1214,30 @@ export class ShipNetworkClient {
     this.sendCommand({ type: 'set_perf_mode', perfMode });
   }
 
+  sendSetBoardingTactic(tactic: import('../shared/types').BoardingTactic): void {
+    this.sendCommand({ type: 'set_boarding_tactic', tactic });
+  }
+
+  sendExtinguishFire(fireId?: string, roomId?: RoomId): void {
+    this.sendCommand({ type: 'extinguish_fire', fireId, roomId });
+  }
+
+  sendVentRoomFire(roomId: RoomId): void {
+    this.sendCommand({ type: 'vent_room_fire', roomId });
+  }
+
+  sendStartWaveDefense(): void {
+    this.sendCommand({ type: 'start_wave_defense' });
+  }
+
+  sendStopWaveDefense(): void {
+    this.sendCommand({ type: 'stop_wave_defense' });
+  }
+
+  sendSetCosmeticLoadout(loadout: { petId?: string; trailId?: string; suitSkinId?: string }): void {
+    this.sendCommand({ type: 'set_cosmetic_loadout', ...loadout });
+  }
+
   sendGalaxyMove(x: number, y: number): void {
     this.sendCommand({ type: 'galaxy_move', x, y });
   }
@@ -1377,6 +1401,9 @@ export class ShipNetworkClient {
           playerId: msg.playerId,
           name: msg.name,
           colorId: msg.colorId,
+          petId: msg.petId,
+          trailId: msg.trailId,
+          suitSkinId: msg.suitSkinId,
         });
         break;
 

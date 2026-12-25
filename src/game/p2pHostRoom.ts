@@ -1,6 +1,7 @@
 import {
   BOT_REFILL_DELAY_MS,
   BOT_TICK_INTERVAL_MS,
+  canEmergencyOverrideDefense,
   canEmergencyOverrideOxygen,
   createBotBrain,
   findClearFollowPoint,
@@ -19,6 +20,18 @@ import {
   tickCrewBots,
   type BotBrainState,
 } from '../shared/crewAi';
+import {
+  extinguishCabinFire,
+  spawnCabinFire,
+  tickCabinFires,
+  ventRoomToSuppressFire,
+} from '../shared/cabinFire';
+import {
+  getWaveEnemySpec,
+  markWaveCleared,
+  startWaveDefense,
+  stopWaveDefense,
+} from '../shared/waveDefense';
 import {
   GALAXY_CHAT_MAX_MESSAGES,
   GALAXY_DOCK_RANGE,
@@ -142,6 +155,8 @@ import {
   getNextSurpriseAmbushDelayMs,
   getUnitHp5,
   isNearAirlock,
+  isStrandedOnBridge,
+  rescueStrandedBridgePlayers,
   retreatFromBoarding,
   syncVitalsFromHp5,
   tickBoardingSimulation,
@@ -1357,7 +1372,10 @@ export class P2PHostRoom {
         if (player.isDowned && !player.isDead) return;
 
         const allowBridge = Boolean(this.hazards.boarding?.active && this.hazards.boarding?.airlockOpen);
-        const clamped = clampToWalkable(Number(msg.x), Number(msg.y), player.x, player.y, allowBridge);
+        const wasStrandedOnBridge = !allowBridge && isStrandedOnBridge(player.x, player.y);
+        const fallbackX = wasStrandedOnBridge ? SHIP_AIRLOCK.portalX : player.x;
+        const fallbackY = wasStrandedOnBridge ? SHIP_AIRLOCK.portalY + 24 : player.y;
+        const clamped = clampToWalkable(Number(msg.x), Number(msg.y), fallbackX, fallbackY, allowBridge);
         // Living players on K-8 cannot pass through locked doors; ghosts & boarders on enemy ship phase right through!
         const closedRooms = getClosedRoomSet(this.doorLocks, now);
         if (!player.isDead && player.shipId !== 'enemy' && isBlockedByClosedDoor(clamped.x, clamped.y, PLAYER_RADIUS, closedRooms)) {
@@ -2004,7 +2022,11 @@ export class P2PHostRoom {
 
         // Strict specialty gating for ALL players (humans and AI bots) on work rooms with a dedicated job
         const jobCheck = canJobDoMission(player.job, mission.roomId);
-        if (!jobCheck.ok && !canEmergencyOverrideOxygen(player, this.hazards, mission.roomId)) {
+        if (
+          !jobCheck.ok &&
+          !canEmergencyOverrideOxygen(player, this.hazards, mission.roomId) &&
+          !canEmergencyOverrideDefense(player, this.hazards, mission.roomId, now)
+        ) {
           if (!player.isBot) {
             this.transport.sendTo(player.id, { type: 'error', message: jobCheck.reason ?? 'Không đúng chuyên ngành!' });
           }
@@ -3651,6 +3673,35 @@ export class P2PHostRoom {
           return;
         }
         boarding.airlockOpen = typeof msg.open === 'boolean' ? msg.open : !boarding.airlockOpen;
+        if (!boarding.airlockOpen) {
+          const rescued = rescueStrandedBridgePlayers(this.players.values());
+          for (const rp of rescued) {
+            this.transport.broadcast({
+              type: 'player_rescue_state',
+              playerId: rp.id,
+              shipId: rp.shipId,
+              boardingRole: rp.boardingRole,
+              squadRole: rp.squadRole,
+              carryingEnemyId: rp.carryingEnemyId,
+              isDowned: rp.isDowned,
+              carrierIds: rp.carrierIds,
+              x: rp.x,
+              y: rp.y,
+              roomId: rp.roomId,
+            });
+            this.transport.broadcast({
+              type: 'player_moved',
+              playerId: rp.id,
+              x: rp.x,
+              y: rp.y,
+              vx: 0,
+              vy: 0,
+              facing: rp.facing,
+              isMoving: false,
+              roomId: rp.roomId,
+            });
+          }
+        }
         this.hazards = { ...this.hazards, boarding: { ...boarding } };
         this.transport.broadcast({
           type: 'hazard_state',
@@ -4619,6 +4670,146 @@ export class P2PHostRoom {
         break;
       }
 
+      case 'set_boarding_tactic': {
+        const boarding = ensureBoardingState(this.hazards);
+        if (!boarding.active) return;
+        const valid = new Set(['auto', 'rally_bridge', 'all_out', 'retreat_k8']);
+        const tactic = valid.has(msg.tactic) ? msg.tactic : 'auto';
+        boarding.tactic = tactic;
+        if (tactic === 'retreat_k8') boarding.airlockOpen = true;
+        this.hazards = { ...this.hazards, boarding: { ...boarding } };
+        const label =
+          tactic === 'rally_bridge'
+            ? 'Tập hợp tại cầu đổ bộ'
+            : tactic === 'all_out'
+            ? 'Tổng tấn công tàu địch'
+            : tactic === 'retreat_k8'
+            ? 'Rút toàn bộ quân về Tàu K-8'
+            : 'Tự động chiến đấu';
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'boarding_tactic',
+            message: `🎯 Lệnh đội hình: ${label}!`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'extinguish_fire': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead || player.isDowned) return;
+        const removed = extinguishCabinFire(this.hazards, {
+          fireId: msg.fireId,
+          roomId: msg.roomId ?? player.roomId ?? undefined,
+          playerX: player.x,
+          playerY: player.y,
+          maxRange: 260,
+        });
+        if (!removed) {
+          this.transport.sendTo(senderId, { type: 'error', message: 'Không có đám cháy nào đủ gần để dập.' });
+          return;
+        }
+        player.credits = (player.credits ?? INITIAL_CREDITS) + 35;
+        this.hazards = { ...this.hazards, crewScore: this.hazards.crewScore + 45, fires: [...(this.hazards.fires ?? [])] };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'fire_extinguished',
+            message: `🧯 ${player.name} đã dập tắt đám cháy ở ${getRoomById(removed.roomId)?.shortName ?? removed.roomId}! (+35đ)`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'vent_room_fire': {
+        const player = this.players.get(senderId);
+        if (!player || player.isDead) return;
+        const res = ventRoomToSuppressFire(this.hazards, msg.roomId);
+        if (!res.ok) {
+          this.transport.sendTo(senderId, { type: 'error', message: res.reason ?? 'Không thể xả khí dập lửa.' });
+          return;
+        }
+        player.credits = (player.credits ?? INITIAL_CREDITS) + 25;
+        this.hazards = { ...this.hazards, fires: [...(this.hazards.fires ?? [])] };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'fire_vented',
+            message: `💨 ${player.name} đã xả khí dập lửa tại ${getRoomById(msg.roomId)?.shortName ?? msg.roomId}! (-${res.oxygenCost}% O₂)`,
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'start_wave_defense': {
+        const wd = startWaveDefense(this.hazards, now);
+        this.hazards = { ...this.hazards, waveDefense: { ...wd } };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'wave_defense',
+            message: '🛡️ Chế độ Thủ thành theo đợt đã kích hoạt! Chuẩn bị đón Đợt 1 sau 5 giây!',
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'stop_wave_defense': {
+        stopWaveDefense(this.hazards);
+        this.hazards = { ...this.hazards, waveDefense: this.hazards.waveDefense ? { ...this.hazards.waveDefense } : undefined };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'wave_defense',
+            message: '⏹️ Đã tạm dừng chế độ Thủ thành theo đợt.',
+            timestamp: now,
+          },
+        });
+        break;
+      }
+
+      case 'set_cosmetic_loadout': {
+        const player = this.players.get(senderId);
+        if (!player) return;
+        const allowedPets = new Set(['none', 'drone_orb', 'star_cat', 'nebula_jelly', 'mini_rocket']);
+        const allowedTrails = new Set(['none', 'spark', 'frost', 'aurora']);
+        const allowedSkins = new Set(['standard', 'gold', 'neon', 'starlight']);
+        if (msg.petId && allowedPets.has(msg.petId)) {
+          player.petId = msg.petId as typeof player.petId;
+        }
+        if (msg.trailId && allowedTrails.has(msg.trailId)) {
+          player.trailId = msg.trailId as typeof player.trailId;
+        }
+        if (msg.suitSkinId && allowedSkins.has(msg.suitSkinId)) {
+          player.suitSkinId = msg.suitSkinId as typeof player.suitSkinId;
+        }
+        this.transport.broadcast({
+          type: 'player_updated',
+          playerId: player.id,
+          name: player.name,
+          colorId: player.colorId,
+          petId: player.petId,
+          trailId: player.trailId,
+          suitSkinId: player.suitSkinId,
+        });
+        break;
+      }
+
       case 'transfer_credits': {
         const sender = this.players.get(senderId);
         const target = this.players.get(msg.targetId);
@@ -5257,6 +5448,28 @@ export class P2PHostRoom {
         prevShipIds.set(p.id, p.shipId ?? 'k8');
       }
       const bTick = tickBoardingSimulation(this.hazards, this.players, now, dtSec, makeId, busyRescueBots);
+
+      if (this.hazards.fires && this.hazards.fires.length > 0) {
+        const fTick = tickCabinFires(this.hazards, this.players.values(), now, dtSec);
+        if (fTick.spreadFires.length > 0) {
+          this.transport.broadcast({
+            type: 'hazard_state',
+            hazards: { ...this.hazards, fires: [...this.hazards.fires] },
+            event: {
+              id: makeId(),
+              kind: 'fire_started',
+              message: `🔥 Đám cháy đã lan sang ${getRoomById(fTick.spreadFires[0].roomId)?.shortName ?? fTick.spreadFires[0].roomId}!`,
+              timestamp: now,
+            },
+          });
+        }
+        for (const burnedId of fTick.burnedPlayerIds) {
+          const bp = this.players.get(burnedId);
+          if (bp?.vitals) {
+            this.transport.broadcast({ type: 'player_vitals', playerId: burnedId, vitals: bp.vitals });
+          }
+        }
+      }
       for (const mp of bTick.movedPlayers) {
         batchedMoves.push({
           playerId: mp.id,
@@ -5723,20 +5936,98 @@ export class P2PHostRoom {
       const br = spawnHullBreaches(this.hazards, now, crackCount, 'asteroid');
       this.hazards = br.state;
       const brCount = br.spawned.length;
+      const ignitedFire = Math.random() < 0.45 ? spawnCabinFire(this.hazards, now) : null;
       this.transport.broadcast({ type: 'repair_state', repairs: this.repairs });
       this.transport.broadcast({
         type: 'hazard_state',
         hazards: this.hazards,
         event: {
           id: makeId(),
-          kind: spawnedOutbreak ? 'outbreak_started' : 'asteroid_impact',
-          message: spawnedOutbreak
+          kind: ignitedFire ? 'fire_started' : spawnedOutbreak ? 'outbreak_started' : 'asteroid_impact',
+          message: `${spawnedOutbreak
             ? `Thiên thạch va vào tàu (+${totalAdded} lỗi, nứt ${brCount} chỗ O₂) và phát tán Ổ VIRUS!`
-            : `Thiên thạch va vào tàu! +${totalAdded} lỗi & nứt ${brCount} chỗ đang xì O₂ rất nhanh!`,
+            : `Thiên thạch va vào tàu! +${totalAdded} lỗi & nứt ${brCount} chỗ đang xì O₂ rất nhanh!`}${
+              ignitedFire ? ` 🔥 Cháy tại ${getRoomById(ignitedFire.roomId)?.shortName ?? ignitedFire.roomId}!` : ''
+            }`,
           timestamp: now,
         },
       });
       hzChanged = false;
+    }
+
+    if (this.hazards.fires && this.hazards.fires.length > 0 && !this.hazards.boarding?.active) {
+      const fTick = tickCabinFires(this.hazards, this.players.values(), now, 1);
+      if (fTick.spreadFires.length > 0) {
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: { ...this.hazards, fires: [...this.hazards.fires] },
+          event: {
+            id: makeId(),
+            kind: 'fire_started',
+            message: `🔥 Đám cháy đã lan sang ${getRoomById(fTick.spreadFires[0].roomId)?.shortName ?? fTick.spreadFires[0].roomId}!`,
+            timestamp: now,
+          },
+        });
+      }
+      for (const burnedId of fTick.burnedPlayerIds) {
+        const bp = this.players.get(burnedId);
+        if (bp?.vitals) {
+          this.transport.broadcast({ type: 'player_vitals', playerId: burnedId, vitals: bp.vitals });
+        }
+      }
+    }
+
+    if (this.hazards.waveDefense?.active && !this.meeting?.active && !this.matchEnd) {
+      const wd = this.hazards.waveDefense;
+      if (wd.phase === 'prep' && now >= wd.nextWaveAt && !this.hazards.boarding?.active) {
+        const spec = getWaveEnemySpec(wd.wave);
+        wd.phase = 'combat';
+        const docked = dockEnemyShip(
+          this.hazards,
+          Array.from(this.players.values()),
+          now,
+          spec.shipName,
+          spec.maxHullHp,
+          spec.isBoss
+        );
+        docked.boarding.airlockOpen = true;
+        this.hazards = { ...this.hazards, boarding: { ...docked.boarding }, waveDefense: { ...wd } };
+        if (spec.spawnZombieNest && !this.hazards.fires?.length) {
+          spawnCabinFire(this.hazards, now);
+        }
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'wave_defense',
+            message: `🌊 Đợt ${wd.wave}: ${spec.shipName} đang áp sát! Cửa cầu đổ bộ đã mở!`,
+            timestamp: now,
+          },
+        });
+      } else if (wd.phase === 'combat' && !this.hazards.boarding?.active) {
+        const cleared = markWaveCleared(this.hazards, now);
+        for (const p of this.players.values()) {
+          if (!p.isDead) {
+            p.credits = (p.credits ?? INITIAL_CREDITS) + cleared.rewardCredits;
+          }
+        }
+        this.hazards = {
+          ...this.hazards,
+          crewScore: this.hazards.crewScore + cleared.rewardScore,
+          waveDefense: { ...this.hazards.waveDefense! },
+        };
+        this.transport.broadcast({
+          type: 'hazard_state',
+          hazards: this.hazards,
+          event: {
+            id: makeId(),
+            kind: 'wave_defense',
+            message: `✅ Vượt qua Đợt ${cleared.clearedWave}! Thưởng +${cleared.rewardCredits}đ · Đợt ${cleared.nextWave} tới sau 18s!`,
+            timestamp: now,
+          },
+        });
+      }
     }
 
     // Only living players interact with zombies & vitals drift

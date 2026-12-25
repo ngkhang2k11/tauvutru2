@@ -9,6 +9,8 @@ const DefeatModal = lazy(() => import('./components/DefeatModal').then((m) => ({
 const DiningShopModal = lazy(() => import('./components/DiningShopModal').then((m) => ({ default: m.DiningShopModal })));
 const DoorControlModal = lazy(() => import('./components/DoorControlModal').then((m) => ({ default: m.DoorControlModal })));
 const SpaceMapModal = lazy(() => import('./components/SpaceMapModal').then((m) => ({ default: m.SpaceMapModal })));
+const HelmFlightModal = lazy(() => import('./components/HelmFlightModal').then((m) => ({ default: m.HelmFlightModal })));
+const CareerModal = lazy(() => import('./components/CareerModal').then((m) => ({ default: m.CareerModal })));
 const InventoryModal = lazy(() => import('./components/InventoryModal').then((m) => ({ default: m.InventoryModal })));
 const JobHallModal = lazy(() => import('./components/JobHallModal').then((m) => ({ default: m.JobHallModal })));
 const MatchEndModal = lazy(() => import('./components/MatchEndModal').then((m) => ({ default: m.MatchEndModal })));
@@ -42,7 +44,14 @@ import { getBlackBoxLogByRoom, loadUnlockedLogIds, saveUnlockedLogIds } from './
 import type { GalaxySnapshot } from './shared/openSpace';
 import { getVentById } from './shared/vents';
 import { SUB_ROLE_META, canPlayerUseVent } from './shared/voyageSystems';
+import {
+  awardCareerProgress,
+  loadCareerProfile,
+  purchaseOrEquipCosmetic,
+  type CareerProfile,
+} from './shared/careerAndCosmetics';
 import type {
+  BoardingTactic,
   CampaignRouteKind,
   ChatMessage,
   CrewJobId,
@@ -100,6 +109,9 @@ export default function App() {
   const [doorPanelOpen, setDoorPanelOpen] = useState(false);
   const [ventPanelOpen, setVentPanelOpen] = useState(false);
   const [helmOpen, setHelmOpen] = useState(false);
+  const [helmMode, setHelmMode] = useState<'map' | 'flight'>('map');
+  const [careerOpen, setCareerOpen] = useState(false);
+  const [careerProfile, setCareerProfile] = useState<CareerProfile>(() => loadCareerProfile());
   const [voyageOpen, setVoyageOpen] = useState(false);
   const [planetOpen, setPlanetOpen] = useState(false);
   const [planetLandCount, setPlanetLandCount] = useState(0);
@@ -336,8 +348,8 @@ export default function App() {
       onPeerLinkChanged: (peerId, mode) => {
         engineRef.current?.applyPeerLinkMode(peerId, mode);
       },
-      onPlayerUpdated: ({ playerId, name, colorId }) => {
-        engineRef.current?.applyProfileUpdate(playerId, name, colorId);
+      onPlayerUpdated: ({ playerId, name, colorId, petId, trailId, suitSkinId }) => {
+        engineRef.current?.applyProfileUpdate(playerId, name, colorId, { petId, trailId, suitSkinId });
       },
       onPlayerEmote: ({ playerId, emote, emoteUntil }) => {
         engineRef.current?.applyEmote(playerId, emote, emoteUntil);
@@ -509,6 +521,40 @@ export default function App() {
           ) {
             sound.playOutbreakAlert();
             if (event.kind !== 'saboteur_disguise') engineRef.current?.triggerImpactShake();
+          } else if (event.kind === 'fire_started') {
+            sound.playRadioAlert('high');
+            engineRef.current?.triggerImpactShake();
+          } else if (event.kind === 'fire_extinguished' || event.kind === 'fire_vented') {
+            sound.playExtinguish();
+            setCareerProfile((prev) =>
+              awardCareerProgress(prev, { firesExtinguished: 1, rankPoints: 15 }, 20)
+            );
+          } else if (event.kind === 'boarding_tactic') {
+            sound.playRadioAlert('normal');
+          } else if (event.kind === 'wave_defense') {
+            sound.playRadioAlert('high');
+            if (nextHazards.waveDefense) {
+              setCareerProfile((prev) =>
+                awardCareerProgress(
+                  prev,
+                  { bestWave: nextHazards.waveDefense?.bestWave ?? 0, rankPoints: 10 },
+                  15
+                )
+              );
+            }
+          }
+          if (event.kind === 'asteroid_defeated') {
+            setCareerProfile((prev) =>
+              awardCareerProgress(prev, { asteroidsCleared: 1, rankPoints: 10 }, 12)
+            );
+          } else if (event.kind === 'boarding_victory') {
+            setCareerProfile((prev) =>
+              awardCareerProgress(prev, { enemiesDefeated: 2, matchesWon: 1, rankPoints: 35 }, 45)
+            );
+          } else if (event.kind === 'sos_rescued') {
+            setCareerProfile((prev) =>
+              awardCareerProgress(prev, { survivorsRescued: 1, rankPoints: 20 }, 25)
+            );
           }
         }
       },
@@ -655,6 +701,7 @@ export default function App() {
     doorPanelOpen ||
     ventPanelOpen ||
     helmOpen ||
+    careerOpen ||
     voyageOpen ||
     planetOpen ||
     jobHallOpen ||
@@ -667,6 +714,16 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setInteractionLocked(anyOverlayOpen);
   }, [anyOverlayOpen]);
+
+  // Sync equipped cosmetics (mini pet, trail, suit trim) when entering a match
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    netRef.current?.sendSetCosmeticLoadout({
+      petId: careerProfile.equippedPet,
+      trailId: careerProfile.equippedTrail,
+      suitSkinId: careerProfile.equippedSkin,
+    });
+  }, [phase, careerProfile.equippedPet, careerProfile.equippedTrail, careerProfile.equippedSkin]);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -1701,78 +1758,283 @@ export default function App() {
           )}
 
           <Suspense fallback={null}>
+            {!anyOverlayOpen && (
+              <div className="pointer-events-none fixed bottom-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 px-2 max-w-[96vw]">
+                {/* Active cabin fire suppression controls */}
+                {(() => {
+                  const fires = hazards?.fires ?? [];
+                  if (fires.length === 0) return null;
+                  const selfRoom = hud.currentRoomId;
+                  const localFire = fires.find((f) => f.roomId === selfRoom) ?? fires[0];
+                  return (
+                    <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-orange-400/60 bg-orange-950/90 px-2.5 py-1.5 shadow-lg backdrop-blur-sm">
+                      <span className="text-[11px] font-bold text-orange-200">
+                        🔥 {fires.length} đám cháy ({getRoomById(localFire.roomId)?.shortName ?? localFire.roomId})
+                      </span>
+                      <button
+                        onClick={() => {
+                          sound.unlock();
+                          sound.playExtinguish();
+                          netRef.current?.sendExtinguishFire(localFire.id, localFire.roomId);
+                        }}
+                        className="rounded-lg bg-amber-500 hover:bg-amber-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition-colors"
+                      >
+                        🧯 Dập lửa
+                      </button>
+                      <button
+                        onClick={() => {
+                          sound.unlock();
+                          sound.playExtinguish();
+                          netRef.current?.sendVentRoomFire(localFire.roomId);
+                        }}
+                        className="rounded-lg border border-sky-400/60 bg-sky-900/80 hover:bg-sky-800 px-2.5 py-1 text-[11px] font-bold text-sky-100 transition-colors"
+                      >
+                        💨 Xả khí (-8% O₂)
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {/* Boarding squad-wide tactic quick bar */}
+                {hud.boardingActive && (
+                  <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1 rounded-xl border border-rose-400/50 bg-slate-950/88 p-1 shadow-lg backdrop-blur-sm">
+                    {(
+                      [
+                        { id: 'rally_bridge', label: '🛡️ Tập hợp cầu' },
+                        { id: 'all_out', label: '⚔️ Tổng tấn công' },
+                        { id: 'retreat_k8', label: '↩️ Rút về K-8' },
+                        { id: 'auto', label: '🤖 Tự động' },
+                      ] as { id: BoardingTactic; label: string }[]
+                    ).map((opt) => {
+                      const active = (hazards?.boarding?.tactic ?? 'auto') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() => {
+                            sound.unlock();
+                            sound.playRadioAlert('normal');
+                            netRef.current?.sendSetBoardingTactic(opt.id);
+                          }}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                            active
+                              ? 'bg-rose-500 text-white shadow'
+                              : 'text-slate-200 hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Compact quick access pills for revived Flight Combat & Career/Cosmetics */}
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      sound.unlock();
+                      sound.playClick();
+                      setHelmMode('flight');
+                      setHelmOpen(true);
+                    }}
+                    className="rounded-full border border-cyan-400/45 bg-slate-950/85 hover:bg-cyan-950/80 px-3 py-1 text-[11px] font-bold text-cyan-200 shadow backdrop-blur-sm transition-colors"
+                  >
+                    🚀 Lái tàu chiến đấu
+                  </button>
+                  <button
+                    onClick={() => {
+                      sound.unlock();
+                      sound.playClick();
+                      setCareerOpen(true);
+                    }}
+                    className="rounded-full border border-amber-400/45 bg-slate-950/85 hover:bg-amber-950/80 px-3 py-1 text-[11px] font-bold text-amber-200 shadow backdrop-blur-sm transition-colors"
+                  >
+                    🏅 Pet & Huy chương
+                  </button>
+                  {hazards?.waveDefense?.active && (
+                    <span className="rounded-full border border-indigo-400/60 bg-indigo-950/90 px-2.5 py-1 text-[11px] font-bold text-indigo-200 font-['JetBrains_Mono']">
+                      Đợt {hazards.waveDefense.wave}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {helmOpen && (
-              <SpaceMapModal
-                open={helmOpen}
-                onClose={() => setHelmOpen(false)}
-                galaxy={galaxy}
-                roomCode={roomCode}
-                hazards={hazards}
-                nowMs={nowMs}
-                isSharedServer={netRef.current?.getConnectionMode() === 'ws'}
-                credits={hud.players.find((p) => p.id === selfId)?.credits ?? 0}
-                onMoveTo={(x, y) => {
+              <>
+                <div className="fixed top-2 left-1/2 z-[60] flex -translate-x-1/2 gap-1 rounded-full border border-cyan-500/40 bg-slate-950/95 p-1 shadow-xl backdrop-blur">
+                  <button
+                    onClick={() => setHelmMode('map')}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
+                      helmMode === 'map' ? 'bg-cyan-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    🗺️ Bản đồ Không gian
+                  </button>
+                  <button
+                    onClick={() => setHelmMode('flight')}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
+                      helmMode === 'flight' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    🚀 Buồng lái Chiến đấu
+                  </button>
+                </div>
+
+                {helmMode === 'flight' ? (
+                  <HelmFlightModal
+                    open={helmOpen}
+                    onClose={() => setHelmOpen(false)}
+                    players={hud.players}
+                    selfId={selfId}
+                    hazards={hazards}
+                    onCombatEvent={(ev) => {
+                      netRef.current?.sendHelmCombatEvent(ev.kind, ev.loot, ev.score);
+                      if (ev.kind === 'asteroid_cleared') {
+                        setCareerProfile((prev) =>
+                          awardCareerProgress(prev, { asteroidsCleared: 1, rankPoints: 6 }, 8)
+                        );
+                      } else if (ev.kind === 'enemy_destroyed') {
+                        setCareerProfile((prev) =>
+                          awardCareerProgress(prev, { enemiesDefeated: 1, rankPoints: 15 }, 18)
+                        );
+                      }
+                    }}
+                    onDockEnemyShip={(shipName, maxHullHp) => {
+                      sound.unlock();
+                      sound.playOutbreakAlert();
+                      netRef.current?.sendDockEnemyShip(shipName, maxHullHp);
+                      setHelmOpen(false);
+                    }}
+                    onSetEscortFormation={(formation) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendSetEscortFormation(formation);
+                    }}
+                    onUpgradeEscort={(escortId) => {
+                      sound.unlock();
+                      sound.playShieldCharge();
+                      netRef.current?.sendUpgradeEscort(escortId);
+                    }}
+                    onSosRescued={(shipName) => {
+                      sound.unlock();
+                      sound.playRoundComplete();
+                      netRef.current?.sendHelmSosRescued(shipName);
+                      setCareerProfile((prev) =>
+                        awardCareerProgress(prev, { survivorsRescued: 1, rankPoints: 15 }, 20)
+                      );
+                    }}
+                  />
+                ) : (
+                  <SpaceMapModal
+                    open={helmOpen}
+                    onClose={() => setHelmOpen(false)}
+                    galaxy={galaxy}
+                    roomCode={roomCode}
+                    hazards={hazards}
+                    nowMs={nowMs}
+                    isSharedServer={netRef.current?.getConnectionMode() === 'ws'}
+                    credits={hud.players.find((p) => p.id === selfId)?.credits ?? 0}
+                    onMoveTo={(x, y) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendGalaxyMove(x, y);
+                    }}
+                    onScanRadar={() => {
+                      sound.unlock();
+                      sound.playShieldCharge();
+                      netRef.current?.sendGalaxyScan();
+                    }}
+                    onAttackTarget={(targetKind, targetId) => {
+                      sound.unlock();
+                      sound.playOutbreakAlert();
+                      netRef.current?.sendGalaxyAttack(targetKind, targetId);
+                      setHelmOpen(false);
+                    }}
+                    onSetEscortFormation={(formation) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendSetEscortFormation(formation);
+                    }}
+                    onRenameShip={(nextShipName) => {
+                      sound.unlock();
+                      sound.playClick();
+                      localStorage.setItem('k8_ship_name', nextShipName);
+                      setSavedProfile((prev) => ({ ...prev, shipName: nextShipName }));
+                      netRef.current?.sendSetShipName(nextShipName);
+                    }}
+                    onSendGalaxyChat={(text) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendGalaxyChat(text);
+                    }}
+                    onAllianceAction={(action, opts) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendGalaxyAllianceAction(action, opts);
+                    }}
+                    onTrade={(targetShipCode, resourceKey) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendGalaxyTrade(targetShipCode, resourceKey);
+                    }}
+                    onUpgradeShip={(upgradeKind) => {
+                      sound.unlock();
+                      sound.playShieldCharge();
+                      netRef.current?.sendGalaxyUpgradeShip(upgradeKind);
+                    }}
+                    onSetCosmetic={(cosmetic) => {
+                      sound.unlock();
+                      sound.playClick();
+                      netRef.current?.sendGalaxySetCosmetic(cosmetic);
+                    }}
+                    onAssistAlly={(targetShipCode) => {
+                      sound.unlock();
+                      sound.playOutbreakAlert();
+                      netRef.current?.sendGalaxyAssistAlly(targetShipCode);
+                    }}
+                    onSpawnWorldBoss={() => {
+                      sound.unlock();
+                      sound.playOutbreakAlert();
+                      netRef.current?.sendGalaxySpawnWorldBoss();
+                    }}
+                  />
+                )}
+              </>
+            )}
+
+            {careerOpen && (
+              <CareerModal
+                open={careerOpen}
+                onClose={() => setCareerOpen(false)}
+                profile={careerProfile}
+                waveDefenseActive={hazards?.waveDefense?.active}
+                waveDefenseWave={hazards?.waveDefense?.wave}
+                onToggleWaveDefense={() => {
                   sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendGalaxyMove(x, y);
+                  sound.playRadioAlert('high');
+                  if (hazards?.waveDefense?.active) {
+                    netRef.current?.sendStopWaveDefense();
+                  } else {
+                    netRef.current?.sendStartWaveDefense();
+                  }
                 }}
-                onScanRadar={() => {
+                onPurchaseOrEquip={(category, id) => {
                   sound.unlock();
-                  sound.playShieldCharge();
-                  netRef.current?.sendGalaxyScan();
-                }}
-                onAttackTarget={(targetKind, targetId) => {
-                  sound.unlock();
-                  sound.playOutbreakAlert();
-                  netRef.current?.sendGalaxyAttack(targetKind, targetId);
-                  setHelmOpen(false);
-                }}
-                onSetEscortFormation={(formation) => {
-                  sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendSetEscortFormation(formation);
-                }}
-                onRenameShip={(nextShipName) => {
-                  sound.unlock();
-                  sound.playClick();
-                  localStorage.setItem('k8_ship_name', nextShipName);
-                  setSavedProfile((prev) => ({ ...prev, shipName: nextShipName }));
-                  netRef.current?.sendSetShipName(nextShipName);
-                }}
-                onSendGalaxyChat={(text) => {
-                  sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendGalaxyChat(text);
-                }}
-                onAllianceAction={(action, opts) => {
-                  sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendGalaxyAllianceAction(action, opts);
-                }}
-                onTrade={(targetShipCode, resourceKey) => {
-                  sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendGalaxyTrade(targetShipCode, resourceKey);
-                }}
-                onUpgradeShip={(upgradeKind) => {
-                  sound.unlock();
-                  sound.playShieldCharge();
-                  netRef.current?.sendGalaxyUpgradeShip(upgradeKind);
-                }}
-                onSetCosmetic={(cosmetic) => {
-                  sound.unlock();
-                  sound.playClick();
-                  netRef.current?.sendGalaxySetCosmetic(cosmetic);
-                }}
-                onAssistAlly={(targetShipCode) => {
-                  sound.unlock();
-                  sound.playOutbreakAlert();
-                  netRef.current?.sendGalaxyAssistAlly(targetShipCode);
-                }}
-                onSpawnWorldBoss={() => {
-                  sound.unlock();
-                  sound.playOutbreakAlert();
-                  netRef.current?.sendGalaxySpawnWorldBoss();
+                  const res = purchaseOrEquipCosmetic(careerProfile, category, id);
+                  if (!res.ok) {
+                    sound.playRepairError();
+                    setErrorMessage(res.reason ?? 'Không đủ xu vinh danh.');
+                    setTimeout(() => setErrorMessage(null), 2600);
+                    return;
+                  }
+                  sound.playMedalUnlock();
+                  setCareerProfile(res.profile);
+                  netRef.current?.sendSetCosmeticLoadout({
+                    petId: res.profile.equippedPet,
+                    trailId: res.profile.equippedTrail,
+                    suitSkinId: res.profile.equippedSkin,
+                  });
                 }}
               />
             )}

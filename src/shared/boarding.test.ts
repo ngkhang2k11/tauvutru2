@@ -13,6 +13,8 @@ import {
   firePlayerBoardingAttack,
   getUnitHp5,
   isNearAirlock,
+  isStrandedOnBridge,
+  rescueStrandedBridgePlayers,
   retreatFromBoarding,
   syncVitalsFromHp5,
   tickBoardingSimulation,
@@ -611,4 +613,51 @@ test('friendly boarders do not all freeze on K-8 when enemy counter-boarders cro
   const crossedCount = bots.filter((b) => b.shipId === 'enemy').length;
   assert.ok(crossedCount >= 2, `expected remaining assault bots to cross onto enemy ship even with 1 raider on K-8, got ${crossedCount}`);
 });
+
+test('players standing on the boarding bridge are rescued back inside K-8 when enemy retreats or airlock closes', () => {
+  const hazards = createInitialHazards(0);
+  const onBridge = makePlayer({ id: 'p_bridge', name: 'Đứng trên cầu', isBot: false });
+  const inside = makePlayer({ id: 'p_inside', name: 'Trong tàu', isBot: true });
+  const { boarding } = dockEnemyShip(hazards, [onBridge, inside], 1000);
+  boarding.airlockOpen = true;
+
+  // Position player outside main K-8 hull grid on the steel boarding bridge
+  const bridgeMidY = Math.round((BOARDING_BRIDGE.minY + BOARDING_BRIDGE.crossY) / 2);
+  onBridge.shipId = 'k8';
+  onBridge.x = BOARDING_BRIDGE.centerX;
+  onBridge.y = bridgeMidY;
+  assert.equal(isStrandedOnBridge(onBridge.x, onBridge.y), true, 'player starts stranded on the bridge outside ship grid');
+
+  const medbay = getRoomById('medbay')!;
+  inside.shipId = 'k8';
+  inside.x = medbay.waypointX;
+  inside.y = medbay.waypointY;
+  const origInsideX = inside.x;
+  const origInsideY = inside.y;
+
+  // Case 1: manual airlock close rescues bridge player without moving players already inside
+  const rescued = rescueStrandedBridgePlayers([onBridge, inside]);
+  assert.equal(rescued.length, 1);
+  assert.equal(rescued[0].id, 'p_bridge');
+  assert.equal(isPositionClear(onBridge.x, onBridge.y), true, 'rescued player lands on walkable K-8 floor');
+  assert.equal(isStrandedOnBridge(onBridge.x, onBridge.y), false);
+  assert.equal(inside.x, origInsideX);
+  assert.equal(inside.y, origInsideY);
+
+  // Case 2: enemy retreat finalization pulls bridge player safely inside K-8 and includes them in returnedPlayers
+  onBridge.x = BOARDING_BRIDGE.centerX;
+  onBridge.y = bridgeMidY;
+  boarding.enemyShip!.crew.forEach((en) => {
+    en.shipId = 'enemy';
+    en.x = SHIP_AIRLOCK.portalX;
+    en.y = SHIP_AIRLOCK.portalY;
+  });
+  const ret = retreatFromBoarding(boarding, [onBridge, inside], 5000);
+  assert.equal(boarding.active, false);
+  assert.equal(boarding.airlockOpen, false);
+  assert.ok(ret.returnedPlayers.some((p) => p.id === 'p_bridge'), 'bridge player included in returnedPlayers sync');
+  assert.equal(isPositionClear(onBridge.x, onBridge.y), true, 'player rescued onto walkable floor after enemy retreat');
+  assert.equal(isStrandedOnBridge(onBridge.x, onBridge.y), false);
+});
+
 

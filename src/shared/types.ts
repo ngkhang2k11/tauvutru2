@@ -301,6 +301,12 @@ export interface PlayerState {
   boardingRole?: 'stay_behind' | 'boarder';
   /** Cooldown timestamp for nano_shield hit absorption */
   nanoShieldReadyAt?: number;
+  /** Optional equipped cosmetic mini pet following the player */
+  petId?: 'none' | 'drone_orb' | 'star_cat' | 'nebula_jelly' | 'mini_rocket';
+  /** Optional equipped footstep trail effect */
+  trailId?: 'none' | 'spark' | 'frost' | 'aurora';
+  /** Optional equipped suit trim skin */
+  suitSkinId?: 'standard' | 'gold' | 'neon' | 'starlight';
   /** Assigned boarding squad role when boarding an enemy ship */
   squadRole?: BoardingSquadRole;
   /** Per-player Armory weapon & nano armor upgrade levels */
@@ -771,7 +777,34 @@ export interface ShipHazardState {
   enemyIntelActive?: boolean;
   /** 0..100 retaliation threat built by wins & held prisoners (triggers counter-raids) */
   counterRaidThreat?: number;
+  /** Active cabin fires that spread between adjacent rooms until extinguished or vented */
+  fires?: CabinFireEntry[];
+  /** Active Wave Defense survival challenge state */
+  waveDefense?: WaveDefenseState;
 }
+
+export interface CabinFireEntry {
+  id: string;
+  roomId: RoomId;
+  x: number;
+  y: number;
+  /** 1 = small flame, 2 = spreading fire, 3 = raging inferno */
+  intensity: number;
+  startedAt: number;
+  nextSpreadAt: number;
+}
+
+export interface WaveDefenseState {
+  active: boolean;
+  wave: number;
+  bestWave: number;
+  phase: 'prep' | 'combat';
+  nextWaveAt: number;
+  totalWavesCleared: number;
+  startedAt: number;
+}
+
+export type BoardingTactic = 'auto' | 'rally_bridge' | 'all_out' | 'retreat_k8';
 
 export type ShipSide = 'k8' | 'enemy';
 export type EnemyCrewRole = 'defender' | 'engineer' | 'medic' | 'counter_boarder';
@@ -1033,6 +1066,8 @@ export interface BoardingState {
   battleStats?: Record<string, BoardingBattleEntry>;
   /** Summary of the most recently finished boarding battle */
   lastBattleReport?: BoardingBattleReport | null;
+  /** Active squad-wide tactical order issued from HUD */
+  tactic?: BoardingTactic;
   /** Cooldown timestamps for AI tactical smoke bombs and laser mines */
   aiNextEnemySmokeAt?: number;
   aiNextEnemyMineAt?: number;
@@ -1203,7 +1238,12 @@ export interface ShipEventNotice {
     | 'prisoner_recruited'
     | 'rank_up'
     | 'counter_raid'
-    | 'perf_mode_changed';
+    | 'perf_mode_changed'
+    | 'boarding_tactic'
+    | 'fire_started'
+    | 'fire_extinguished'
+    | 'fire_vented'
+    | 'wave_defense';
   message: string;
   timestamp: number;
 }
@@ -1300,6 +1340,12 @@ export type ClientToServerMessage =
   | { type: 'helm_sos_rescued'; shipName?: string }
   | { type: 'trigger_counter_raid' }
   | { type: 'set_perf_mode'; perfMode: 'normal' | 'eco' }
+  | { type: 'set_boarding_tactic'; tactic: BoardingTactic }
+  | { type: 'extinguish_fire'; fireId?: string; roomId?: RoomId }
+  | { type: 'vent_room_fire'; roomId: RoomId }
+  | { type: 'start_wave_defense' }
+  | { type: 'stop_wave_defense' }
+  | { type: 'set_cosmetic_loadout'; petId?: string; trailId?: string; suitSkinId?: string }
   | { type: 'transfer_credits'; targetId: string; amount: number }
   | { type: 'galaxy_move'; x: number; y: number }
   | { type: 'galaxy_scan' }
@@ -1359,7 +1405,7 @@ export type ServerToClientMessage =
   | { type: 'player_left'; playerId: string }
   | { type: 'player_moved'; playerId: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null }
   | { type: 'player_moved_batch'; moves: { playerId: string; x: number; y: number; vx: number; vy: number; facing: number; isMoving: boolean; roomId: RoomId | null }[] }
-  | { type: 'player_updated'; playerId: string; name: string; colorId: string }
+  | { type: 'player_updated'; playerId: string; name: string; colorId: string; petId?: string; trailId?: string; suitSkinId?: string }
   | { type: 'player_emote'; playerId: string; emote: EmoteId; emoteUntil: number }
   | { type: 'chat_message'; message: ChatMessage }
   | { type: 'repair_state'; repairs: RepairRoundState; lastFixed?: { stationId: string; playerName: string } }

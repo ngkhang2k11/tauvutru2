@@ -670,9 +670,36 @@ export function applyLootFromEnemyRoom(
 }
 
 /**
+ * Returns true if coordinates lie on the boarding bridge outside the main ship walkability grid.
+ */
+export function isStrandedOnBridge(x: number, y: number): boolean {
+  return isPointOnBoardingBridge(x, y, 0) && !isPositionClear(x, y, PLAYER_RADIUS, null, false);
+}
+
+/**
+ * Safely pulls any players standing on the boarding bridge outside the hull back inside K-8's airlock floor.
+ */
+export function rescueStrandedBridgePlayers(players: Iterable<PlayerState>): PlayerState[] {
+  const rescued: PlayerState[] = [];
+  for (const p of players) {
+    if (!isStrandedOnBridge(p.x, p.y)) continue;
+    const land = getShipAirlockLanding((Math.random() - 0.5) * 44, 18 + Math.random() * 28);
+    p.x = land.x;
+    p.y = land.y;
+    p.vx = 0;
+    p.vy = 0;
+    p.isMoving = false;
+    p.roomId = getRoomAtPoint(land.x, land.y);
+    rescued.push(p);
+  }
+  return rescued;
+}
+
+/**
  * Retreats cleanly from boarding:
  * - Closes the airlock door
  * - Returns ALL friendly crew (including players & boarder AI) back to Tàu K-8
+ * - Pulls anyone standing on the boarding bridge safely inside K-8's airlock floor
  * - Automatically extracts ALL injured/downed teammates directly into Tàu K-8's Medbay so doctors/AI can heal them!
  */
 export function retreatFromBoarding(
@@ -690,6 +717,7 @@ export function retreatFromBoarding(
   let medOffset = 0;
   for (const p of players) {
     const wasOnEnemy = p.shipId === 'enemy';
+    const wasOnBridge = isStrandedOnBridge(p.x, p.y);
     p.shipId = 'k8';
     p.boardingRole = undefined;
     if (p.isDowned && !p.isDead) {
@@ -705,7 +733,7 @@ export function retreatFromBoarding(
       p.isMoving = false;
       extractedDowned.push(p);
       returnedPlayers.push(p);
-    } else if (wasOnEnemy) {
+    } else if (wasOnEnemy || wasOnBridge) {
       const clamped = clampToWalkable(
         SHIP_AIRLOCK.portalX + (Math.random() - 0.5) * 60,
         SHIP_AIRLOCK.portalY + 45 + Math.random() * 50,
@@ -714,6 +742,8 @@ export function retreatFromBoarding(
       );
       p.x = clamped.x;
       p.y = clamped.y;
+      p.vx = 0;
+      p.vy = 0;
       p.roomId = getRoomAtPoint(clamped.x, clamped.y);
       p.isMoving = false;
       returnedPlayers.push(p);
@@ -1430,7 +1460,7 @@ export function tickBoardingSimulation(
     if (needsRetreat) {
       if (en.shipId === 'k8') {
         const dAir = Math.hypot(SHIP_AIRLOCK.portalX - en.x, SHIP_AIRLOCK.portalY - en.y);
-        if (dAir <= 115 && !boarding.airlockOpen) {
+        if ((dAir <= 115 || isPointOnBoardingBridge(en.x, en.y, 0)) && !boarding.airlockOpen) {
           boarding.airlockOpen = true;
         }
         if (boarding.airlockOpen && en.y <= BOARDING_BRIDGE.crossY + 18 && Math.abs(en.x - BOARDING_BRIDGE.centerX) <= 75) {
@@ -2188,6 +2218,45 @@ export function tickBoardingSimulation(
     if (bot.boardingRole === 'boarder') {
       const hpNow = getUnitHp5(bot);
       const squadRole = bot.squadRole ?? 'assault';
+      const activeTactic = boarding.tactic ?? 'auto';
+
+      // Explicit player-issued squad tactics take priority over default auto behavior
+      if (activeTactic === 'retreat_k8') {
+        if (shipId === 'enemy') {
+          if (!boarding.airlockOpen) boarding.airlockOpen = true;
+          const distPortal = Math.hypot(bot.x - BOARDING_BRIDGE.centerX, bot.y - BOARDING_BRIDGE.crossY);
+          if (distPortal <= 68 && Math.abs(bot.x - BOARDING_BRIDGE.centerX) <= 75) {
+            const backPos = getShipAirlockLanding(((myIdx % 3) - 1) * 24, 18);
+            bot.shipId = 'k8';
+            bot.x = backPos.x;
+            bot.y = backPos.y;
+            bot.vx = 0;
+            bot.vy = 0;
+            result.movedPlayers.push(bot);
+          } else {
+            stepFriendlyBot(bot, BOARDING_BRIDGE.centerX, BOARDING_BRIDGE.crossY, 224, dtSec, now);
+            result.movedPlayers.push(bot);
+          }
+          continue;
+        }
+        const rallyX = SHIP_AIRLOCK.portalX + ((myIdx % 3) - 1) * 56;
+        const rallyY = SHIP_AIRLOCK.portalY + 92;
+        if (Math.hypot(rallyX - bot.x, rallyY - bot.y) > 48) {
+          stepFriendlyBot(bot, rallyX, rallyY, 210, dtSec, now);
+          result.movedPlayers.push(bot);
+        }
+        continue;
+      }
+
+      if (activeTactic === 'rally_bridge' && shipId === 'k8') {
+        const rallyX = BOARDING_BRIDGE.centerX + ((myIdx % 3) - 1) * 44;
+        const rallyY = boarding.airlockOpen ? SHIP_AIRLOCK.portalY - 8 : SHIP_AIRLOCK.portalY + 34;
+        if (Math.hypot(rallyX - bot.x, rallyY - bot.y) > 42) {
+          stepFriendlyBot(bot, rallyX, rallyY, 206, dtSec, now);
+          result.movedPlayers.push(bot);
+        }
+        continue;
+      }
 
       // Compute smart K-8 defenders when enemy raiders are on K-8:
       // - Guards always intercept raiders on K-8.

@@ -1,6 +1,7 @@
 import { getNearestAvailableMission, ROOM_MISSIONS } from '../shared/missions';
 import {
   BOARDING_BRIDGE,
+  clampToWalkable,
   getLocationLabel,
   getRoomAtPoint,
   isPointOnBoardingBridge,
@@ -26,8 +27,10 @@ import {
   ENEMY_LOOT_ROOMS,
   ENEMY_SABOTAGE_ROOMS,
   MAX_BOARDING_HP,
+  SHIP_AIRLOCK,
   getUnitHp5,
   isNearAirlock,
+  isStrandedOnBridge,
 } from '../shared/boarding';
 import {
   PLAYER_SPEED,
@@ -487,7 +490,32 @@ export class ShipGameEngine {
 
   setHazards(hazards: ShipHazardState | null): void {
     this.hazards = hazards;
+    this.rescueSelfFromClosedBridge();
     this.hudDirty = true;
+  }
+
+  private rescueSelfFromClosedBridge(): void {
+    const allowBridge = Boolean(this.hazards?.boarding?.active && this.hazards?.boarding?.airlockOpen);
+    if (allowBridge) return;
+    const self = this.players.get(this.selfId);
+    if (!self || !isStrandedOnBridge(self.x, self.y)) return;
+    const land = clampToWalkable(
+      SHIP_AIRLOCK.portalX,
+      SHIP_AIRLOCK.portalY + 28,
+      SHIP_AIRLOCK.portalX,
+      SHIP_AIRLOCK.portalY
+    );
+    self.x = land.x;
+    self.y = land.y;
+    self.vx = 0;
+    self.vy = 0;
+    self.isMoving = false;
+    self.roomId = getRoomAtPoint(land.x, land.y);
+    this.lastRoomId = self.roomId;
+    this.moveTarget = null;
+    this.hudDirty = true;
+    this.lastMoveSend = performance.now();
+    this.cb.onLocalMove(self.x, self.y, 0, 0, self.facing, false);
   }
 
   setSocialState(social: SocialState | null): void {
@@ -665,11 +693,19 @@ export class ShipGameEngine {
     }
   }
 
-  applyProfileUpdate(playerId: string, name: string, colorId: string): void {
+  applyProfileUpdate(
+    playerId: string,
+    name: string,
+    colorId: string,
+    cosmetics?: { petId?: string; trailId?: string; suitSkinId?: string }
+  ): void {
     const p = this.players.get(playerId);
     if (!p) return;
     p.name = name;
     p.colorId = colorId;
+    if (cosmetics?.petId) p.petId = cosmetics.petId as typeof p.petId;
+    if (cosmetics?.trailId) p.trailId = cosmetics.trailId as typeof p.trailId;
+    if (cosmetics?.suitSkinId) p.suitSkinId = cosmetics.suitSkinId as typeof p.suitSkinId;
     this.hudDirty = true;
   }
 
@@ -1172,6 +1208,10 @@ export class ShipGameEngine {
         ? null
         : getClosedRoomSet(this.socialState?.doorLocks, Date.now());
     const allowBridge = Boolean(this.hazards?.boarding?.active && this.hazards?.boarding?.airlockOpen);
+    if (!allowBridge && isStrandedOnBridge(self.x, self.y)) {
+      this.rescueSelfFromClosedBridge();
+      return;
+    }
     const next = moveWithCollision(self.x, self.y, vx * dt, vy * dt, undefined, closedRooms, allowBridge);
     self.x = next.x;
     self.y = next.y;

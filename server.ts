@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   BOT_REFILL_DELAY_MS,
+  canEmergencyOverrideDefense,
   canEmergencyOverrideOxygen,
   createBotBrain,
   findClearFollowPoint,
@@ -26,6 +27,18 @@ import {
   tickCrewBots,
   type BotBrainState,
 } from './src/shared/crewAi';
+import {
+  extinguishCabinFire,
+  spawnCabinFire,
+  tickCabinFires,
+  ventRoomToSuppressFire,
+} from './src/shared/cabinFire';
+import {
+  getWaveEnemySpec,
+  markWaveCleared,
+  startWaveDefense,
+  stopWaveDefense,
+} from './src/shared/waveDefense';
 import {
   GALAXY_CHAT_MAX_MESSAGES,
   GALAXY_DOCK_RANGE,
@@ -81,6 +94,8 @@ import {
   getNextSurpriseAmbushDelayMs,
   getUnitHp5,
   isNearAirlock,
+  isStrandedOnBridge,
+  rescueStrandedBridgePlayers,
   retreatFromBoarding,
   syncVitalsFromHp5,
   tickBoardingSimulation,
@@ -1469,7 +1484,10 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       if (entry.state.isDowned && !entry.state.isDead) return;
 
       const allowBridge = Boolean(room.hazards.boarding?.active && room.hazards.boarding?.airlockOpen);
-      const clamped = clampToWalkable(Number(msg.x), Number(msg.y), entry.state.x, entry.state.y, allowBridge);
+      const wasStrandedOnBridge = !allowBridge && isStrandedOnBridge(entry.state.x, entry.state.y);
+      const fallbackX = wasStrandedOnBridge ? SHIP_AIRLOCK.portalX : entry.state.x;
+      const fallbackY = wasStrandedOnBridge ? SHIP_AIRLOCK.portalY + 24 : entry.state.y;
+      const clamped = clampToWalkable(Number(msg.x), Number(msg.y), fallbackX, fallbackY, allowBridge);
       const closedRooms = getClosedRoomSet(room.doorLocks, now);
       if (!entry.state.isDead && entry.state.shipId !== 'enemy' && isBlockedByClosedDoor(clamped.x, clamped.y, PLAYER_RADIUS, closedRooms)) {
         return;
@@ -3741,6 +3759,35 @@ function handleClientMessage(client: ClientRecord, data: string): void {
         return;
       }
       boarding.airlockOpen = typeof msg.open === 'boolean' ? msg.open : !boarding.airlockOpen;
+      if (!boarding.airlockOpen) {
+        const rescued = rescueStrandedBridgePlayers(Array.from(room.players.values()).map((e) => e.state));
+        for (const rp of rescued) {
+          broadcast(room, {
+            type: 'player_rescue_state',
+            playerId: rp.id,
+            shipId: rp.shipId,
+            boardingRole: rp.boardingRole,
+            squadRole: rp.squadRole,
+            carryingEnemyId: rp.carryingEnemyId,
+            isDowned: rp.isDowned,
+            carrierIds: rp.carrierIds,
+            x: rp.x,
+            y: rp.y,
+            roomId: rp.roomId,
+          });
+          broadcast(room, {
+            type: 'player_moved',
+            playerId: rp.id,
+            x: rp.x,
+            y: rp.y,
+            vx: 0,
+            vy: 0,
+            facing: rp.facing,
+            isMoving: false,
+            roomId: rp.roomId,
+          });
+        }
+      }
       room.hazards = { ...room.hazards, boarding: { ...boarding } };
       broadcast(room, {
         type: 'hazard_state',
@@ -3757,6 +3804,35 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       const airlockPeer = getLinkedBattlePeer(room);
       if (airlockPeer && airlockPeer.hazards.boarding?.active) {
         airlockPeer.hazards.boarding.airlockOpen = boarding.airlockOpen;
+        if (!boarding.airlockOpen) {
+          const peerRescued = rescueStrandedBridgePlayers(Array.from(airlockPeer.players.values()).map((e) => e.state));
+          for (const rp of peerRescued) {
+            broadcast(airlockPeer, {
+              type: 'player_rescue_state',
+              playerId: rp.id,
+              shipId: rp.shipId,
+              boardingRole: rp.boardingRole,
+              squadRole: rp.squadRole,
+              carryingEnemyId: rp.carryingEnemyId,
+              isDowned: rp.isDowned,
+              carrierIds: rp.carrierIds,
+              x: rp.x,
+              y: rp.y,
+              roomId: rp.roomId,
+            });
+            broadcast(airlockPeer, {
+              type: 'player_moved',
+              playerId: rp.id,
+              x: rp.x,
+              y: rp.y,
+              vx: 0,
+              vy: 0,
+              facing: rp.facing,
+              isMoving: false,
+              roomId: rp.roomId,
+            });
+          }
+        }
         airlockPeer.hazards = { ...airlockPeer.hazards, boarding: { ...airlockPeer.hazards.boarding } };
         broadcast(airlockPeer, {
           type: 'hazard_state',
@@ -5110,6 +5186,164 @@ function handleClientMessage(client: ClientRecord, data: string): void {
       break;
     }
 
+    case 'set_boarding_tactic': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const boarding = ensureBoardingState(room.hazards);
+      if (!boarding.active) return;
+      const valid = new Set(['auto', 'rally_bridge', 'all_out', 'retreat_k8']);
+      const tactic = valid.has(msg.tactic) ? msg.tactic : 'auto';
+      boarding.tactic = tactic;
+      if (tactic === 'retreat_k8') boarding.airlockOpen = true;
+      room.hazards = { ...room.hazards, boarding: { ...boarding } };
+      const label =
+        tactic === 'rally_bridge'
+          ? 'Tập hợp tại cầu đổ bộ'
+          : tactic === 'all_out'
+          ? 'Tổng tấn công tàu địch'
+          : tactic === 'retreat_k8'
+          ? 'Rút toàn bộ quân về Tàu K-8'
+          : 'Tự động chiến đấu';
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'boarding_tactic',
+          message: `🎯 Lệnh đội hình: ${label}!`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'extinguish_fire': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead || entry.state.isDowned) return;
+      const removed = extinguishCabinFire(room.hazards, {
+        fireId: msg.fireId,
+        roomId: msg.roomId ?? entry.state.roomId ?? undefined,
+        playerX: entry.state.x,
+        playerY: entry.state.y,
+        maxRange: 260,
+      });
+      if (!removed) {
+        send(client.ws, { type: 'error', message: 'Không có đám cháy nào đủ gần để dập.' });
+        return;
+      }
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + 35;
+      room.hazards = { ...room.hazards, crewScore: room.hazards.crewScore + 45, fires: [...(room.hazards.fires ?? [])] };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'fire_extinguished',
+          message: `🧯 ${entry.state.name} đã dập tắt đám cháy ở ${getRoomById(removed.roomId)?.shortName ?? removed.roomId}! (+35đ)`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'vent_room_fire': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry || entry.state.isDead) return;
+      const res = ventRoomToSuppressFire(room.hazards, msg.roomId);
+      if (!res.ok) {
+        send(client.ws, { type: 'error', message: res.reason ?? 'Không thể xả khí dập lửa.' });
+        return;
+      }
+      entry.state.credits = (entry.state.credits ?? INITIAL_CREDITS) + 25;
+      room.hazards = { ...room.hazards, fires: [...(room.hazards.fires ?? [])] };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'fire_vented',
+          message: `💨 ${entry.state.name} đã xả khí dập lửa tại ${getRoomById(msg.roomId)?.shortName ?? msg.roomId}! (-${res.oxygenCost}% O₂)`,
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'start_wave_defense': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const wd = startWaveDefense(room.hazards, now);
+      room.hazards = { ...room.hazards, waveDefense: { ...wd } };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'wave_defense',
+          message: '🛡️ Chế độ Thủ thành theo đợt đã kích hoạt! Chuẩn bị đón Đợt 1 sau 5 giây!',
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'stop_wave_defense': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      stopWaveDefense(room.hazards);
+      room.hazards = { ...room.hazards, waveDefense: room.hazards.waveDefense ? { ...room.hazards.waveDefense } : undefined };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'wave_defense',
+          message: '⏹️ Đã tạm dừng chế độ Thủ thành theo đợt.',
+          timestamp: now,
+        },
+      });
+      break;
+    }
+
+    case 'set_cosmetic_loadout': {
+      if (!client.roomCode) return;
+      const room = rooms.get(client.roomCode);
+      if (!room) return;
+      const entry = room.players.get(client.id);
+      if (!entry) return;
+      const allowedPets = new Set(['none', 'drone_orb', 'star_cat', 'nebula_jelly', 'mini_rocket']);
+      const allowedTrails = new Set(['none', 'spark', 'frost', 'aurora']);
+      const allowedSkins = new Set(['standard', 'gold', 'neon', 'starlight']);
+      if (msg.petId && allowedPets.has(msg.petId)) {
+        entry.state.petId = msg.petId as typeof entry.state.petId;
+      }
+      if (msg.trailId && allowedTrails.has(msg.trailId)) {
+        entry.state.trailId = msg.trailId as typeof entry.state.trailId;
+      }
+      if (msg.suitSkinId && allowedSkins.has(msg.suitSkinId)) {
+        entry.state.suitSkinId = msg.suitSkinId as typeof entry.state.suitSkinId;
+      }
+      broadcast(room, {
+        type: 'player_updated',
+        playerId: entry.state.id,
+        name: entry.state.name,
+        colorId: entry.state.colorId,
+        petId: entry.state.petId,
+        trailId: entry.state.trailId,
+        suitSkinId: entry.state.suitSkinId,
+      });
+      break;
+    }
+
     case 'transfer_credits': {
       if (!client.roomCode) return;
       const room = rooms.get(client.roomCode);
@@ -5729,7 +5963,8 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
       if (mission.type === 'cook' && botEntry.state.job !== 'chef') continue;
       if (
         !canJobDoMission(botEntry.state.job, mission.roomId).ok &&
-        !canEmergencyOverrideOxygen(botEntry.state, room.hazards, mission.roomId)
+        !canEmergencyOverrideOxygen(botEntry.state, room.hazards, mission.roomId) &&
+        !canEmergencyOverrideDefense(botEntry.state, room.hazards, mission.roomId, now)
       ) {
         continue;
       }
@@ -6127,6 +6362,87 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
     }
   }
 
+  // Tick active cabin fires & Wave Defense independently of whether a boarding fight is already open
+  if (room.hazards.fires && room.hazards.fires.length > 0 && !room.meeting?.active && !room.matchEnd) {
+    const fTick = tickCabinFires(
+      room.hazards,
+      Array.from(room.players.values()).map((e) => e.state),
+      now,
+      dtSec
+    );
+    if (fTick.spreadFires.length > 0) {
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: { ...room.hazards, fires: [...room.hazards.fires] },
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'fire_started',
+          message: `🔥 Đám cháy đã lan sang ${getRoomById(fTick.spreadFires[0].roomId)?.shortName ?? fTick.spreadFires[0].roomId}!`,
+          timestamp: now,
+        },
+      });
+    }
+    for (const burnedId of fTick.burnedPlayerIds) {
+      const bp = room.players.get(burnedId);
+      if (bp?.state.vitals) {
+        broadcast(room, { type: 'player_vitals', playerId: burnedId, vitals: bp.state.vitals });
+      }
+    }
+  }
+
+  if (room.hazards.waveDefense?.active && !room.meeting?.active && !room.matchEnd) {
+    const wd = room.hazards.waveDefense;
+    if (wd.phase === 'prep' && now >= wd.nextWaveAt && !room.hazards.boarding?.active) {
+      const spec = getWaveEnemySpec(wd.wave);
+      wd.phase = 'combat';
+      const docked = dockEnemyShip(
+        room.hazards,
+        Array.from(room.players.values()).map((e) => e.state),
+        now,
+        spec.shipName,
+        spec.maxHullHp,
+        spec.isBoss
+      );
+      docked.boarding.airlockOpen = true;
+      room.hazards = { ...room.hazards, boarding: { ...docked.boarding }, waveDefense: { ...wd } };
+      if (spec.spawnZombieNest && !room.hazards.fires?.length) {
+        spawnCabinFire(room.hazards, now);
+      }
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'wave_defense',
+          message: `🌊 Đợt ${wd.wave}: ${spec.shipName} đang áp sát! Cửa cầu đổ bộ đã mở!`,
+          timestamp: now,
+        },
+      });
+    } else if (wd.phase === 'combat' && !room.hazards.boarding?.active) {
+      const cleared = markWaveCleared(room.hazards, now);
+      for (const e of room.players.values()) {
+        if (!e.state.isDead) {
+          e.state.credits = (e.state.credits ?? INITIAL_CREDITS) + cleared.rewardCredits;
+        }
+      }
+      room.hazards = {
+        ...room.hazards,
+        crewScore: room.hazards.crewScore + cleared.rewardScore,
+        waveDefense: { ...room.hazards.waveDefense! },
+      };
+      broadcast(room, {
+        type: 'hazard_state',
+        hazards: room.hazards,
+        event: {
+          id: crypto.randomUUID(),
+          kind: 'wave_defense',
+          message: `✅ Vượt qua Đợt ${cleared.clearedWave}! Thưởng +${cleared.rewardCredits}đ · Đợt ${cleared.nextWave} tới sau 18s!`,
+          timestamp: now,
+        },
+      });
+    }
+  }
+
   if (room.hazards.boarding?.active && !room.meeting?.active && !room.matchEnd) {
     const peerRoom = getLinkedBattlePeer(room);
     const isLinkedPvp = Boolean(peerRoom);
@@ -6207,7 +6523,7 @@ function runBotStepForRoom(room: RoomRecord, now: number, dtSec: number): void {
         peerBoarding.lastSummary = defeatSummary;
         for (const pe of peerRoom.players.values()) {
           pe.state.carryingEnemyId = null;
-          if (pe.state.shipId === 'enemy') {
+          if (pe.state.shipId === 'enemy' || isStrandedOnBridge(pe.state.x, pe.state.y)) {
             pe.state.shipId = 'k8';
             pe.state.x = SHIP_AIRLOCK.portalX;
             pe.state.y = SHIP_AIRLOCK.portalY;
@@ -6805,16 +7121,19 @@ async function startServer(): Promise<void> {
         const br = spawnHullBreaches(room.hazards, now, crackCount, 'asteroid');
         room.hazards = br.state;
         const brCount = br.spawned.length;
+        const ignitedFire = Math.random() < 0.45 ? spawnCabinFire(room.hazards, now) : null;
         broadcast(room, { type: 'repair_state', repairs: room.repairs });
         broadcast(room, {
           type: 'hazard_state',
           hazards: room.hazards,
           event: {
             id: crypto.randomUUID(),
-            kind: spawnedOutbreak ? 'outbreak_started' : 'asteroid_impact',
-            message: spawnedOutbreak
+            kind: ignitedFire ? 'fire_started' : spawnedOutbreak ? 'outbreak_started' : 'asteroid_impact',
+            message: `${spawnedOutbreak
               ? `Thiên thạch va vào tàu (+${totalAdded} lỗi, nứt ${brCount} chỗ O₂) và phát tán Ổ VIRUS!`
-              : `Thiên thạch va vào tàu! +${totalAdded} lỗi & nứt ${brCount} chỗ đang xì O₂ rất nhanh!`,
+              : `Thiên thạch va vào tàu! +${totalAdded} lỗi & nứt ${brCount} chỗ đang xì O₂ rất nhanh!`}${
+                ignitedFire ? ` 🔥 Cháy tại ${getRoomById(ignitedFire.roomId)?.shortName ?? ignitedFire.roomId}!` : ''
+              }`,
             timestamp: now,
           },
         });
