@@ -3,11 +3,12 @@ import type { MatchEndState } from '../shared/types';
 
 interface MatchEndModalProps {
   matchEnd: MatchEndState;
+  bonusCoinsAwarded?: number;
   onRestart: () => void;
   onLeave: () => void;
 }
 
-export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalProps) {
+export function MatchEndModal({ matchEnd, bonusCoinsAwarded = 0, onRestart, onLeave }: MatchEndModalProps) {
   const crewWon = matchEnd.winner === 'crew';
   const zombiesWon = matchEnd.winner === 'zombies';
 
@@ -85,6 +86,13 @@ export function MatchEndModal({ matchEnd, onRestart, onLeave }: MatchEndModalPro
               : 'SÁT NHÂN THẮNG'}
           </h2>
           <p className="mt-1.5 text-sm text-slate-300">{reasonText}</p>
+
+          {bonusCoinsAwarded > 0 && (
+            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-500/15 px-3.5 py-1 text-xs font-bold text-amber-200">
+              <span>🪙</span>
+              <span>Thưởng đóng góp & MVP: +{bonusCoinsAwarded} xu vinh danh</span>
+            </div>
+          )}
 
           {matchEnd.impostorNames.length > 0 && (
             <div className="mt-4 rounded-xl border border-slate-700/70 bg-slate-900/75 p-3">

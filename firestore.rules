@@ -1,0 +1,318 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidFriendCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBoundedInt(val, maxVal) {
+      return val is int && val >= 0 && val <= maxVal;
+    }
+
+    function isValidCareerStats(stats) {
+      return stats is map
+        && stats.keys().hasAll([
+          'matchesPlayed', 'matchesWon', 'enemiesDefeated', 'asteroidsCleared',
+          'firesExtinguished', 'survivorsRescued', 'bestWave', 'totalCreditsEarned', 'rankPoints'
+        ])
+        && stats.keys().hasOnly([
+          'matchesPlayed', 'matchesWon', 'enemiesDefeated', 'asteroidsCleared',
+          'firesExtinguished', 'survivorsRescued', 'bestWave', 'totalCreditsEarned', 'rankPoints'
+        ])
+        && isBoundedInt(stats.matchesPlayed, 1000000)
+        && isBoundedInt(stats.matchesWon, 1000000)
+        && isBoundedInt(stats.enemiesDefeated, 10000000)
+        && isBoundedInt(stats.asteroidsCleared, 10000000)
+        && isBoundedInt(stats.firesExtinguished, 10000000)
+        && isBoundedInt(stats.survivorsRescued, 10000000)
+        && isBoundedInt(stats.bestWave, 10000)
+        && isBoundedInt(stats.totalCreditsEarned, 100000000)
+        && isBoundedInt(stats.rankPoints, 100000000);
+    }
+
+    function isValidSuitColor(colorId) {
+      return colorId is string
+        && colorId.size() >= 1
+        && colorId.size() <= 24
+        && colorId.matches('^[a-z0-9_]+$')
+        && colorId in [
+          'sky', 'coral', 'amber', 'jade', 'lavender', 'tangerine', 'ivory', 'rose',
+          'cyan', 'lime', 'indigo', 'teal', 'crimson', 'gold', 'slate', 'fuchsia',
+          'emerald', 'scarlet', 'navy', 'violet', 'mint', 'peach', 'magenta', 'sun',
+          'aqua', 'olive', 'bronze', 'plum', 'cobalt', 'wine', 'sand', 'obsidian'
+        ];
+    }
+
+    function isValidPlayerProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'shipName', 'colorId', 'coins', 'stats',
+          'unlockedPets', 'unlockedTrails', 'unlockedSkins',
+          'equippedPet', 'equippedTrail', 'equippedSkin', 'unlockedLogIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'shipName', 'colorId', 'coins', 'stats',
+          'unlockedPets', 'unlockedTrails', 'unlockedSkins',
+          'equippedPet', 'equippedTrail', 'equippedSkin', 'unlockedLogIds',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 16
+        && data.shipName is string
+        && data.shipName.size() <= 22
+        && isValidSuitColor(data.colorId)
+        && isBoundedInt(data.coins, 10000000)
+        && isValidCareerStats(data.stats)
+        && data.unlockedPets is list
+        && data.unlockedPets.size() >= 1
+        && data.unlockedPets.size() <= 16
+        && data.unlockedPets.hasOnly(['none', 'drone_orb', 'star_cat', 'nebula_jelly', 'mini_rocket'])
+        && data.unlockedTrails is list
+        && data.unlockedTrails.size() >= 1
+        && data.unlockedTrails.size() <= 16
+        && data.unlockedTrails.hasOnly(['none', 'spark', 'frost', 'aurora'])
+        && data.unlockedSkins is list
+        && data.unlockedSkins.size() >= 1
+        && data.unlockedSkins.size() <= 16
+        && data.unlockedSkins.hasOnly(['standard', 'gold', 'neon', 'starlight'])
+        && data.equippedPet is string
+        && data.equippedPet.size() <= 24
+        && data.equippedPet in ['none', 'drone_orb', 'star_cat', 'nebula_jelly', 'mini_rocket']
+        && data.equippedPet in data.unlockedPets
+        && data.equippedTrail is string
+        && data.equippedTrail.size() <= 24
+        && data.equippedTrail in ['none', 'spark', 'frost', 'aurora']
+        && data.equippedTrail in data.unlockedTrails
+        && data.equippedSkin is string
+        && data.equippedSkin.size() <= 24
+        && data.equippedSkin in ['standard', 'gold', 'neon', 'starlight']
+        && data.equippedSkin in data.unlockedSkins
+        && data.unlockedLogIds is list
+        && data.unlockedLogIds.size() <= 20
+        && (data.unlockedLogIds.size() == 0 || (data.unlockedLogIds[0] is string && data.unlockedLogIds[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'shipName', 'colorId',
+          'rankPoints', 'bestWave', 'enemiesDefeated', 'matchesWon',
+          'isPublic', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'shipName', 'colorId',
+          'rankPoints', 'bestWave', 'enemiesDefeated', 'matchesWon',
+          'isPublic', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 16
+        && data.shipName is string
+        && data.shipName.size() <= 22
+        && isValidSuitColor(data.colorId)
+        && isBoundedInt(data.rankPoints, 100000000)
+        && isBoundedInt(data.bestWave, 10000)
+        && isBoundedInt(data.enemiesDefeated, 10000000)
+        && isBoundedInt(data.matchesWon, 1000000)
+        && data.isPublic == true
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendCodeCard(data, code) {
+      return data.keys().hasAll([
+          'code', 'ownerUid', 'displayName', 'shipName', 'colorId', 'currentRoomCode', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerUid', 'displayName', 'shipName', 'colorId', 'currentRoomCode', 'updatedAt'
+        ])
+        && isValidFriendCode(data.code)
+        && data.code == code
+        && data.ownerUid is string
+        && isValidId(data.ownerUid)
+        && data.ownerUid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 16
+        && data.shipName is string
+        && data.shipName.size() <= 22
+        && isValidSuitColor(data.colorId)
+        && data.currentRoomCode is string
+        && data.currentRoomCode.size() <= 8
+        && data.currentRoomCode.matches('^[A-Z0-9]*$')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriendEdge(data, friendUid) {
+      return data.keys().hasAll(['friendUid', 'friendCode', 'displayName', 'addedAt'])
+        && data.keys().hasOnly(['friendUid', 'friendCode', 'displayName', 'addedAt'])
+        && data.friendUid is string
+        && isValidId(data.friendUid)
+        && data.friendUid == friendUid
+        && data.friendUid != request.auth.uid
+        && isValidFriendCode(data.friendCode)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 16
+        && data.addedAt is timestamp;
+    }
+
+    match /players/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isVerifiedUser()
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isVerifiedUser()
+        && isValidId(userId)
+        && isValidPlayerProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shipName', 'colorId', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'coins', 'stats', 'unlockedPets', 'unlockedTrails', 'unlockedSkins',
+            'equippedPet', 'equippedTrail', 'equippedSkin', 'unlockedLogIds', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'shipName', 'colorId', 'coins', 'stats',
+            'unlockedPets', 'unlockedTrails', 'unlockedSkins',
+            'equippedPet', 'equippedTrail', 'equippedSkin', 'unlockedLogIds', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId)
+        && isVerifiedUser()
+        && isValidId(userId);
+
+      // Owner-only friend list subcollection (Master Gate checks parent doc exists)
+      match /friends/{friendUid} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(friendUid);
+        allow list: if isOwner(userId) && isValidId(userId);
+        allow create: if isOwner(userId)
+          && isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(friendUid)
+          && isValidFriendEdge(incoming(), friendUid)
+          && incoming().addedAt == request.time
+          && exists(/databases/$(database)/documents/players/$(userId))
+          && exists(/databases/$(database)/documents/friendCodes/$(incoming().friendCode));
+        allow update: if isOwner(userId)
+          && isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(friendUid)
+          && isValidFriendEdge(incoming(), friendUid)
+          && incoming().friendUid == existing().friendUid
+          && incoming().addedAt == existing().addedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode']);
+        allow delete: if isOwner(userId)
+          && isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(friendUid);
+      }
+    }
+
+    // Global leaderboard: non-PII, signed-in bounded list queries only, owner-only writes
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn()
+        && resource.data.isPublic == true
+        && request.query.limit <= 25;
+
+      allow create: if isOwner(userId)
+        && isVerifiedUser()
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isVerifiedUser()
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'shipName', 'colorId',
+          'rankPoints', 'bestWave', 'enemiesDefeated', 'matchesWon',
+          'isPublic', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isVerifiedUser() && isValidId(userId);
+    }
+
+    // Short friend invite code lookup cards (no listing/scraping)
+    match /friendCodes/{code} {
+      allow get: if isSignedIn() && isValidFriendCode(code);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isVerifiedUser()
+        && isValidFriendCode(code)
+        && isValidFriendCodeCard(incoming(), code)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isVerifiedUser()
+        && isValidFriendCode(code)
+        && isValidFriendCodeCard(incoming(), code)
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['currentRoomCode', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shipName', 'colorId', 'currentRoomCode', 'updatedAt'])
+        );
+
+      allow delete: if isSignedIn()
+        && isVerifiedUser()
+        && isValidFriendCode(code)
+        && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

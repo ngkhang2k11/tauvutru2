@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Private astronaut account profile, cosmetics, career stats, and unlocked story logs owned strictly by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "shipName": { "type": "string", "maxLength": 22 },
+        "colorId": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "coins": { "type": "number" },
+        "stats": { "type": "object" },
+        "unlockedPets": { "type": "array" },
+        "unlockedTrails": { "type": "array" },
+        "unlockedSkins": { "type": "array" },
+        "equippedPet": { "type": "string", "maxLength": 24 },
+        "equippedTrail": { "type": "string", "maxLength": 24 },
+        "equippedSkin": { "type": "string", "maxLength": 24 },
+        "unlockedLogIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "shipName", "colorId", "coins", "stats",
+        "unlockedPets", "unlockedTrails", "unlockedSkins",
+        "equippedPet", "equippedTrail", "equippedSkin", "unlockedLogIds",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public high-score entry (no PII) updated only when a player breaks a personal record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "shipName": { "type": "string", "maxLength": 22 },
+        "colorId": { "type": "string", "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "rankPoints": { "type": "number" },
+        "bestWave": { "type": "number" },
+        "enemiesDefeated": { "type": "number" },
+        "matchesWon": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "shipName", "colorId",
+        "rankPoints", "bestWave", "enemiesDefeated", "matchesWon",
+        "isPublic", "updatedAt"
+      ]
+    },
+    "FriendCodeCard": {
+      "title": "FriendCodeCard",
+      "description": "Lookup card mapping a 6-character astronaut invite code to display identity and current active room code (no PII).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "shipName": { "type": "string", "maxLength": 22 },
+        "colorId": { "type": "string", "maxLength": 24, "pattern": "^[a-z0-9_]+$" },
+        "currentRoomCode": { "type": "string", "maxLength": 8, "pattern": "^[A-Z0-9]*$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "ownerUid", "displayName", "shipName", "colorId", "currentRoomCode", "updatedAt"]
+    },
+    "FriendEdge": {
+      "title": "FriendEdge",
+      "description": "Private owner-managed friend link pointing to another astronaut's invite code.",
+      "type": "object",
+      "properties": {
+        "friendUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "friendCode": { "type": "string", "minLength": 6, "maxLength": 6, "pattern": "^[A-Z0-9]{6}$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "addedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["friendUid", "friendCode", "displayName", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/players/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Owner-only astronaut profile with no PII."
+    },
+    "/players/{userId}/friends/{friendUid}": {
+      "schema": { "$ref": "#/entities/FriendEdge" },
+      "description": "Owner-only friend list entries."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Global leaderboard records (publicly readable by signed-in users with limit <= 25, owner-only writes)."
+    },
+    "/friendCodes/{code}": {
+      "schema": { "$ref": "#/entities/FriendCodeCard" },
+      "description": "Exact-code lookup cards for friend invites and quick room joining (list disabled)."
+    }
+  }
+}

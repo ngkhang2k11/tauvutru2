@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Award, BookOpen, ChevronDown, ChevronUp, SlidersHorizontal, Trophy, User } from 'lucide-react';
 import { DEFAULT_ROOM_SETTINGS } from '../shared/enhancements';
 import { SUIT_COLORS, type DifficultyLevel, type GameMode, type RoomSettings } from '../shared/types';
 import { normalizeRoomCode } from '../shared/physics';
@@ -14,6 +14,13 @@ interface TitleScreenProps {
   onCreateRoom: (name: string, colorId: string, gameMode: GameMode, settings?: RoomSettings, shipName?: string) => void;
   onJoinRoom: (roomCode: string, name: string, colorId: string) => void;
   onOpenStory?: () => void;
+  onOpenCareer?: () => void;
+  onOpenAccount?: () => void;
+  onOpenSocialHub?: () => void;
+  dailyBadgeCount?: number;
+  accountLabel?: string | null;
+  accountSignedIn?: boolean;
+  careerCoins?: number;
   unlockedLogCount?: number;
 }
 
@@ -39,6 +46,13 @@ export function TitleScreen({
   onCreateRoom,
   onJoinRoom,
   onOpenStory,
+  onOpenCareer,
+  onOpenAccount,
+  onOpenSocialHub,
+  dailyBadgeCount = 0,
+  accountLabel = null,
+  accountSignedIn = false,
+  careerCoins,
   unlockedLogCount = 0,
 }: TitleScreenProps) {
   const [name, setName] = useState(initialName);
@@ -49,6 +63,18 @@ export function TitleScreen({
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<RoomSettings>({ ...DEFAULT_ROOM_SETTINGS });
+
+  useEffect(() => {
+    setName(initialName);
+  }, [initialName]);
+
+  useEffect(() => {
+    setShipName(initialShipName);
+  }, [initialShipName]);
+
+  useEffect(() => {
+    setColorId(initialColorId);
+  }, [initialColorId]);
 
   const handleModeChange = (next: GameMode) => {
     setGameMode(next);
@@ -413,19 +439,65 @@ export function TitleScreen({
         <span>
           Máy tính: WASD / Mũi tên hoặc nhấn sàn để đi · M mở bản đồ · Điện thoại: Cần gạt trái hoặc chạm để đi
         </span>
-        {onOpenStory && (
-          <button
-            type="button"
-            onClick={onOpenStory}
-            className="hud-surface flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span>Cốt truyện K-8</span>
-            {unlockedLogCount > 0 && (
-              <span className="font-mono text-[10px] text-amber-300">{unlockedLogCount}/6</span>
-            )}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenAccount && (
+            <button
+              type="button"
+              onClick={onOpenAccount}
+              className={`hud-surface flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors hover:text-white ${
+                accountSignedIn
+                  ? 'border-emerald-400/50 text-emerald-200 hover:border-emerald-300'
+                  : 'border-sky-400/45 text-sky-200 hover:border-sky-300'
+              }`}
+            >
+              <User className="h-3.5 w-3.5" />
+              <span className="max-w-[110px] truncate">
+                {accountSignedIn ? accountLabel || 'Tài khoản' : 'Đăng nhập'}
+              </span>
+            </button>
+          )}
+          {onOpenSocialHub && (
+            <button
+              type="button"
+              onClick={onOpenSocialHub}
+              className="hud-surface flex items-center gap-1.5 rounded-lg border border-fuchsia-400/45 px-3 py-1.5 text-xs font-semibold text-fuchsia-200 transition-colors hover:border-fuchsia-300 hover:text-white"
+            >
+              <Trophy className="h-3.5 w-3.5 text-amber-300" />
+              <span>Nhiệm vụ & Top</span>
+              {dailyBadgeCount > 0 && (
+                <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">
+                  {dailyBadgeCount}
+                </span>
+              )}
+            </button>
+          )}
+          {onOpenCareer && (
+            <button
+              type="button"
+              onClick={onOpenCareer}
+              className="hud-surface flex items-center gap-1.5 rounded-lg border border-amber-400/45 px-3 py-1.5 text-xs font-semibold text-amber-200 transition-colors hover:border-amber-300 hover:text-white"
+            >
+              <Award className="h-3.5 w-3.5 text-amber-400" />
+              <span>Trang bị & Pet</span>
+              {typeof careerCoins === 'number' && (
+                <span className="font-mono text-[10px] text-amber-300">{careerCoins} xu</span>
+              )}
+            </button>
+          )}
+          {onOpenStory && (
+            <button
+              type="button"
+              onClick={onOpenStory}
+              className="hud-surface flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-sky-200 transition-colors hover:border-sky-400 hover:text-white"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>Cốt truyện K-8</span>
+              {unlockedLogCount > 0 && (
+                <span className="font-mono text-[10px] text-amber-300">{unlockedLogCount}/6</span>
+              )}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

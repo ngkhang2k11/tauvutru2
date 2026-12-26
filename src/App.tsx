@@ -22,7 +22,46 @@ const ShipMapModal = lazy(() => import('./components/ShipMapModal').then((m) => 
 const ShipUpgradesModal = lazy(() => import('./components/ShipUpgradesModal').then((m) => ({ default: m.ShipUpgradesModal })));
 const StoryCodexModal = lazy(() => import('./components/StoryCodexModal').then((m) => ({ default: m.StoryCodexModal })));
 const VentTravelModal = lazy(() => import('./components/VentTravelModal').then((m) => ({ default: m.VentTravelModal })));
+const AccountModal = lazy(() => import('./components/AccountModal').then((m) => ({ default: m.AccountModal })));
+const SocialHubModal = lazy(() => import('./components/SocialHubModal').then((m) => ({ default: m.SocialHubModal })));
+const BlackMarketModal = lazy(() => import('./components/BlackMarketModal').then((m) => ({ default: m.BlackMarketModal })));
 const VoyageHubModal = lazy(() => import('./components/VoyageHubModal').then((m) => ({ default: m.VoyageHubModal })));
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { auth, googleProvider, isQuotaExceededError } from './firebase/client';
+import {
+  createCloudPlayerProfile,
+  deleteCloudPlayerProfile,
+  fetchCloudPlayerProfile,
+  saveCloudIdentity,
+  saveCloudProgress,
+  type PlayerIdentityDraft,
+} from './firebase/playerStore';
+import {
+  syncLeaderboardIfImproved,
+  updateMyFriendRoomCode,
+  upsertMyFriendCard,
+} from './firebase/socialStore';
+import {
+  advanceDailyMission,
+  claimDailyMission,
+  claimDailyStreak,
+  getBlackMarketCost,
+  loadBlackMarketLevels,
+  loadDailyState,
+  saveBlackMarketLevels,
+  type BlackMarketKey,
+  type BlackMarketLevels,
+  type DailyState,
+} from './shared/dailyAndBlackMarket';
 import { ShipNetworkClient } from './game/network';
 import { sound } from './game/sound';
 import { CREW_SPECIALTY_META } from './shared/enhancements';
@@ -48,6 +87,7 @@ import {
   awardCareerProgress,
   loadCareerProfile,
   purchaseOrEquipCosmetic,
+  saveCareerProfile,
   type CareerProfile,
 } from './shared/careerAndCosmetics';
 import type {
@@ -112,6 +152,27 @@ export default function App() {
   const [helmMode, setHelmMode] = useState<'map' | 'flight'>('map');
   const [careerOpen, setCareerOpen] = useState(false);
   const [careerProfile, setCareerProfile] = useState<CareerProfile>(() => loadCareerProfile());
+  const [socialHubOpen, setSocialHubOpen] = useState(false);
+  const [blackMarketOpen, setBlackMarketOpen] = useState(false);
+  const [dailyState, setDailyState] = useState<DailyState>(() => loadDailyState());
+  const [blackMarketLevels, setBlackMarketLevels] = useState<BlackMarketLevels>(() => loadBlackMarketLevels());
+  const [matchBonusCoins, setMatchBonusCoins] = useState(0);
+  const blackMarketRef = useRef(blackMarketLevels);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [dirtySync, setDirtySync] = useState(false);
+  const cloudReadyRef = useRef(false);
+  const careerRef = useRef(careerProfile);
+  const unlockedLogsRef = useRef(unlockedLogIds);
+  const lastSyncedProgressSigRef = useRef('');
+  const lastSyncedIdentitySigRef = useRef('');
   const [voyageOpen, setVoyageOpen] = useState(false);
   const [planetOpen, setPlanetOpen] = useState(false);
   const [planetLandCount, setPlanetLandCount] = useState(0);
@@ -526,9 +587,11 @@ export default function App() {
             engineRef.current?.triggerImpactShake();
           } else if (event.kind === 'fire_extinguished' || event.kind === 'fire_vented') {
             sound.playExtinguish();
+            const foamBonus = (blackMarketRef.current.rapid_foam ?? 0) * 10;
             setCareerProfile((prev) =>
-              awardCareerProgress(prev, { firesExtinguished: 1, rankPoints: 15 }, 20)
+              awardCareerProgress(prev, { firesExtinguished: 1, rankPoints: 15 }, 20 + foamBonus)
             );
+            setDailyState((prev) => advanceDailyMission(prev, 'fire', 1));
           } else if (event.kind === 'boarding_tactic') {
             sound.playRadioAlert('normal');
           } else if (event.kind === 'wave_defense') {
@@ -541,20 +604,24 @@ export default function App() {
                   15
                 )
               );
+              setDailyState((prev) => advanceDailyMission(prev, 'wave', 1));
             }
           }
           if (event.kind === 'asteroid_defeated') {
             setCareerProfile((prev) =>
               awardCareerProgress(prev, { asteroidsCleared: 1, rankPoints: 10 }, 12)
             );
+            setDailyState((prev) => advanceDailyMission(prev, 'asteroid', 1));
           } else if (event.kind === 'boarding_victory') {
             setCareerProfile((prev) =>
               awardCareerProgress(prev, { enemiesDefeated: 2, matchesWon: 1, rankPoints: 35 }, 45)
             );
+            setDailyState((prev) => advanceDailyMission(prev, 'enemy', 2));
           } else if (event.kind === 'sos_rescued') {
             setCareerProfile((prev) =>
               awardCareerProgress(prev, { survivorsRescued: 1, rankPoints: 20 }, 25)
             );
+            setDailyState((prev) => advanceDailyMission(prev, 'rescue', 1));
           }
         }
       },
@@ -702,6 +769,9 @@ export default function App() {
     ventPanelOpen ||
     helmOpen ||
     careerOpen ||
+    socialHubOpen ||
+    blackMarketOpen ||
+    accountOpen ||
     voyageOpen ||
     planetOpen ||
     jobHallOpen ||
@@ -724,6 +794,488 @@ export default function App() {
       suitSkinId: careerProfile.equippedSkin,
     });
   }, [phase, careerProfile.equippedPet, careerProfile.equippedTrail, careerProfile.equippedSkin]);
+
+  useEffect(() => {
+    careerRef.current = careerProfile;
+  }, [careerProfile]);
+
+  useEffect(() => {
+    blackMarketRef.current = blackMarketLevels;
+  }, [blackMarketLevels]);
+
+  useEffect(() => {
+    unlockedLogsRef.current = unlockedLogIds;
+  }, [unlockedLogIds]);
+
+  const computeProgressSig = useCallback((career: CareerProfile, logs: string[]) => {
+    return JSON.stringify({
+      c: career.coins,
+      s: career.stats,
+      p: career.unlockedPets,
+      t: career.unlockedTrails,
+      k: career.unlockedSkins,
+      ep: career.equippedPet,
+      et: career.equippedTrail,
+      es: career.equippedSkin,
+      l: logs,
+    });
+  }, []);
+
+  const flushCloudProgress = useCallback(
+    async (overrideCareer?: CareerProfile, overrideLogs?: string[]) => {
+      const uid = auth.currentUser?.uid;
+      if (!uid || !cloudReadyRef.current) return;
+      const nextCareer = overrideCareer ?? careerRef.current;
+      const nextLogs = overrideLogs ?? unlockedLogsRef.current;
+      const sig = computeProgressSig(nextCareer, nextLogs);
+      if (sig === lastSyncedProgressSigRef.current) {
+        setDirtySync(false);
+        return;
+      }
+      setSyncStatus('saving');
+      setAccountError(null);
+      try {
+        await saveCloudProgress(uid, nextCareer, nextLogs);
+        lastSyncedProgressSigRef.current = sig;
+        setDirtySync(false);
+        setSyncStatus('saved');
+      } catch (err) {
+        setSyncStatus('error');
+        setAccountError(
+          isQuotaExceededError(err)
+            ? 'Đã chạm giới hạn lượt ghi miễn phí hôm nay. Dữ liệu vẫn lưu an toàn trên máy.'
+            : 'Chưa thể đồng bộ tiến trình lên đám mây.'
+        );
+      }
+    },
+    [computeProgressSig]
+  );
+
+  const mapAuthErrorMessage = useCallback((err: unknown): string => {
+    const code = (err as { code?: string })?.code ?? '';
+    switch (code) {
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return 'Email hoặc mật khẩu chưa đúng.';
+      case 'auth/email-already-in-use':
+        return 'Email này đã được đăng ký. Hãy chuyển sang mục Đăng nhập.';
+      case 'auth/weak-password':
+        return 'Mật khẩu quá yếu (cần tối thiểu 6 ký tự).';
+      case 'auth/invalid-email':
+        return 'Địa chỉ email không hợp lệ.';
+      case 'auth/too-many-requests':
+        return 'Bạn thao tác quá nhanh. Vui lòng đợi ít phút rồi thử lại.';
+      case 'auth/operation-not-allowed':
+        return 'Chưa bật đăng nhập Email/Password trong Firebase Console.';
+      case 'auth/popup-blocked':
+        return 'Trình duyệt đã chặn cửa sổ đăng nhập Google. Vui lòng cho phép popup.';
+      case 'auth/popup-closed-by-user':
+      case 'auth/cancelled-popup-request':
+        return '';
+      default:
+        return 'Không thể xác thực tài khoản. Vui lòng thử lại.';
+    }
+  }, []);
+
+  const hydrateVerifiedUser = useCallback(
+    async (user: User) => {
+      setAccountLoading(true);
+      setAccountError(null);
+      try {
+        const cloud = await fetchCloudPlayerProfile(user.uid);
+        if (cloud) {
+          cloudReadyRef.current = true;
+          setNeedsOnboarding(false);
+          localStorage.setItem('k8_name', cloud.displayName);
+          localStorage.setItem('k8_ship_name', cloud.shipName);
+          localStorage.setItem('k8_color', cloud.colorId);
+          setSavedProfile({
+            name: cloud.displayName,
+            shipName: cloud.shipName,
+            color: cloud.colorId,
+          });
+          saveCareerProfile(cloud.career);
+          setCareerProfile(cloud.career);
+          saveUnlockedLogIds(cloud.unlockedLogIds);
+          setUnlockedLogIds(cloud.unlockedLogIds);
+          lastSyncedIdentitySigRef.current = JSON.stringify({
+            n: cloud.displayName,
+            s: cloud.shipName,
+            c: cloud.colorId,
+          });
+          lastSyncedProgressSigRef.current = computeProgressSig(cloud.career, cloud.unlockedLogIds);
+          setDirtySync(false);
+          setSyncStatus('saved');
+          void upsertMyFriendCard(
+            user.uid,
+            {
+              displayName: cloud.displayName,
+              shipName: cloud.shipName,
+              colorId: cloud.colorId,
+            },
+            ''
+          ).catch(() => {});
+        } else {
+          cloudReadyRef.current = false;
+          setNeedsOnboarding(true);
+          setSyncStatus('idle');
+          setAccountOpen(true);
+        }
+      } catch (err) {
+        cloudReadyRef.current = false;
+        setSyncStatus('error');
+        setAccountError(
+          isQuotaExceededError(err)
+            ? 'Đã chạm giới hạn lượt đọc miễn phí hôm nay. Thử lại sau hoặc chơi tạm chế độ Khách.'
+            : 'Không tải được hồ sơ đám mây.'
+        );
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [computeProgressSig]
+  );
+
+  // Subscribe once to Firebase Auth state (single getDoc read on verified sign-in, 0 writes)
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setAuthUser(user);
+      setAccountError(null);
+      if (!user) {
+        cloudReadyRef.current = false;
+        setEmailVerified(false);
+        setNeedsOnboarding(false);
+        setAccountNotice(null);
+        setSyncStatus('idle');
+        setDirtySync(false);
+        setAuthReady(true);
+        return;
+      }
+      setEmailVerified(user.emailVerified);
+      if (!user.emailVerified) {
+        cloudReadyRef.current = false;
+        setNeedsOnboarding(false);
+        setSyncStatus('idle');
+        setAccountOpen(true);
+        setAuthReady(true);
+        return;
+      }
+      await hydrateVerifiedUser(user);
+      setAuthReady(true);
+    });
+    return unsubscribe;
+  }, [hydrateVerifiedUser]);
+
+  // Mark progress dirty locally without spamming Firestore writes
+  useEffect(() => {
+    if (!authUser || !cloudReadyRef.current) return;
+    const sig = computeProgressSig(careerProfile, unlockedLogIds);
+    if (sig !== lastSyncedProgressSigRef.current) {
+      setDirtySync(true);
+      const timer = window.setTimeout(() => {
+        void flushCloudProgress();
+      }, 30_000);
+      return () => window.clearTimeout(timer);
+    }
+  }, [authUser, careerProfile, unlockedLogIds, computeProgressSig, flushCloudProgress]);
+
+  // Update friend invite card whenever user enters or leaves a room
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !emailVerified || !cloudReadyRef.current) return;
+    const activeCode = phase === 'playing' && roomCode ? roomCode : '';
+    void updateMyFriendRoomCode(uid, activeCode);
+  }, [phase, roomCode, emailVerified]);
+
+  // Flush batched progress, award MVP bonus coins, and sync leaderboard record when match ends
+  const prevMatchEndRef = useRef<boolean>(false);
+  useEffect(() => {
+    const active = Boolean(matchEnd);
+    if (active && !prevMatchEndRef.current && matchEnd) {
+      const won =
+        (selfRole === 'crew' && matchEnd.winner === 'crew') ||
+        (selfRole === 'impostor' && matchEnd.winner === 'impostors');
+      const mvpCount = (matchEnd.mvpAwards ?? []).filter((a) => a.playerId === selfId).length;
+      const bonus = 20 + (won ? 35 : 0) + mvpCount * 25;
+      setMatchBonusCoins(bonus);
+      const updated = awardCareerProgress(
+        careerRef.current,
+        { matchesPlayed: 1, matchesWon: won ? 1 : 0, rankPoints: won ? 30 : 12 },
+        bonus
+      );
+      setCareerProfile(updated);
+      setDailyState((prev) => advanceDailyMission(prev, 'match', 1));
+      void flushCloudProgress(updated, unlockedLogsRef.current);
+      const uid = auth.currentUser?.uid;
+      if (uid && emailVerified) {
+        void syncLeaderboardIfImproved(
+          uid,
+          {
+            displayName: savedProfile.name || 'Phi hành gia',
+            shipName: savedProfile.shipName,
+            colorId: savedProfile.color,
+          },
+          updated.stats
+        ).catch(() => {});
+      }
+    }
+    if (!active) {
+      setMatchBonusCoins(0);
+    }
+    prevMatchEndRef.current = active;
+  }, [matchEnd, selfId, selfRole, emailVerified, savedProfile.name, savedProfile.shipName, savedProfile.color, flushCloudProgress]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    sound.unlock();
+    sound.playClick();
+    setAccountError(null);
+    setAccountNotice(null);
+    setAccountLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const msg = mapAuthErrorMessage(err);
+      if (msg) setAccountError(msg);
+    } finally {
+      setAccountLoading(false);
+    }
+  }, [mapAuthErrorMessage]);
+
+  const handleEmailSignIn = useCallback(
+    async (email: string, password: string) => {
+      sound.unlock();
+      sound.playClick();
+      setAccountError(null);
+      setAccountNotice(null);
+      setAccountLoading(true);
+      try {
+        await signInWithEmailAndPassword(auth, email, password);
+      } catch (err) {
+        const msg = mapAuthErrorMessage(err);
+        if (msg) setAccountError(msg);
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [mapAuthErrorMessage]
+  );
+
+  const handleEmailSignUp = useCallback(
+    async (email: string, password: string) => {
+      sound.unlock();
+      sound.playClick();
+      setAccountError(null);
+      setAccountNotice(null);
+      setAccountLoading(true);
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        await sendEmailVerification(cred.user);
+        setAccountNotice('Đã tạo tài khoản và gửi email xác minh! Vui lòng mở hộp thư để xác nhận.');
+      } catch (err) {
+        const msg = mapAuthErrorMessage(err);
+        if (msg) setAccountError(msg);
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [mapAuthErrorMessage]
+  );
+
+  const handlePasswordReset = useCallback(
+    async (email: string) => {
+      sound.unlock();
+      sound.playClick();
+      setAccountError(null);
+      setAccountNotice(null);
+      setAccountLoading(true);
+      try {
+        await sendPasswordResetEmail(auth, email);
+        setAccountNotice('Đã gửi email đặt lại mật khẩu. Hãy kiểm tra hộp thư (cả Spam).');
+      } catch (err) {
+        const msg = mapAuthErrorMessage(err);
+        if (msg) setAccountError(msg);
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [mapAuthErrorMessage]
+  );
+
+  const handleResendVerification = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    sound.playClick();
+    setAccountError(null);
+    setAccountNotice(null);
+    setAccountLoading(true);
+    try {
+      await sendEmailVerification(user);
+      setAccountNotice('Đã gửi lại email xác minh. Vui lòng kiểm tra hộp thư.');
+    } catch (err) {
+      const msg = mapAuthErrorMessage(err);
+      if (msg) setAccountError(msg);
+    } finally {
+      setAccountLoading(false);
+    }
+  }, [mapAuthErrorMessage]);
+
+  const handleRefreshVerification = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    sound.playClick();
+    setAccountError(null);
+    setAccountNotice(null);
+    setAccountLoading(true);
+    try {
+      await user.reload();
+      if (!user.emailVerified) {
+        setAccountError('Email vẫn chưa được xác minh. Hãy nhấn liên kết trong email rồi thử lại.');
+        return;
+      }
+      await user.getIdToken(true);
+      setEmailVerified(true);
+      setAccountNotice('Xác minh email thành công!');
+      await hydrateVerifiedUser(user);
+    } catch {
+      setAccountError('Không thể kiểm tra trạng thái xác minh lúc này.');
+    } finally {
+      setAccountLoading(false);
+    }
+  }, [hydrateVerifiedUser]);
+
+  const handleCompleteOnboarding = useCallback(
+    async (draft: PlayerIdentityDraft) => {
+      const uid = auth.currentUser?.uid;
+      if (!uid) return;
+      sound.playClick();
+      setAccountLoading(true);
+      setAccountError(null);
+      try {
+        const created = await createCloudPlayerProfile(
+          uid,
+          draft,
+          careerRef.current,
+          unlockedLogsRef.current
+        );
+        cloudReadyRef.current = true;
+        setNeedsOnboarding(false);
+        localStorage.setItem('k8_name', created.displayName);
+        localStorage.setItem('k8_ship_name', created.shipName);
+        localStorage.setItem('k8_color', created.colorId);
+        setSavedProfile({
+          name: created.displayName,
+          shipName: created.shipName,
+          color: created.colorId,
+        });
+        saveCareerProfile(created.career);
+        setCareerProfile(created.career);
+        saveUnlockedLogIds(created.unlockedLogIds);
+        setUnlockedLogIds(created.unlockedLogIds);
+        lastSyncedIdentitySigRef.current = JSON.stringify({
+          n: created.displayName,
+          s: created.shipName,
+          c: created.colorId,
+        });
+        lastSyncedProgressSigRef.current = computeProgressSig(created.career, created.unlockedLogIds);
+        setDirtySync(false);
+        setSyncStatus('saved');
+        sound.playMedalUnlock();
+      } catch (err) {
+        setSyncStatus('error');
+        setAccountError(
+          isQuotaExceededError(err)
+            ? 'Đã chạm giới hạn lượt ghi miễn phí hôm nay.'
+            : 'Không thể tạo hồ sơ mới. Vui lòng thử lại.'
+        );
+      } finally {
+        setAccountLoading(false);
+      }
+    },
+    [computeProgressSig]
+  );
+
+  const handleSaveIdentity = useCallback(async (draft: PlayerIdentityDraft) => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !cloudReadyRef.current) return;
+    sound.playClick();
+    const sig = JSON.stringify({
+      n: draft.displayName.trim(),
+      s: draft.shipName.trim(),
+      c: draft.colorId,
+    });
+    if (sig === lastSyncedIdentitySigRef.current) return;
+    setAccountLoading(true);
+    setSyncStatus('saving');
+    setAccountError(null);
+    try {
+      const saved = await saveCloudIdentity(uid, draft);
+      localStorage.setItem('k8_name', saved.displayName);
+      localStorage.setItem('k8_ship_name', saved.shipName);
+      localStorage.setItem('k8_color', saved.colorId);
+      setSavedProfile({
+        name: saved.displayName,
+        shipName: saved.shipName,
+        color: saved.colorId,
+      });
+      lastSyncedIdentitySigRef.current = JSON.stringify({
+        n: saved.displayName,
+        s: saved.shipName,
+        c: saved.colorId,
+      });
+      setSyncStatus('saved');
+      sound.playMedalUnlock();
+    } catch (err) {
+      setSyncStatus('error');
+      setAccountError(
+        isQuotaExceededError(err)
+          ? 'Đã chạm giới hạn lượt ghi miễn phí hôm nay.'
+          : 'Không thể lưu thông tin tài khoản.'
+      );
+    } finally {
+      setAccountLoading(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    sound.playClick();
+    setAccountLoading(true);
+    setAccountError(null);
+    try {
+      if (dirtySync) {
+        await flushCloudProgress();
+      }
+      await signOut(auth);
+      cloudReadyRef.current = false;
+      setNeedsOnboarding(false);
+      setAccountOpen(false);
+    } catch {
+      setAccountError('Không thể đăng xuất lúc này.');
+    } finally {
+      setAccountLoading(false);
+    }
+  }, [dirtySync, flushCloudProgress]);
+
+  const handleDeleteAccountData = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    sound.playClick();
+    setAccountLoading(true);
+    setAccountError(null);
+    try {
+      await deleteCloudPlayerProfile(uid);
+      await signOut(auth);
+      cloudReadyRef.current = false;
+      setNeedsOnboarding(false);
+      setAccountOpen(false);
+      setSyncStatus('idle');
+      setDirtySync(false);
+    } catch {
+      setAccountError('Không thể xóa dữ liệu đám mây lúc này.');
+    } finally {
+      setAccountLoading(false);
+    }
+  }, []);
 
   // Close open overlays when meeting starts, match ends, or repair time expires
   useEffect(() => {
@@ -1147,6 +1699,12 @@ export default function App() {
     localStorage.setItem('k8_ship_name', cleanShipName);
     localStorage.setItem('k8_color', colorId);
     setSavedProfile({ name, shipName: cleanShipName, color: colorId });
+    if (auth.currentUser?.uid && cloudReadyRef.current) {
+      const idSig = JSON.stringify({ n: name.trim(), s: cleanShipName, c: colorId });
+      if (idSig !== lastSyncedIdentitySigRef.current) {
+        void handleSaveIdentity({ displayName: name, shipName: cleanShipName, colorId });
+      }
+    }
     setErrorMessage(null);
     setConnecting(true);
     setGameMode(selectedMode);
@@ -1160,6 +1718,12 @@ export default function App() {
     localStorage.setItem('k8_name', name);
     localStorage.setItem('k8_color', colorId);
     setSavedProfile((prev) => ({ ...prev, name, color: colorId }));
+    if (auth.currentUser?.uid && cloudReadyRef.current) {
+      const idSig = JSON.stringify({ n: name.trim(), s: savedProfile.shipName, c: colorId });
+      if (idSig !== lastSyncedIdentitySigRef.current) {
+        void handleSaveIdentity({ displayName: name, shipName: savedProfile.shipName, colorId });
+      }
+    }
     setErrorMessage(null);
     setConnecting(true);
     netRef.current?.joinRoom(code, name, colorId);
@@ -1167,6 +1731,11 @@ export default function App() {
 
   const handleLeaveRoom = () => {
     sound.playClick();
+    void flushCloudProgress();
+    const uid = auth.currentUser?.uid;
+    if (uid && emailVerified) {
+      void updateMyFriendRoomCode(uid, '');
+    }
     netRef.current?.leaveRoom();
     engineRef.current?.setTargetRoom(null);
     engineRef.current?.setRepairRound(null);
@@ -1499,6 +2068,28 @@ export default function App() {
             setHasNewStoryLog(false);
             setStoryOpen(true);
           }}
+          onOpenCareer={() => {
+            sound.unlock();
+            sound.playClick();
+            setCareerOpen(true);
+          }}
+          onOpenAccount={() => {
+            sound.unlock();
+            sound.playClick();
+            setAccountOpen(true);
+          }}
+          onOpenSocialHub={() => {
+            sound.unlock();
+            sound.playClick();
+            setSocialHubOpen(true);
+          }}
+          dailyBadgeCount={
+            (dailyState.streakClaimedToday ? 0 : 1) +
+            dailyState.missions.filter((m) => !m.claimed && m.progress >= m.target).length
+          }
+          accountSignedIn={Boolean(authUser)}
+          accountLabel={savedProfile.name || authUser?.displayName || null}
+          careerCoins={careerProfile.coins}
           unlockedLogCount={unlockedLogIds.length}
         />
       )}
@@ -1828,7 +2419,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Compact quick access pills for revived Flight Combat & Career/Cosmetics */}
+                {/* Compact quick access pill for revived Flight Combat only (keeps mobile clean) */}
                 <div className="pointer-events-auto flex items-center gap-1.5">
                   <button
                     onClick={() => {
@@ -1841,19 +2432,9 @@ export default function App() {
                   >
                     🚀 Lái tàu chiến đấu
                   </button>
-                  <button
-                    onClick={() => {
-                      sound.unlock();
-                      sound.playClick();
-                      setCareerOpen(true);
-                    }}
-                    className="rounded-full border border-amber-400/45 bg-slate-950/85 hover:bg-amber-950/80 px-3 py-1 text-[11px] font-bold text-amber-200 shadow backdrop-blur-sm transition-colors"
-                  >
-                    🏅 Pet & Huy chương
-                  </button>
                   {hazards?.waveDefense?.active && (
                     <span className="rounded-full border border-indigo-400/60 bg-indigo-950/90 px-2.5 py-1 text-[11px] font-bold text-indigo-200 font-['JetBrains_Mono']">
-                      Đợt {hazards.waveDefense.wave}
+                      🛡️ Đợt {hazards.waveDefense.wave}
                     </span>
                   )}
                 </div>
@@ -1862,7 +2443,7 @@ export default function App() {
 
             {helmOpen && (
               <>
-                <div className="fixed top-2 left-1/2 z-[60] flex -translate-x-1/2 gap-1 rounded-full border border-cyan-500/40 bg-slate-950/95 p-1 shadow-xl backdrop-blur">
+                <div className="fixed top-2 left-1/2 z-[60] flex max-w-[96vw] -translate-x-1/2 flex-wrap justify-center gap-1 rounded-full border border-cyan-500/40 bg-slate-950/95 p-1 shadow-xl backdrop-blur">
                   <button
                     onClick={() => setHelmMode('map')}
                     className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
@@ -1879,6 +2460,36 @@ export default function App() {
                   >
                     🚀 Buồng lái Chiến đấu
                   </button>
+                  <button
+                    onClick={() => {
+                      sound.unlock();
+                      sound.playRadioAlert('high');
+                      if (hazards?.waveDefense?.active) {
+                        netRef.current?.sendStopWaveDefense();
+                      } else {
+                        netRef.current?.sendStartWaveDefense();
+                      }
+                    }}
+                    className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
+                      hazards?.waveDefense?.active
+                        ? 'bg-rose-600 text-white hover:bg-rose-500'
+                        : 'bg-indigo-600/90 text-indigo-100 hover:bg-indigo-500'
+                    }`}
+                  >
+                    {hazards?.waveDefense?.active
+                      ? `🛡️ Tắt Đợt ${hazards.waveDefense.wave}`
+                      : '🛡️ Thủ thành'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      sound.unlock();
+                      sound.playClick();
+                      setBlackMarketOpen(true);
+                    }}
+                    className="rounded-full bg-fuchsia-600/85 px-3 py-1 text-xs font-bold text-white hover:bg-fuchsia-500"
+                  >
+                    🛒 Chợ Đen
+                  </button>
                 </div>
 
                 {helmMode === 'flight' ? (
@@ -1891,13 +2502,17 @@ export default function App() {
                     onCombatEvent={(ev) => {
                       netRef.current?.sendHelmCombatEvent(ev.kind, ev.loot, ev.score);
                       if (ev.kind === 'asteroid_cleared') {
+                        const laserBonus = (blackMarketRef.current.laser_mk2 ?? 0) * 3;
                         setCareerProfile((prev) =>
-                          awardCareerProgress(prev, { asteroidsCleared: 1, rankPoints: 6 }, 8)
+                          awardCareerProgress(prev, { asteroidsCleared: 1, rankPoints: 6 }, 8 + laserBonus)
                         );
+                        setDailyState((prev) => advanceDailyMission(prev, 'asteroid', 1));
                       } else if (ev.kind === 'enemy_destroyed') {
+                        const laserBonus = (blackMarketRef.current.laser_mk2 ?? 0) * 6;
                         setCareerProfile((prev) =>
-                          awardCareerProgress(prev, { enemiesDefeated: 1, rankPoints: 15 }, 18)
+                          awardCareerProgress(prev, { enemiesDefeated: 1, rankPoints: 15 }, 18 + laserBonus)
                         );
+                        setDailyState((prev) => advanceDailyMission(prev, 'enemy', 1));
                       }
                     }}
                     onDockEnemyShip={(shipName, maxHullHp) => {
@@ -1923,6 +2538,7 @@ export default function App() {
                       setCareerProfile((prev) =>
                         awardCareerProgress(prev, { survivorsRescued: 1, rankPoints: 15 }, 20)
                       );
+                      setDailyState((prev) => advanceDailyMission(prev, 'rescue', 1));
                     }}
                   />
                 ) : (
@@ -2001,42 +2617,6 @@ export default function App() {
                   />
                 )}
               </>
-            )}
-
-            {careerOpen && (
-              <CareerModal
-                open={careerOpen}
-                onClose={() => setCareerOpen(false)}
-                profile={careerProfile}
-                waveDefenseActive={hazards?.waveDefense?.active}
-                waveDefenseWave={hazards?.waveDefense?.wave}
-                onToggleWaveDefense={() => {
-                  sound.unlock();
-                  sound.playRadioAlert('high');
-                  if (hazards?.waveDefense?.active) {
-                    netRef.current?.sendStopWaveDefense();
-                  } else {
-                    netRef.current?.sendStartWaveDefense();
-                  }
-                }}
-                onPurchaseOrEquip={(category, id) => {
-                  sound.unlock();
-                  const res = purchaseOrEquipCosmetic(careerProfile, category, id);
-                  if (!res.ok) {
-                    sound.playRepairError();
-                    setErrorMessage(res.reason ?? 'Không đủ xu vinh danh.');
-                    setTimeout(() => setErrorMessage(null), 2600);
-                    return;
-                  }
-                  sound.playMedalUnlock();
-                  setCareerProfile(res.profile);
-                  netRef.current?.sendSetCosmeticLoadout({
-                    petId: res.profile.equippedPet,
-                    trailId: res.profile.equippedTrail,
-                    suitSkinId: res.profile.equippedSkin,
-                  });
-                }}
-              />
             )}
 
             {mapOpen && (
@@ -2234,6 +2814,7 @@ export default function App() {
             {matchEnd && (
               <MatchEndModal
                 matchEnd={matchEnd}
+                bonusCoinsAwarded={matchBonusCoins}
                 onRestart={handleRestartMatch}
                 onLeave={handleLeaveRoom}
               />
@@ -2257,6 +2838,164 @@ export default function App() {
             open={storyOpen}
             onClose={() => setStoryOpen(false)}
             unlockedLogIds={unlockedLogIds}
+          />
+        </Suspense>
+      )}
+
+      {careerOpen && (
+        <Suspense fallback={null}>
+          <CareerModal
+            open={careerOpen}
+            onClose={() => setCareerOpen(false)}
+            profile={careerProfile}
+            waveDefenseActive={hazards?.waveDefense?.active}
+            waveDefenseWave={hazards?.waveDefense?.wave}
+            onToggleWaveDefense={
+              phase === 'playing'
+                ? () => {
+                    sound.unlock();
+                    sound.playRadioAlert('high');
+                    if (hazards?.waveDefense?.active) {
+                      netRef.current?.sendStopWaveDefense();
+                    } else {
+                      netRef.current?.sendStartWaveDefense();
+                    }
+                  }
+                : undefined
+            }
+            onPurchaseOrEquip={(category, id) => {
+              sound.unlock();
+              const res = purchaseOrEquipCosmetic(careerProfile, category, id);
+              if (!res.ok) {
+                sound.playRepairError();
+                setErrorMessage(res.reason ?? 'Không đủ xu vinh danh.');
+                setTimeout(() => setErrorMessage(null), 2600);
+                return;
+              }
+              sound.playMedalUnlock();
+              setCareerProfile(res.profile);
+              void flushCloudProgress(res.profile, unlockedLogsRef.current);
+              if (phase === 'playing') {
+                netRef.current?.sendSetCosmeticLoadout({
+                  petId: res.profile.equippedPet,
+                  trailId: res.profile.equippedTrail,
+                  suitSkinId: res.profile.equippedSkin,
+                });
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {accountOpen && (
+        <Suspense fallback={null}>
+          <AccountModal
+            open={accountOpen}
+            onClose={() => setAccountOpen(false)}
+            authReady={authReady}
+            user={authUser}
+            emailVerified={emailVerified}
+            needsOnboarding={needsOnboarding}
+            loading={accountLoading}
+            syncStatus={syncStatus}
+            dirtySync={dirtySync}
+            errorMessage={accountError}
+            noticeMessage={accountNotice}
+            initialName={savedProfile.name}
+            initialShipName={savedProfile.shipName}
+            initialColorId={savedProfile.color}
+            careerProfile={careerProfile}
+            unlockedLogCount={unlockedLogIds.length}
+            onGoogleSignIn={() => void handleGoogleSignIn()}
+            onEmailSignIn={(email, password) => void handleEmailSignIn(email, password)}
+            onEmailSignUp={(email, password) => void handleEmailSignUp(email, password)}
+            onPasswordReset={(email) => void handlePasswordReset(email)}
+            onResendVerification={() => void handleResendVerification()}
+            onRefreshVerification={() => void handleRefreshVerification()}
+            onCompleteOnboarding={(draft) => void handleCompleteOnboarding(draft)}
+            onSaveIdentity={(draft) => void handleSaveIdentity(draft)}
+            onSyncNow={() => void flushCloudProgress()}
+            onSignOut={() => void handleSignOut()}
+            onDeleteAccountData={() => void handleDeleteAccountData()}
+          />
+        </Suspense>
+      )}
+
+      {socialHubOpen && (
+        <Suspense fallback={null}>
+          <SocialHubModal
+            open={socialHubOpen}
+            onClose={() => setSocialHubOpen(false)}
+            user={authUser}
+            emailVerified={emailVerified}
+            identity={{
+              displayName: savedProfile.name || 'Phi hành gia',
+              shipName: savedProfile.shipName,
+              colorId: savedProfile.color,
+            }}
+            careerProfile={careerProfile}
+            dailyState={dailyState}
+            onClaimDailyStreak={() => {
+              sound.unlock();
+              const res = claimDailyStreak(dailyState);
+              if (res.coins > 0) {
+                setDailyState(res.state);
+                setCareerProfile((prev) => {
+                  const next = awardCareerProgress(prev, { rankPoints: 10 }, res.coins);
+                  void flushCloudProgress(next, unlockedLogsRef.current);
+                  return next;
+                });
+                sound.playMedalUnlock();
+              }
+            }}
+            onClaimDailyMission={(missionId) => {
+              sound.unlock();
+              const res = claimDailyMission(dailyState, missionId);
+              if (res.coins > 0) {
+                setDailyState(res.state);
+                setCareerProfile((prev) => {
+                  const next = awardCareerProgress(prev, { rankPoints: 15 }, res.coins);
+                  void flushCloudProgress(next, unlockedLogsRef.current);
+                  return next;
+                });
+                sound.playMedalUnlock();
+              }
+            }}
+            onOpenAccount={() => setAccountOpen(true)}
+            onJoinFriendRoom={(targetCode) => {
+              handleJoinRoom(targetCode, savedProfile.name || 'Phi hành gia', savedProfile.color);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {blackMarketOpen && (
+        <Suspense fallback={null}>
+          <BlackMarketModal
+            open={blackMarketOpen}
+            onClose={() => setBlackMarketOpen(false)}
+            coins={careerProfile.coins}
+            levels={blackMarketLevels}
+            onUpgrade={(key: BlackMarketKey) => {
+              sound.unlock();
+              const lv = blackMarketLevels[key] ?? 0;
+              if (lv >= 3) return;
+              const cost = getBlackMarketCost(key, lv);
+              if (careerProfile.coins < cost) {
+                sound.playRepairError();
+                return;
+              }
+              const nextLevels: BlackMarketLevels = { ...blackMarketLevels, [key]: lv + 1 };
+              saveBlackMarketLevels(nextLevels);
+              setBlackMarketLevels(nextLevels);
+              setCareerProfile((prev) => {
+                const next: CareerProfile = { ...prev, coins: Math.max(0, prev.coins - cost) };
+                saveCareerProfile(next);
+                void flushCloudProgress(next, unlockedLogsRef.current);
+                return next;
+              });
+              sound.playMedalUnlock();
+            }}
           />
         </Suspense>
       )}
